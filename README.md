@@ -12,12 +12,16 @@
 
 ## 当前文档
 
+- **跨应用接手入口**：[START_HERE.md](./START_HERE.md)（先读）、[AGENTS.md](./AGENTS.md)（操作规范）、[docs/handoff/状态与交接.md](./docs/handoff/状态与交接.md)
 - 状态：[STATUS.md](./STATUS.md)
 - 设计：[docs/design/README.md](./docs/design/README.md)
 - 史顾策划与来源限制：[docs/history/README.md](./docs/history/README.md)
 - 概念图：[assets/concept/](./assets/concept/)（含第一轮 A/B/C、A v2 与 2026-11-23 扩展包；均为概念探索，不是可生产 3D 资产；扩展包中的骑兵/炮兵不扩大可玩原型）
+- 角色说明：[docs/agents/README.md](./docs/agents/README.md)
+- 工作流：[docs/workflows/Gemini网页素材流程.md](./docs/workflows/Gemini网页素材流程.md)、[docs/workflows/Antigravity代码流程.md](./docs/workflows/Antigravity代码流程.md)、[docs/workflows/任务派发回收模板.md](./docs/workflows/任务派发回收模板.md)
 - 决策记录：[docs/决策记录.md](./docs/决策记录.md)
 - 边界与待定项：[docs/项目边界与待定项.md](./docs/项目边界与待定项.md)
+- 信息覆盖与无法导出项：[docs/handoff/信息覆盖与缺口.md](./docs/handoff/信息覆盖与缺口.md)
 
 ## 当前边界（未定项摘要）
 
@@ -41,7 +45,7 @@
 | game2 明史顾问 | 明末历史依据、史料分层与考据建议 |
 | game3 RTS 专家 | RTS 战术、系统与 AI 架构建议 |
 
-成员之间不擅自直接联系或转派任务；需要协作时由 game0 总控统一派单并收回结论。
+成员之间不擅自直接联系或转派任务；需要协作时由 game0 总控统一派单并收回结论。可复制的角色说明与原始安全字段快照见 [docs/agents/README.md](./docs/agents/README.md)。
 
 ## 开发与托管约定
 
@@ -51,4 +55,4 @@
 - **重要决定**：随时写入本仓库的团队规范或决策记录，不以聊天记录替代。
 - **今后所有项目**：纳入 Git 托管，凭据与密钥不得进入仓库。论文 PDF、大段网页录文与出图页面截图不入库。
 
-规范细节见 [docs/团队规范.md](./docs/团队规范.md)。环境安装与验证见 [docs/环境搭建与验证.md](./docs/环境搭建与验证.md)。
+规范细节见 [docs/团队规范.md](./docs/团队规范.md)。环境安装与验证见 [docs/环境搭建与验证.md](./docs/环境搭建与验证.md)。其他应用接手时的工具路径见 [docs/workflows/](./docs/workflows/)。
