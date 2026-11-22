@@ -1,0 +1,10 @@
+Gemini B 概念图来源记录
+对话：https://gemini.google.com/app/57acb164c7d574ca
+页面显示模式：Gemini Hydrogen（页面模式选择器所见）
+投放提示词：同目录 gemini_B_battle_prompt.txt
+原图：同目录 gemini_B_battle_original.jpeg
+下载方式：Gemini 页面“下载完整尺寸的图片”
+生成时间：2026-11-22（Asia/Shanghai，UTC+8）前后
+补充：该概念只生成过一次，未再要求或执行重绘。
+
+未入库：浏览器页面截图（仅作操作参考，不进入 Git）。

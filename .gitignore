@@ -63,3 +63,10 @@ Binaries/
 Build/
 *.user
 *.userprefs
+
+# Concept-art hygiene: page screenshots stay out of Git
+**/gemini_*_screenshot.png
+**/gemini_*_generation_screenshot.png
+
+# Historian raw review copies (PDFs, full web transcriptions) stay out of Git
+docs/history/raw/
