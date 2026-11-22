@@ -1,5 +1,9 @@
 槽位/文件ID: A05_cart_shield_trench_modules
-尝试时间: 2026-11-23 01:28–01:30（Asia/Shanghai，UTC+8）
-尝试途径: Antigravity 内置 image-generator（ADR-015）
-状态: 尚未生成（因 gemini-3.1-flash-image 返回 429 RESOURCE_EXHAUSTED / QUOTA_EXHAUSTED，配额预计于 2026-11-23 04:52 Asia/Shanghai 重置；按规范未强行重试）
-提示词文件: A05_cart_shield_trench_modules_prompt.txt（已就绪，配额恢复后可直接补出）
+生成时间: 2026-11-23 01:44–01:50（Asia/Shanghai，UTC+8）
+生成途径: 用户本机 ChatGPT 图像生成脚本（~/Desktop/draw.sh，默认模型 gpt-image-2，参数 SIZE=2K；经用户 2026-11-23 01:44 授权使用，见 ADR-016）
+安全说明: 脚本、API 密钥与端点均保留在用户本机，严禁入库或写入任何文档。
+历史溯源: 此前在 Antigravity 内置出图阶段因配额耗尽未生成，本轮经用户 01:44 授权改用本机脚本补齐。
+原图文件: A05_cart_shield_trench_modules_original.png（2048x2048 PNG，6690198 字节；注：接口返回 1:1 构图，与提示词中 16:9 要求的差异已记入 review.md）
+提示词文件: A05_cart_shield_trench_modules_prompt.txt（与本次实际投放逐字一致）
+人工分类标签: C-复原概念，未定制式
+资产性质: 预制作概念探索，已交付、分别待审、未达生产条件；不是历史定装，不是可生产 3D / 贴图 / 动画 / 音效资产，也不冒充浏览器 Gemini 或 Antigravity 产出。
