@@ -1,0 +1,9 @@
+槽位/文件ID: UI01_original_hud_style
+生成时间: 2026-11-23 01:28–01:29（Asia/Shanghai，UTC+8）
+生成途径: Antigravity 内置 image-generator（经用户 2026-11-23 01:27 明确授权改由反重力生成，见 ADR-015）
+调用子任务ID: 7952722a-9a98-4bae-bf11-ef6d270414bf
+底层图像模型说明: 工具运行于 Antigravity 内置图像生成后端（同批次限流报错显示为 gemini-3.1-flash-image）；不等同于浏览器 Gemini 网页生成，亦不冒充浏览器产出。
+原图文件: UI01_original_hud_style_original.jpg（1376x768 JPEG，737882 字节）
+提示词文件: UI01_original_hud_style_prompt.txt（与本次实际投放逐字一致）
+人工分类标签: UI概念样张，非最终HUD
+资产性质: 预制作概念探索，已交付、待审、未达生产条件；不是历史定装，不是可生产 3D / 贴图 / 动画 / 音效资产。

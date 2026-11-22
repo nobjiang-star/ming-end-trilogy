@@ -1,0 +1,9 @@
+槽位/文件ID: T01_ming_spearman_turnaround
+生成时间: 2026-11-23 01:12–01:26（Asia/Shanghai，UTC+8）
+生成途径: 浏览器 Gemini（https://gemini.google.com/app），开启工具「制作图片」
+对话链接: https://gemini.google.com/app/aaf18d2ca688e2c1
+当场核验页面设置: 模型「更深入的分析 · 4 Neon」，思考等级「高 · 超级详尽」（页面显示「Neon 高」）；「代码和复杂工作 · 4 Carbon」未启用/锁定状态
+重要限制: 页面未单独显示图像后端名称，不得把 4 Neon 说成图像后端。
+提示词文件: T01_ming_spearman_turnaround_prompt.txt（与本次实际投放逐字一致）
+下载状态: 原图已在 Gemini 对话内生成完毕（浏览器触发下载名 Gemini_Generated_Image_jlr202jlr202jlr2.jpeg，约 2.2 MB），因浏览器内下载未落盘到本仓库可读目录，暂未入库原图文件；可随时打开上述对话链接点击「下载完整尺寸的图片」保存，不额外消耗生成额度。
+资产性质: 预制作概念探索，待补下载并分别审图；不是历史定装，不是可生产 3D / 贴图 / 动画 / 音效资产。

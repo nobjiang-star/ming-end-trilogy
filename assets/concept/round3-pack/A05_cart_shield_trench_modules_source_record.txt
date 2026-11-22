@@ -1,0 +1,5 @@
+槽位/文件ID: A05_cart_shield_trench_modules
+尝试时间: 2026-11-23 01:28–01:30（Asia/Shanghai，UTC+8）
+尝试途径: Antigravity 内置 image-generator（ADR-015）
+状态: 尚未生成（因 gemini-3.1-flash-image 返回 429 RESOURCE_EXHAUSTED / QUOTA_EXHAUSTED，配额预计于 2026-11-23 04:52 Asia/Shanghai 重置；按规范未强行重试）
+提示词文件: A05_cart_shield_trench_modules_prompt.txt（已就绪，配额恢复后可直接补出）
