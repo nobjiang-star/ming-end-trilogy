@@ -1,0 +1,8 @@
+Gemini 扩展概念 I02 后金步兵修正来源记录
+对话：https://gemini.google.com/app/3044c18a039eb020
+生成时间：2026-11-23 00:27:52（Asia/Shanghai，UTC+8）
+投放提示词：同目录 I02_later_jin_infantry_revision_prompt.txt（与投放原文逐字节一致，一次发送，未追加、未重抽）
+原图：同目录 I02_later_jin_infantry_revision_original.jpeg（2752×1536）
+下载方式：Gemini 页面“下载完整尺寸的图片”（下载名为 Gemini_Generated_Image_2beqy62beqy62beq.jpeg）
+页面设置：页顶「Neon 高」（即更深入的分析 4 Neon），思考「高 / 超级详尽」，图片工具，16:9。未解锁或购买 Carbon。页面未单独显示图像后端，不得把 4 Neon 说成图像后端。共用设置截图见同目录 gemini_settings_neon_high.png（入库前已遮盖右上角头像）。
+本张只生成一次，未重绘。未再对 A 三栏整板做编辑。

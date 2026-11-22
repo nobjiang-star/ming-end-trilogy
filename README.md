@@ -15,7 +15,7 @@
 - 状态：[STATUS.md](./STATUS.md)
 - 设计：[docs/design/README.md](./docs/design/README.md)
 - 史顾策划与来源限制：[docs/history/README.md](./docs/history/README.md)
-- 第一轮概念图：[assets/concept/](./assets/concept/)（概念探索，不是可生产 3D 资产）
+- 概念图：[assets/concept/](./assets/concept/)（含第一轮 A/B/C、A v2 与 2026-11-23 扩展包；均为概念探索，不是可生产 3D 资产；扩展包中的骑兵/炮兵不扩大可玩原型）
 - 决策记录：[docs/决策记录.md](./docs/决策记录.md)
 - 边界与待定项：[docs/项目边界与待定项.md](./docs/项目边界与待定项.md)
 
