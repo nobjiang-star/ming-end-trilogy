@@ -1,0 +1,65 @@
+# Secrets and credentials — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+credentials.json
+client_secret*.json
+auth.json
+*_token
+*_token.json
+id_rsa
+id_ed25519
+*.keystore
+
+# Local tool / editor state
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*~
+
+# Antigravity / Gemini local caches and session data
+.gemini/antigravity-cli/cache/
+.gemini/antigravity-cli/tmp/
+.agy/
+*.agy-session
+
+# Dependencies and build outputs (placeholders until a stack is chosen)
+node_modules/
+dist/
+build/
+out/
+target/
+.bin/
+*.o
+*.obj
+*.dll
+*.so
+*.dylib
+*.exe
+*.app
+*.apk
+*.ipa
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# Game / engine local artifacts (generic; refine after engine is chosen)
+Saved/
+DerivedDataCache/
+Intermediate/
+Binaries/
+Build/
+*.user
+*.userprefs
