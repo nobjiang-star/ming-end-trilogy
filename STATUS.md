@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-11-23 01:53（Asia/Shanghai，UTC+8）
+更新时间：2026-11-23 02:41（Asia/Shanghai，UTC+8）
 
 ## 已核实
 
@@ -18,7 +18,9 @@
 - 同日稍后已入库跨应用可移植交接包：根目录 [START_HERE.md](./START_HERE.md)、[AGENTS.md](./AGENTS.md)，以及 `docs/handoff/`、`docs/agents/`、`docs/workflows/`。仅导出四个用户角色的 `name` / `title` / `description` 与可移植操作规范；不含平台内部机制、凭据或会话。原始角色快照若与现行决策冲突，以决策记录与可移植 brief 为准。详见 ADR-013。
 - 2026-11-23 01:06–01:53 已采纳「风格化写实」美术方向并允许经史审后由人类画师定稿（[docs/design/美术圣经-v0.md](./docs/design/美术圣经-v0.md)），并完成第 3 轮补图批次（`assets/concept/round3-pack/`，**16/16 原图全部落盘入库，分别待审、未达生产条件**）：其中 7 张由 Antigravity 内置 `image-generator` 生成（`T03`、`UI01`、`A02`、`A04`、`E02`、`E04`、`E06`），9 张经用户授权调用本机 ChatGPT 图像脚本补齐（`TF01`、`KA01`、`M01`–`M03`、`T01`、`T02`、`H01`、`A05`；脚本与凭据留在本机不入库），并已入库全 16 张 4×4 人工总览 `contact-sheet.png` 与逐张看图审校 `review.md`。详见 ADR-014、ADR-015、ADR-016。
 
+- 2026-11-23 02:41–03:12 经用户拍板授权开工首张切片「萨尔浒山留营受攻」3D 可玩交战 Demo（ADR-017），由 4 位专职 Agent 并行完成明史审校文案、高分段 PBR 雕塑建模与 160×160 辽东山营地形、零耦合 RTS 编队/士气/撤离模拟引擎、Web Audio 空间战场音效与原创明代刻本/舆图 HUD，总装于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)。已通过 `tsc --noEmit && vite build`、120s 无头仿真及 1440×900 浏览器两轮实机截图验收（控制台报错 0，已修复首轮火绳枪斜挎带外飘与窄屏 HUD 重叠）。已内置 `.glb` 热替换插槽（`public/models/`）。**正式 Steam 引擎、硬件档位、预算、正式游戏名与约 500 人口径仍保持未定**。
+
 ## 仍待完成
 
-- 概念图已阶段补齐；用户表示准备开始开发游戏场景。开工前须先由用户拍板引擎、目标平台、首张场景开工范围与首张灰盒是否启用火器占位并写入新 ADR（[docs/项目边界与待定项.md](./docs/项目边界与待定项.md)），未拍板前不建引擎工程。
-- `round3-pack` 全部 16 张与 `expanded-pack` 8 张均待明史顾问复核，复核后定装三视图与目标画面帧方可交人类画师定稿。
+- 决定是否将本次 3D 原型验证进一步迭代（例如接入图生 3D / Blender `.glb` 雕塑模型替换现有程序化模型），以及何时锁定正式 Steam 发行引擎（Unity / Unreal / Godot）。
+- `round3-pack` 全部 16 张与 `expanded-pack` 8 张仍待明史顾问进一步定装复核；预算、工时、正式名称与约 500 人口径仍待用户拍板。
