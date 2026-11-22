@@ -1,0 +1,19 @@
+Gemini A v2 来源记录
+对话：https://gemini.google.com/app/24a898526e261e2b
+（与 A 第一轮同一对话；以第一轮原图为编辑底图）
+底图：仓库内 assets/concept/gemini-A-units/gemini_A_units_original.jpeg
+投放提示词：同目录 gemini_A_units_v2_prompt.txt
+原图：同目录 gemini_A_units_v2_original.jpeg（2752×1536）
+下载方式：Gemini 页面“下载完整尺寸的图片”
+生成时间：2026-11-22（Asia/Shanghai，UTC+8）前后
+本轮只生成并下载了一次，未再重绘。B、C 未在本轮修改。
+
+页面模型与思考选项（生成前已切换；与入库的 gemini_A_v2_selected_settings.png 及主控核图一致）：
+- 模型菜单可见：自动；日常帮助 — 4 Hydrogen；更深入的分析 — 4 Neon（已勾选）；代码和复杂工作 — 4 Carbon（锁图标，未解锁、未选用）。
+- 思考等级可见：低 — 快速、高效；中 — 深度适中；高 — 超级详尽。已勾选「高 / 超级详尽」。
+- 初始为 Hydrogen、思考「低」；生成时页顶可见「Neon 高」。
+- 工作记录另称已启用「图片」工具，并选 16:9 以贴近底图比例。
+- 页面未单独显示图像后端名称；结果有 AI 生成标记，但没有单独的后端型号标签。不得把「4 Neon」说成图像后端。
+
+入库的设置截图仅用于核实上述菜单，经查看不含账号、邮箱或凭据。
+未入库：gemini_A_v2_model_options.png、gemini_A_v2_prepared.png、gemini_A_v2_generation_screenshot.png（仅操作参考，不必全存）。
