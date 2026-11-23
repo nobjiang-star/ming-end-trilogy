@@ -19,15 +19,14 @@
 | 把四个角色配置到其他应用 | [docs/agents/README.md](./docs/agents/README.md) 与各 `role-brief` |
 | 一条可粘贴的接手提示词 | [docs/handoff/单次粘贴接手提示词.md](./docs/handoff/单次粘贴接手提示词.md) |
 | 浏览器 Gemini 出图 / 检索 | [docs/workflows/Gemini网页素材流程.md](./docs/workflows/Gemini网页素材流程.md) |
-| Antigravity 写代码（现阶段默认不开工） | [docs/workflows/Antigravity代码流程.md](./docs/workflows/Antigravity代码流程.md) |
+| Antigravity 写代码（须依决策边界授权） | [docs/workflows/Antigravity代码流程.md](./docs/workflows/Antigravity代码流程.md) |
 | 派单与回收格式 | [docs/workflows/任务派发回收模板.md](./docs/workflows/任务派发回收模板.md) |
 | 哪些事实在哪个文件、哪些无法导出 | [docs/handoff/信息覆盖与缺口.md](./docs/handoff/信息覆盖与缺口.md) |
 | 设计与史顾原文、概念图 | [docs/design/README.md](./docs/design/README.md)、[docs/history/README.md](./docs/history/README.md)、[assets/concept/README.md](./assets/concept/README.md) |
 
 ## 当前阶段
 
-2026-11-23 20:15（UTC+8），用户确认停止 Unity 开发。网页主线位于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)，当前第一关与操作见 [STATUS.md](./STATUS.md) ADR-023，开发方向见 ADR-024。
-
-### 历史阶段（M1）
-
-首作已定为 **1619 年萨尔浒之战**，首张切片为 **「萨尔浒山留营受攻」**。已通过 ADR-018 锁定 **Unity 6（URP 3D）** 并完成 **M1 正式垂直切片**（[unity/SarhuCamp/](./unity/SarhuCamp/)，总进度见 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)）；前期 WebGL2 原型保留于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)。系列做三部还是五部、游戏正式名称、硬件档位、预算、约 500 人口径与骑炮可玩承诺仍未锁定。
+- **唯一活跃开发主线（ADR-024，2026-11-23 起）**：用户确认停止 Unity 开发，当前唯一开发主线为 WebGL2 / Three.js 网页工程 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)；原 Unity 6 工程 [unity/SarhuCamp/](./unity/SarhuCamp/)（曾完成 M1 / M2-Grand / ADR-021 垂直切片）保留作历史参考。
+- **Demo 优先路线（ADR-026 ~ ADR-028，2026-11-23 ~ 24）**：先将现有第一关（西路杜松军浑河—苏子河口血战）打磨成 8–12 分钟完整 Demo，在此之前冻结新战役关卡、新兵种与剧情扩展（优化方案见 [docs/design/Demo画面与手感优化方案-v1.md](./docs/design/Demo画面与手感优化方案-v1.md)）。
+- **最新进展（截至 2026-11-24）**：已完成 **第 0–2 阶段**（固定对比机位与 `?bench=1`、程序化 IBL/高度雾/三层远山/GTAO+ACES+SMAA、军阵分件 PBR/多变体/Morph 动画/无铠战马 4 毛色与缩校燕尾认旗/主旗），验收详情见 [docs/qa/阶段0与阶段1验收报告-2026-11-23.md](./docs/qa/阶段0与阶段1验收报告-2026-11-23.md) 与 [docs/qa/阶段2验收报告-2026-11-23.md](./docs/qa/阶段2验收报告-2026-11-23.md)，总进度看板见 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)。
+- **仍未锁定的正式版边界**：游戏正式名称（`ming-end-trilogy` 仅为工作名）、系列三部或五部规模、Steam 正式版最低/推荐硬件配置、预算工期、正式版约 500 人口径与炮兵可操性。
