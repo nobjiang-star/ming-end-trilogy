@@ -4,20 +4,25 @@
  */
 import {
   WORLD,
-  getNorthFordCenter,
-  getSouthFordCenter,
+  getConfluenceFordCenter,
+  getHunNorthFordCenter,
+  getMapRegion,
+  getSouthSuziFordCenter,
   isCavalryUnit,
   isDeepWater,
   isInCampZone,
   isInForestZone,
   isInRiverFord,
   isOnWithdrawalPath,
-  sampleRiverCenterX,
-  sampleRiverHalfWidth,
+  pushOutOfRiver,
+  sampleHunSignedDist,
   sampleRiverSignedDist,
+  sampleSuziSignedDist,
   sampleTerrainHeight,
   sampleTerrainSlope,
   type Faction,
+  type FormationShape,
+  type MapRegion,
   type OrderState,
   type SquadCommand,
   type UnitType,
@@ -46,6 +51,7 @@ export interface SquadMoveTarget {
   x: number;
   z: number;
   facing: number;
+  customCols?: number;
 }
 
 export interface CohesionSample {
@@ -71,6 +77,8 @@ export interface FormationParams {
   facing: number;
   unitType: UnitType;
   command: SquadCommand;
+  formationShape?: FormationShape;
+  customCols?: number | null;
   orderState: OrderState;
   slope: number;
   inForest: boolean;
@@ -472,18 +480,22 @@ function isAngleInArc(angle: number, startAngle: number, endAngle: number, padRa
   return a >= startAngle - padRad && a <= endAngle + padRad;
 }
 
-// ==================== 木栅碰撞、冰河渡口与安全地形判定 ====================
+// ==================== 木栅碰撞、两河涉渡与安全地形判定 ====================
 
 export function isInFordApproachCorridor(x: number, z: number): boolean {
-  if (hypot(x - WORLD.northPassCenter.x, z - WORLD.northPassCenter.z) <= 34) {
+  if (hypot(x - WORLD.eastReinforcePass.x, z - WORLD.eastReinforcePass.z) <= 30) {
     return true;
   }
-  const bankDist = sampleRiverSignedDist(x, z);
-  if (bankDist > 34) return false;
-  return (
-    Math.abs(z - WORLD.northFordZ) <= WORLD.northFordHalfLen + 11 ||
-    Math.abs(z - WORLD.southFordZ) <= WORLD.southFordHalfLen + 12
-  );
+  if (hypot(x - WORLD.fushunGateCenter.x, z - WORLD.fushunGateCenter.z) <= 32) {
+    return true;
+  }
+  const c1 = getConfluenceFordCenter();
+  if (hypot(x - c1.x, z - c1.z) <= WORLD.suziConfluenceFord.radius + 10) return true;
+  const c2 = getSouthSuziFordCenter();
+  if (hypot(x - c2.x, z - c2.z) <= WORLD.suziSouthFord.radius + 10) return true;
+  const c3 = getHunNorthFordCenter();
+  if (hypot(x - c3.x, z - c3.z) <= WORLD.hunNorthFord.radius + 10) return true;
+  return false;
 }
 
 export function isTraversableTarget(x: number, z: number): boolean {
@@ -551,14 +563,10 @@ export function resolvePalisadeCollision(
     }
   }
 
-  // 2. 深水河道防坠入
+  // 2. 深水河道防坠入（沿最近河岸法线推出）
   if (isDeepWater(pos.x, pos.z)) {
-    const riverX = sampleRiverCenterX(pos.z);
-    const halfW = sampleRiverHalfWidth(pos.z);
-    const prevRiverX = sampleRiverCenterX(prevZ);
-    const bankSign = prevX < prevRiverX ? -1 : 1;
-    const safeX = riverX + bankSign * (halfW + 0.6);
-    pos = clampToWorld(safeX, pos.z);
+    const pushed = pushOutOfRiver(pos.x, pos.z, 0.85);
+    pos = clampToWorld(pushed.x, pushed.z);
     if (isDeepWater(pos.x, pos.z)) {
       pos = clampToWorld(prevX, prevZ);
     }
@@ -611,10 +619,8 @@ export function nudgeToSafeTerrain(x: number, z: number, extraPalisadeMargin = 0
   let p = nudgeOutOfPalisade(x, z, extraPalisadeMargin);
 
   if (isDeepWater(p.x, p.z)) {
-    const riverX = sampleRiverCenterX(p.z);
-    const halfW = sampleRiverHalfWidth(p.z);
-    const side = p.x < riverX ? -1 : 1;
-    p = clampToWorld(riverX + side * (halfW + 3.8), p.z);
+    const pushed = pushOutOfRiver(p.x, p.z, 3.8);
+    p = clampToWorld(pushed.x, pushed.z);
   }
 
   if (isTraversableTarget(p.x, p.z) && !isBlockedByPalisade(p.x, p.z, extraPalisadeMargin * 0.5)) {
@@ -633,7 +639,7 @@ export function nudgeToSafeTerrain(x: number, z: number, extraPalisadeMargin = 0
     }
   }
 
-  const fallback = p.x < sampleRiverCenterX(p.z) ? WORLD.campCenter : getNorthFordCenter();
+  const fallback = getMapRegion(p.x, p.z) === 'sw_camp' ? WORLD.campCenter : WORLD.vanguardCenter;
   for (let step = 1; step <= 6; step++) {
     const t = step / 6;
     const cx = p.x + (fallback.x - p.x) * t;
@@ -703,6 +709,36 @@ export function steerAroundPalisade(
   return fromInside ? bestGate.outer : bestGate.inner;
 }
 
+function routeAcrossFord(
+  fromX: number,
+  fromZ: number,
+  ford: Vec2,
+  nearNormX: number,
+  nearNormZ: number,
+  farNormX: number,
+  farNormZ: number,
+  finalTarget: Vec2,
+): Vec2 {
+  const distToFord = hypot(ford.x - fromX, ford.z - fromZ);
+  if (distToFord > 15.5) {
+    const approach = nudgeToSafeTerrain(
+      ford.x + nearNormX * 15.5,
+      ford.z + nearNormZ * 15.5,
+      0.8,
+    );
+    const distApproach = hypot(approach.x - fromX, approach.z - fromZ);
+    return distApproach > 6.5 ? approach : ford;
+  }
+
+  const exitPt = nudgeToSafeTerrain(ford.x + farNormX * 15.5, ford.z + farNormZ * 15.5, 0.8);
+  const toExitDot =
+    (exitPt.x - fromX) * farNormX + (exitPt.z - fromZ) * farNormZ;
+  if (toExitDot > 5.0 && isInRiverFord(fromX, fromZ)) {
+    return exitPt;
+  }
+  return finalTarget;
+}
+
 export function steerAroundTerrain(
   fromX: number,
   fromZ: number,
@@ -731,56 +767,69 @@ export function steerAroundTerrain(
   let nextGoal = safeTarget;
 
   if (crossesDeepWater) {
-    const northFord = getNorthFordCenter();
-    const southFord = getSouthFordCenter();
-    const northPass = WORLD.northPassCenter;
+    const fromReg: MapRegion = getMapRegion(fromX, fromZ);
+    const tgtReg: MapRegion = getMapRegion(safeTarget.x, safeTarget.z);
+    const fCon = getConfluenceFordCenter();
+    const fSouth = getSouthSuziFordCenter();
+    const fHun = getHunNorthFordCenter();
 
-    const fromRiverX = sampleRiverCenterX(fromZ);
-    const targetRiverX = sampleRiverCenterX(safeTarget.z);
-    const fromWest = fromX < fromRiverX;
-    const targetWest = safeTarget.x < targetRiverX;
-
-    if (fromWest === targetWest) {
+    if (fromReg === tgtReg) {
+      const midX = (fromX + safeTarget.x) * 0.5;
       const midZ = (fromZ + safeTarget.z) * 0.5;
-      const midRiverX = sampleRiverCenterX(midZ);
-      const midHalfW = sampleRiverHalfWidth(midZ);
-      const bankSign = fromWest ? -1 : 1;
-      nextGoal = nudgeToSafeTerrain(midRiverX + bankSign * (midHalfW + 12.0), midZ, 0.8);
-    } else {
-      const costN =
-        hypot(northFord.x - fromX, northFord.z - fromZ) +
-        hypot(safeTarget.x - northFord.x, safeTarget.z - northFord.z);
+      if (isDeepWater(midX, midZ) || sampleRiverSignedDist(midX, midZ) < 6) {
+        const anchor =
+          fromReg === 'sw_camp'
+            ? WORLD.campCenter
+            : fromReg === 'east_peninsula'
+              ? WORLD.vanguardCenter
+              : WORLD.northPassCenter;
+        const ax = anchor.x - midX;
+        const az = anchor.z - midZ;
+        const aLen = hypot(ax, az) || 1;
+        nextGoal = nudgeToSafeTerrain(midX + (ax / aLen) * 18, midZ + (az / aLen) * 18, 0.8);
+      }
+    } else if (
+      (fromReg === 'sw_camp' && tgtReg === 'east_peninsula') ||
+      (fromReg === 'east_peninsula' && tgtReg === 'sw_camp')
+    ) {
+      const costC =
+        hypot(fCon.x - fromX, fCon.z - fromZ) + hypot(safeTarget.x - fCon.x, safeTarget.z - fCon.z);
       const costS =
-        hypot(southFord.x - fromX, southFord.z - fromZ) +
-        hypot(safeTarget.x - southFord.x, safeTarget.z - southFord.z);
-      const costP =
-        hypot(northPass.x - fromX, northPass.z - fromZ) +
-        hypot(safeTarget.x - northPass.x, safeTarget.z - northPass.z) +
-        12;
-
-      if (costP < costN && costP < costS) {
-        const distToPass = hypot(northPass.x - fromX, northPass.z - fromZ);
-        nextGoal = distToPass > 9.0 ? northPass : safeTarget;
+        hypot(fSouth.x - fromX, fSouth.z - fromZ) +
+        hypot(safeTarget.x - fSouth.x, safeTarget.z - fSouth.z);
+      const ford = costC <= costS ? fCon : fSouth;
+      const fromWest = fromReg === 'sw_camp';
+      nextGoal = routeAcrossFord(
+        fromX,
+        fromZ,
+        ford,
+        fromWest ? -0.804 : 0.804,
+        fromWest ? 0.595 : -0.595,
+        fromWest ? 0.804 : -0.804,
+        fromWest ? -0.595 : 0.595,
+        safeTarget,
+      );
+    } else if (
+      (fromReg === 'north_hun' && tgtReg === 'east_peninsula') ||
+      (fromReg === 'east_peninsula' && tgtReg === 'north_hun')
+    ) {
+      const fromNorth = fromReg === 'north_hun';
+      nextGoal = routeAcrossFord(
+        fromX,
+        fromZ,
+        fHun,
+        fromNorth ? -0.605 : 0.605,
+        fromNorth ? -0.796 : 0.796,
+        fromNorth ? 0.605 : -0.605,
+        fromNorth ? 0.796 : -0.796,
+        safeTarget,
+      );
+    } else {
+      // north_hun <-> sw_camp 两跳经停东半岛两渡口
+      if (fromReg === 'north_hun') {
+        nextGoal = routeAcrossFord(fromX, fromZ, fHun, -0.605, -0.796, 0.605, 0.796, fCon);
       } else {
-        const ford = costN <= costS ? northFord : southFord;
-        const fordHalfW = sampleRiverHalfWidth(ford.z);
-        const nearSign = fromWest ? -1 : 1;
-        const farSign = -nearSign;
-
-        const nearBank: Vec2 = { x: ford.x + nearSign * (fordHalfW + 6.0), z: ford.z };
-        const farBank: Vec2 = { x: ford.x + farSign * (fordHalfW + 11.0), z: ford.z };
-
-        const dzToFord = Math.abs(fromZ - ford.z);
-        const alongNear = (fromX - ford.x) * nearSign;
-
-        if (alongNear > fordHalfW + 1.5 && dzToFord > 8.5) {
-          nextGoal = nearBank;
-        } else if (alongNear > -(fordHalfW + 4.0)) {
-          const safeCrossZ = clamp(fromZ, ford.z - 7.5, ford.z + 7.5);
-          nextGoal = { x: farBank.x, z: safeCrossZ + (ford.z - safeCrossZ) * 0.5 };
-        } else {
-          nextGoal = safeTarget;
-        }
+        nextGoal = routeAcrossFord(fromX, fromZ, fCon, -0.804, 0.595, 0.804, -0.595, fHun);
       }
     }
   }
@@ -824,10 +873,15 @@ export function computeFormationLooseness(
   orderState: OrderState,
   slope: number,
   inForest: boolean,
+  formationShape: FormationShape = 'line',
 ): number {
   let factor = 1.0;
   if (command === 'HOLD_FORMATION') factor *= 0.86;
   else if (command === 'WITHDRAW') factor *= 1.12;
+  else if (command === 'CHARGE') factor *= 0.94;
+
+  if (formationShape === 'dense') factor *= 0.78;
+  else if (formationShape === 'loose') factor *= 1.48;
 
   if (orderState === 'SHAKEN') factor += 0.12;
   else if (orderState === 'WAVERING') factor += 0.28;
@@ -837,18 +891,136 @@ export function computeFormationLooseness(
   const safeSlope = Number.isNaN(slope) ? 0 : slope;
   if (safeSlope > 0.22) factor += Math.min(0.22, (safeSlope - 0.22) * 0.85);
 
-  return clamp(factor, 0.8, 2.05);
+  return clamp(factor, 0.72, 2.25);
 }
 
-// ==================== 七兵种编队槽位计算 ====================
+// ==================== 七兵种 & 四大主动阵法槽位计算 ====================
+
+function pushCavalryWedgeSlots(
+  p: FormationParams,
+  looseness: number,
+  fwdX: number,
+  fwdZ: number,
+  rightX: number,
+  rightZ: number,
+  jitterAmp: number,
+  output: FormationSlot[],
+): void {
+  const colStep = 2.05 * looseness;
+  const rowStep = 2.35 * looseness;
+
+  // 预计算各排宽度（1, 3, 5, 7, ... 最宽 15）以居中楔形重心
+  const rowCounts: number[] = [];
+  let left = p.count;
+  let r = 0;
+  while (left > 0) {
+    const cap = Math.min(left, Math.min(15, 1 + r * 2));
+    rowCounts.push(cap);
+    left -= cap;
+    r++;
+  }
+  const numRows = rowCounts.length;
+  let idx = 0;
+  for (let rank = 0; rank < numRows; rank++) {
+    const colsInRank = rowCounts[rank];
+    const forwardOff = ((numRows - 1) * 0.45 - rank) * rowStep;
+    for (let file = 0; file < colsInRank; file++) {
+      const lateralOff = (file - (colsInRank - 1) * 0.5) * colStep;
+      const tipPullBack = Math.abs(file - (colsInRank - 1) * 0.5) * 0.42 * rowStep;
+      const jLat = slotJitter(idx, 1) * jitterAmp;
+      const jFwd = slotJitter(idx, 2) * jitterAmp;
+      const rawX = p.centerX + rightX * (lateralOff + jLat) + fwdX * (forwardOff - tipPullBack + jFwd);
+      const rawZ = p.centerZ + rightZ * (lateralOff + jLat) + fwdZ * (forwardOff - tipPullBack + jFwd);
+      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35);
+      output.push({ x: safe.x, z: safe.z, rank, file });
+      idx++;
+    }
+  }
+}
+
+function pushInfantryCircleSlots(
+  p: FormationParams,
+  looseness: number,
+  fwdX: number,
+  fwdZ: number,
+  rightX: number,
+  rightZ: number,
+  jitterAmp: number,
+  output: FormationSlot[],
+): void {
+  const ringStep = 1.32 * looseness;
+  let remaining = p.count;
+  let idx = 0;
+  let ringIdx = 0;
+
+  // 从外圈到内芯排列四面防御圆阵，彻底消除背面破绽
+  const maxR = Math.max(2.6, Math.sqrt(p.count) * 0.72 * looseness);
+  let r = maxR;
+  while (remaining > 0) {
+    if (r < 1.1 || remaining <= 4) {
+      for (let i = 0; i < remaining; i++) {
+        const a = (TWO_PI * i) / Math.max(1, remaining);
+        const rad = remaining === 1 ? 0 : 0.85 * ringStep;
+        const jLat = slotJitter(idx, 1) * jitterAmp;
+        const jFwd = slotJitter(idx, 2) * jitterAmp;
+        const rawX = p.centerX + rightX * (Math.cos(a) * rad + jLat) + fwdX * (Math.sin(a) * rad + jFwd);
+        const rawZ = p.centerZ + rightZ * (Math.cos(a) * rad + jLat) + fwdZ * (Math.sin(a) * rad + jFwd);
+        const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35);
+        output.push({ x: safe.x, z: safe.z, rank: ringIdx, file: i });
+        idx++;
+      }
+      break;
+    }
+
+    const circumference = TWO_PI * r;
+    const cap = Math.min(remaining, Math.max(8, Math.floor(circumference / ringStep)));
+    for (let i = 0; i < cap; i++) {
+      const a = (TWO_PI * i) / cap;
+      const lat = Math.cos(a) * r;
+      const fwd = Math.sin(a) * r;
+      const jLat = slotJitter(idx, 1) * jitterAmp;
+      const jFwd = slotJitter(idx, 2) * jitterAmp;
+      const rawX = p.centerX + rightX * (lat + jLat) + fwdX * (fwd + jFwd);
+      const rawZ = p.centerZ + rightZ * (lat + jLat) + fwdZ * (fwd + jFwd);
+      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35);
+      output.push({ x: safe.x, z: safe.z, rank: ringIdx, file: i });
+      idx++;
+    }
+    remaining -= cap;
+    r -= ringStep;
+    ringIdx++;
+  }
+}
 
 export function computeFormationSlots(p: FormationParams, output: FormationSlot[] = []): FormationSlot[] {
   output.length = 0;
   if (p.count <= 0) return output;
 
-  let looseness = computeFormationLooseness(p.command, p.orderState, p.slope, p.inForest);
-  if (isCavalryUnit(p.unitType) && looseness < 0.94) {
-    looseness = 0.94;
+  const shape: FormationShape = p.formationShape ?? 'line';
+  let looseness = computeFormationLooseness(p.command, p.orderState, p.slope, p.inForest, shape);
+  if (isCavalryUnit(p.unitType) && looseness < 0.88) {
+    looseness = 0.88;
+  }
+
+  const safeFacing = normalizeAngle(p.facing);
+  const fwdX = Math.sin(safeFacing);
+  const fwdZ = Math.cos(safeFacing);
+  const rightX = Math.cos(safeFacing);
+  const rightZ = -Math.sin(safeFacing);
+
+  let jitterAmp = 0.12;
+  if (p.orderState === 'ROUTED') jitterAmp = 0.55;
+  else if (p.orderState === 'WAVERING') jitterAmp = 0.3;
+  else if (p.inForest) jitterAmp = 0.22;
+  else if (p.command === 'HOLD_FORMATION' || shape === 'dense') jitterAmp = 0.06;
+
+  if (shape === 'special' && p.command !== 'WITHDRAW') {
+    if (isCavalryUnit(p.unitType)) {
+      pushCavalryWedgeSlots(p, looseness, fwdX, fwdZ, rightX, rightZ, jitterAmp, output);
+    } else {
+      pushInfantryCircleSlots(p, looseness, fwdX, fwdZ, rightX, rightZ, jitterAmp, output);
+    }
+    return output;
   }
 
   let maxCols: number;
@@ -946,22 +1118,15 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       break;
   }
 
+  if (p.customCols != null && p.command !== 'WITHDRAW') {
+    maxCols = clamp(Math.round(p.customCols), 4, Math.min(p.count, 40));
+    crescentCurve = 0;
+  }
+
   maxCols = Math.max(1, maxCols | 0);
   const colSpacing = baseColSpacing * looseness;
   const rowSpacing = baseRowSpacing * looseness;
   const numRows = Math.ceil(p.count / maxCols);
-
-  const safeFacing = normalizeAngle(p.facing);
-  const fwdX = Math.sin(safeFacing);
-  const fwdZ = Math.cos(safeFacing);
-  const rightX = Math.cos(safeFacing);
-  const rightZ = -Math.sin(safeFacing);
-
-  let jitterAmp = 0.12;
-  if (p.orderState === 'ROUTED') jitterAmp = 0.55;
-  else if (p.orderState === 'WAVERING') jitterAmp = 0.3;
-  else if (p.inForest) jitterAmp = 0.22;
-  else if (p.command === 'HOLD_FORMATION') jitterAmp = 0.06;
 
   let idx = 0;
   for (let rank = 0; rank < numRows; rank++) {
@@ -1073,6 +1238,7 @@ export function computeLineFormationTargets(
   squadCenters: readonly Vec2[],
   lineStart: Vec2,
   lineEnd: Vec2,
+  singleUnitSpacing = 1.38,
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1120,7 +1286,8 @@ export function computeLineFormationTargets(
   const facing = safeAtan2(fwdX, fwdZ, 1.57);
   if (n === 1) {
     const safeMid = nudgeToSafeTerrain(midX, midZ, 1.0);
-    return [{ x: safeMid.x, z: safeMid.z, facing }];
+    const cols = clamp(Math.round(lineLen / Math.max(1.1, singleUnitSpacing)), 4, 40);
+    return [{ x: safeMid.x, z: safeMid.z, facing, customCols: cols }];
   }
 
   const orderIndices = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);

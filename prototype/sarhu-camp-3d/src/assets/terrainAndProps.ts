@@ -14,16 +14,20 @@ import * as THREE from 'three';
 import {
   WORLD,
   distToPath,
+  getConfluenceFordCenter,
+  getHunNorthFordCenter,
+  getSouthSuziFordCenter,
   isInCampZone,
   isInForestZone,
   isInRiverFord,
   isOnJilinCliff,
   isOnWithdrawalPath,
-  sampleHunWestRiverCenterZ,
-  sampleRiverCenterX,
-  sampleRiverHalfWidth,
+  sampleHunRiverCenterZ,
+  sampleHunRiverHalfWidth,
   sampleRiverSignedDist,
   sampleSnowMask,
+  sampleSuziRiverCenterX,
+  sampleSuziRiverHalfWidth,
   sampleTerrainHeight,
   sampleTerrainNormal,
   sampleTerrainSlope,
@@ -110,6 +114,14 @@ function buildTerrainMesh(textures: AssetTextureSet): THREE.Mesh {
     if (inCamp) {
       const campBlend = clamp01(1 - dCamp / (WORLD.campRadius + 4));
       tmp.lerp(colCampEarth, 0.55 * campBlend + 0.14);
+    }
+
+    const roadDist = Math.min(
+      distToPath(x, z, WORLD.fushunNorthRoad),
+      distToPath(x, z, WORLD.fushunSouthRoad),
+    );
+    if (roadDist < 5.5 && riverDist > 2.2) {
+      tmp.lerp(colCampEarth, (1 - roadDist / 5.5) * 0.62);
     }
 
     const rockMask = clamp01((slope - 0.24) * 3.2);
@@ -218,10 +230,10 @@ function buildHunSuziRiverAndIceFloes(
 
   const floes: IceFloeEntry[] = [];
   for (let i = 0; i < 120; i++) {
-    const isMain = i < 88;
+    const isHun = i < 74;
     floes.push({
-      branch: isMain ? 'main' : 'west',
-      coord: isMain ? -140 + rng() * 305 : -170 + rng() * 165,
+      branch: isHun ? 'main' : 'west',
+      coord: isHun ? -168 + rng() * 320 : -8 + rng() * 172,
       lateralFrac: (rng() - 0.5) * 1.45,
       speed: 1.4 + rng() * 2.1,
       rotY: rng() * Math.PI * 2,
@@ -295,11 +307,11 @@ function buildPalisadesAndCampProps(
     }
   }
 
-  // B. 界藩山吉林崖顶筑城半完成木栅栏杆 (132, -64)
+  // B. 界藩山吉林崖顶筑城半完成木栅栏杆 (108, -28)
   for (let i = 0; i <= 48; i++) {
     const t = i / 48;
-    const ang = THREE.MathUtils.lerp(Math.PI * 0.65, Math.PI * 1.48, t);
-    const r = 24 + Math.sin(ang * 5) * 1.2;
+    const ang = THREE.MathUtils.lerp(Math.PI * 0.62, Math.PI * 1.42, t);
+    const r = 22 + Math.sin(ang * 5) * 1.2;
     const x = WORLD.jilinCliffCenter.x + Math.cos(ang) * r;
     const z = WORLD.jilinCliffCenter.z + Math.sin(ang) * r;
     const y = sampleTerrainHeight(x, z);
@@ -323,10 +335,37 @@ function buildPalisadesAndCampProps(
   if (logInst.instanceColor) logInst.instanceColor.needsUpdate = true;
   group.add(logInst);
 
-  // C. 河西岸滞留重型车营：16 辆被杜松弃留河西的木制战车/辎重车 (-58, -48)
+  // C0. 正西抚顺关关城门槛牌坊 (-154, 18)
+  const gateStoneMat = new THREE.MeshStandardMaterial({ color: 0x6c6860, roughness: 0.92 });
+  const gateBeamMat = new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.88 });
+  const gx = WORLD.fushunGateCenter.x;
+  const gz = WORLD.fushunGateCenter.z;
+  const gy = sampleTerrainHeight(gx, gz);
+  const gateGroup = new THREE.Group();
+  gateGroup.position.set(gx, gy, gz);
+  gateGroup.rotation.y = 0.08;
+  const plinthGeo = new THREE.BoxGeometry(2.6, 2.2, 2.6);
+  const colGeo = new THREE.BoxGeometry(1.1, 6.2, 1.1);
+  const roofGeo = new THREE.BoxGeometry(2.4, 1.4, 15.6);
+  const plinthL = new THREE.Mesh(plinthGeo, gateStoneMat);
+  plinthL.position.set(0, 1.0, -5.8);
+  const plinthR = new THREE.Mesh(plinthGeo, gateStoneMat);
+  plinthR.position.set(0, 1.0, 5.8);
+  const colL = new THREE.Mesh(colGeo, gateBeamMat);
+  colL.position.set(0, 4.2, -5.8);
+  const colR = new THREE.Mesh(colGeo, gateBeamMat);
+  colR.position.set(0, 4.2, 5.8);
+  const roof = new THREE.Mesh(roofGeo, gateStoneMat);
+  roof.position.set(0, 7.3, 0);
+  gateGroup.add(plinthL, plinthR, colL, colR, roof);
+  group.add(gateGroup);
+
+  // C. 交汇口西岸泥滩滞留重型车营：16 辆木制偏厢车 + 6 门陷岸大将军炮/大型佛郎机炮车 (-50, 14)
   const wagonBodyGeo = new THREE.BoxGeometry(2.6, 0.92, 1.48);
   const wheelGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.16, 12);
   wheelGeo.rotateX(Math.PI / 2);
+  const barrelGeo = new THREE.CylinderGeometry(0.14, 0.21, 2.35, 10);
+  barrelGeo.rotateZ(Math.PI / 2);
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0x8a6d4b,
     map: textures.woodPolished.map,
@@ -344,13 +383,13 @@ function buildPalisadesAndCampProps(
       wagonPositions.push({
         x: WORLD.strandedWagonsCenter.x + (c - 1.5) * 5.2 + (rng() - 0.5) * 1.4,
         z: WORLD.strandedWagonsCenter.z + (r - 1.5) * 4.4 + (rng() - 0.5) * 1.2,
-        rot: 1.52 + (rng() - 0.5) * 0.28,
+        rot: 1.48 + (rng() - 0.5) * 0.28,
       });
     }
   }
 
   const bodyInst = new THREE.InstancedMesh(wagonBodyGeo, woodMat, wagonPositions.length);
-  const wheelInst = new THREE.InstancedMesh(wheelGeo, ironMat, wagonPositions.length * 4);
+  const wheelInst = new THREE.InstancedMesh(wheelGeo, ironMat, wagonPositions.length * 4 + 12);
   bodyInst.castShadow = true;
   bodyInst.receiveShadow = true;
   wheelInst.castShadow = true;
@@ -379,9 +418,35 @@ function buildPalisadesAndCampProps(
       }
     }
   }
+
+  // 6 门滞留西岸重型铁炮（大将军炮/大型佛郎机，非红夷大炮）
+  const cannonInst = new THREE.InstancedMesh(barrelGeo, ironMat, 6);
+  cannonInst.castShadow = true;
+  for (let i = 0; i < 6; i++) {
+    const cx = WORLD.strandedWagonsCenter.x + 12 + (i % 2) * 4.8 + (rng() - 0.5) * 1.2;
+    const cz = WORLD.strandedWagonsCenter.z - 6 + Math.floor(i / 2) * 5.2;
+    const cy = sampleTerrainHeight(cx, cz);
+    const rot = 0.08 + (rng() - 0.5) * 0.25;
+    dummy.position.set(cx, cy + 0.82, cz);
+    dummy.rotation.set(0, rot, 0.08);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    cannonInst.setMatrixAt(i, dummy.matrix);
+
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    for (const lz of [-0.65, 0.65]) {
+      dummy.position.set(cx - lz * sin, cy + 0.54, cz + lz * cos);
+      dummy.rotation.set(0, rot, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      wheelInst.setMatrixAt(wIdx++, dummy.matrix);
+    }
+  }
   bodyInst.instanceMatrix.needsUpdate = true;
   wheelInst.instanceMatrix.needsUpdate = true;
-  group.add(bodyInst, wheelInst);
+  cannonInst.instanceMatrix.needsUpdate = true;
+  group.add(bodyInst, wheelInst, cannonInst);
 
   // D. 萨尔浒山南岸大营 6 座脊顶帐幕
   const canvasMat = new THREE.MeshStandardMaterial({
@@ -712,25 +777,26 @@ function buildFordsAndNightTorches(textures: AssetTextureSet): {
   const stakeMat = new THREE.MeshStandardMaterial({ color: 0x5c4732, roughness: 0.9 });
   const clothMat = new THREE.MeshBasicMaterial({ color: 0xd9ad5b });
 
-  const markFord = (zPos: number) => {
-    const cx = sampleRiverCenterX(zPos);
-    const hw = sampleRiverHalfWidth(zPos);
-    for (const side of [-1, 1]) {
-      for (const zOff of [-WORLD.northFordHalfLen + 2, WORLD.northFordHalfLen - 2]) {
-        const fx = cx + side * (hw + 2.5);
-        const fz = zPos + zOff;
-        const fy = sampleTerrainHeight(fx, fz);
-        const post = new THREE.Mesh(stakeGeo, stakeMat);
-        post.position.set(fx, fy + 1.0, fz);
-        const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.08), clothMat);
-        ribbon.position.set(0.28, 0.8, 0);
-        post.add(ribbon);
-        group.add(post);
-      }
+  const markFordSpot = (cx: number, cz: number, r: number) => {
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + 0.4;
+      const fx = cx + Math.cos(ang) * (r * 0.82);
+      const fz = cz + Math.sin(ang) * (r * 0.82);
+      const fy = sampleTerrainHeight(fx, fz);
+      const post = new THREE.Mesh(stakeGeo, stakeMat);
+      post.position.set(fx, Math.max(WORLD.waterLevel - 0.1, fy) + 1.0, fz);
+      const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.08), clothMat);
+      ribbon.position.set(0.28, 0.8, 0);
+      post.add(ribbon);
+      group.add(post);
     }
   };
-  markFord(WORLD.northFordZ);
-  markFord(WORLD.southFordZ);
+  const f1 = getConfluenceFordCenter();
+  const f2 = getSouthSuziFordCenter();
+  const f3 = getHunNorthFordCenter();
+  markFordSpot(f1.x, f1.z, WORLD.suziConfluenceFord.radius);
+  markFordSpot(f2.x, f2.z, WORLD.suziSouthFord.radius);
+  markFordSpot(f3.x, f3.z, WORLD.hunNorthFord.radius);
 
   // 「明兵举火」脉冲火光精灵（阶段四入夜时亮起）
   const vanguardTorches: THREE.Sprite[] = [];
@@ -861,15 +927,17 @@ export function buildBattlefieldEnvironment(
       let x: number;
       let z: number;
       if (f.branch === 'main') {
-        z = f.coord + timeSec * f.speed;
-        z = ((((z + 150) % 315) + 315) % 315) - 150;
-        const cx = sampleRiverCenterX(z);
-        const hw = sampleRiverHalfWidth(z);
-        x = cx + f.lateralFrac * (hw * 0.72);
+        x = f.coord - timeSec * f.speed * 1.1;
+        x = ((((x + 172) % 338) + 338) % 338) - 172;
+        const cz = sampleHunRiverCenterZ(x);
+        const hw = sampleHunRiverHalfWidth(x);
+        z = cz + f.lateralFrac * (hw * 0.68);
       } else {
-        x = f.coord - timeSec * f.speed * 0.9;
-        x = ((((x + 175) % 175) + 175) % 175) - 175;
-        z = sampleHunWestRiverCenterZ(x) + f.lateralFrac * 8.5;
+        z = f.coord - timeSec * f.speed * 0.95;
+        z = ((((z + 10) % 180) + 180) % 180) - 10;
+        const cx = sampleSuziRiverCenterX(z);
+        const hw = sampleSuziRiverHalfWidth(z);
+        x = cx + f.lateralFrac * (hw * 0.64);
       }
 
       iceDummy.position.set(x, WORLD.waterLevel + 0.05, z);

@@ -50,6 +50,7 @@ export interface AiSquadView {
   inFord: boolean;
   onWithdrawalPath: boolean;
   meleeRatio: number;
+  isVanguardPlayer?: boolean;
 }
 
 export interface JinSquadSpawnSpec {
@@ -96,50 +97,50 @@ interface JinSquadMemory {
 export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   {
     id: 'jin-arch-1',
-    name: '正白旗 · 吉林崖守军弓营',
+    name: '正白旗 · 吉林崖西坡弓营',
     unitType: 'laterjin_archer',
     count: 90,
-    spawnX: 104,
-    spawnZ: -48,
-    facing: -1.57,
+    spawnX: 92,
+    spawnZ: -32,
+    facing: -1.45,
     role: 'front_harass',
     activationDelaySec: 0,
     waveIndex: 1,
   },
   {
     id: 'jin-heavy-1',
-    name: '镶白旗 · 界藩城巴牙喇',
+    name: '镶白旗 · 吉林崖守军巴牙喇',
     unitType: 'laterjin_heavy_melee',
     count: 85,
-    spawnX: 96,
+    spawnX: 88,
     spawnZ: -12,
-    facing: -1.57,
+    facing: -1.55,
     role: 'north_pressure',
-    activationDelaySec: 1,
-    waveIndex: 1,
-  },
-  {
-    id: 'jin-cav-1',
-    name: '镶黄旗 · 浑河截渡铁骑',
-    unitType: 'laterjin_cavalry',
-    count: 80,
-    spawnX: -16,
-    spawnZ: -84,
-    facing: 0.25,
-    role: 'flank_envelop',
     activationDelaySec: 2,
     waveIndex: 1,
   },
   {
+    id: 'jin-cav-1',
+    name: '镶黄旗 · 浑河渡口铁骑',
+    unitType: 'laterjin_cavalry',
+    count: 80,
+    spawnX: 78,
+    spawnZ: -44,
+    facing: -1.8,
+    role: 'flank_envelop',
+    activationDelaySec: 3,
+    waveIndex: 1,
+  },
+  {
     id: 'jin-heavy-2',
-    name: '正黄旗 · 巴牙喇破阵重步',
+    name: '正黄旗 · 吉林崖南翼重步',
     unitType: 'laterjin_heavy_melee',
     count: 85,
-    spawnX: 98,
-    spawnZ: 22,
-    facing: -1.62,
+    spawnX: 90,
+    spawnZ: 10,
+    facing: -1.65,
     role: 'east_flank',
-    activationDelaySec: 3,
+    activationDelaySec: 4,
     waveIndex: 1,
   },
   {
@@ -147,11 +148,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '正红旗 · 苏子河截渡铁骑',
     unitType: 'laterjin_cavalry',
     count: 80,
-    spawnX: -4,
-    spawnZ: 86,
-    facing: -0.15,
+    spawnX: 44,
+    spawnZ: 96,
+    facing: -1.2,
     role: 'flank_envelop',
-    activationDelaySec: 4,
+    activationDelaySec: 6,
     waveIndex: 1,
   },
   {
@@ -159,82 +160,85 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶红旗 · 萨尔浒攻坚弓营',
     unitType: 'laterjin_archer',
     count: 100,
-    spawnX: -42,
-    spawnZ: 108,
-    facing: -1.1,
+    spawnX: 16,
+    spawnZ: 112,
+    facing: -0.9,
     role: 'front_harass',
-    activationDelaySec: 2,
+    activationDelaySec: 8,
     waveIndex: 1,
   },
 ];
 
 interface ScheduledReinforcement {
   triggerTimeSec: number;
+  triggerOnJilin?: boolean;
   waveIndex: number;
   spec: JinSquadSpawnSpec;
 }
 
-/** 第 2 波（42s +320 @ 1.0）与第 3 波（75s +320 @ 1.0），总计 1,160 人/骑 @ 1.0 */
+/** 第 2 波（推进至吉林崖半山腰/20s 触发东路二旗援军 +320 @ 1.0）与第 3 波（45s 六旗扑萨尔浒 +320 @ 1.0），总计 1,160 */
 const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
   {
-    triggerTimeSec: 42,
+    triggerTimeSec: 20,
+    triggerOnJilin: true,
     waveIndex: 2,
     spec: {
       id: 'jin-arch-3',
-      name: '镶蓝旗 · 狂风压阵弓营',
+      name: '镶蓝旗 · 吉林崖东援弓营',
       unitType: 'laterjin_archer',
       count: 160,
-      spawnX: 114,
-      spawnZ: -68,
-      facing: -1.52,
+      spawnX: 144,
+      spawnZ: -38,
+      facing: -1.6,
       role: 'north_pressure',
       activationDelaySec: 0,
       waveIndex: 2,
     },
   },
   {
-    triggerTimeSec: 42,
+    triggerTimeSec: 20,
+    triggerOnJilin: true,
     waveIndex: 2,
     spec: {
       id: 'jin-heavy-3',
-      name: '正蓝旗 · 巴牙喇重甲先锋',
+      name: '正蓝旗 · 东山巴牙喇援军',
       unitType: 'laterjin_heavy_melee',
       count: 160,
-      spawnX: 112,
-      spawnZ: 34,
-      facing: -1.65,
+      spawnX: 142,
+      spawnZ: -8,
+      facing: -1.7,
       role: 'east_flank',
       activationDelaySec: 0,
       waveIndex: 2,
     },
   },
   {
-    triggerTimeSec: 75,
+    triggerTimeSec: 45,
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
-      name: '正黄旗 · 汗王北渡合围铁骑',
+      name: '正黄旗 · 六旗合围铁骑',
       unitType: 'laterjin_cavalry',
       count: 160,
-      spawnX: -12,
-      spawnZ: -48,
-      facing: 1.45,
+      spawnX: 8,
+      spawnZ: 132,
+      facing: -0.6,
       role: 'pursuit_cutoff',
       activationDelaySec: 0,
       waveIndex: 3,
     },
   },
   {
-    triggerTimeSec: 75,
+    triggerTimeSec: 45,
     waveIndex: 3,
     spec: {
       id: 'jin-arch-4',
       name: '正红旗 · 夜战暗射合围营',
       unitType: 'laterjin_archer',
       count: 160,
-      spawnX: -6,
-      spawnZ: 52,
-      facing: 1.25,
+      spawnX: 34,
+      spawnZ: 134,
+      facing: -0.5,
       role: 'flank_envelop',
       activationDelaySec: 0,
       waveIndex: 3,
@@ -280,11 +284,17 @@ export class LaterJinAIController {
     return this.currentWaveIndex;
   }
 
-  public update(dt: number, timeSec: number, squads: readonly AiSquadView[]): AiUpdateResult {
+  public update(
+    dt: number,
+    timeSec: number,
+    squads: readonly AiSquadView[],
+    jilinTriggered = false,
+  ): AiUpdateResult {
     const newSpawns: JinSquadSpawnSpec[] = [];
 
     for (const wave of REINFORCEMENT_WAVES) {
-      if (timeSec >= wave.triggerTimeSec && !this.spawnedReinforcementIds.has(wave.spec.id)) {
+      const fired = wave.triggerOnJilin ? jilinTriggered : timeSec >= wave.triggerTimeSec;
+      if (fired && !this.spawnedReinforcementIds.has(wave.spec.id)) {
         this.spawnedReinforcementIds.add(wave.spec.id);
         if (wave.waveIndex > this.currentWaveIndex) {
           this.currentWaveIndex = wave.waveIndex;
@@ -725,6 +735,9 @@ export class LaterJinAIController {
       if (m.unitType === 'ming_shield_guard' || m.unitType === 'ming_spearman') score -= 12;
       if (m.inCamp) score -= 8;
       if (m.orderState === 'WAVERING') score -= 10;
+      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
+        score += 95;
+      }
       if (mem.role === 'north_pressure' && m.centerZ < 5) score -= 14;
       if (mem.role === 'east_flank' && m.centerZ > -5) score -= 14;
       if (m.id === mem.targetSquadId) score -= 8;
@@ -748,10 +761,13 @@ export class LaterJinAIController {
     for (const m of mingActive) {
       let score = hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
       if (m.unitType === 'ming_matchlock') score -= 28;
-      if (m.orderState === 'ROUTED') score -= 22;
+      if (m.orderState === 'ROUTED' && m.isVanguardPlayer !== false) score -= 22;
       else if (m.orderState === 'WAVERING') score -= 16;
       else if (m.orderState === 'SHAKEN') score -= 6;
       if (m.command === 'WITHDRAW' || m.onWithdrawalPath) score -= 24;
+      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
+        score += 95;
+      }
 
       if (m.unitType === 'ming_spearman' && (m.command === 'HOLD_FORMATION' || m.command === 'STOP')) {
         score += 28;
@@ -782,6 +798,9 @@ export class LaterJinAIController {
       if (m.unitType === 'ming_matchlock') score -= 10;
       if (m.unitType === 'ming_spearman') score -= 6;
       if (m.unitType === 'ming_shield_guard') score += 8;
+      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
+        score += 95;
+      }
       if (mem.role === 'north_pressure' && m.centerZ < 0) score -= 12;
       if (mem.role === 'flank_envelop' && m.centerZ > 10) score -= 12;
       if (m.id === mem.targetSquadId) score -= 6.5;

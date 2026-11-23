@@ -1,12 +1,15 @@
 /**
- * 1619 萨尔浒之战（西路杜松军）· 360x360 浑河血战 WebGL2 推广版共享契约（ADR-021 / ADR-022）
- * 严格区分【史实】/【推论】/【合理复原】/【玩法改编】；
- * 辽东边军使用「车营、步营、骑营」，严禁京师三大营/乌真超哈/关宁铁骑/清中后期辫发与马铠。
+ * 1619 萨尔浒之战（西路杜松军）· 360x360 浑河—苏子河真实 Y 形交汇版共享契约（ADR-021 / ADR-022 / ADR-023）
+ * 严格依据《第一关战术图：西路杜松军作战与爆发点》精校水系方位：
+ *  - 浑河主干自东北（+X,-Z）流向正西/西南（-X），苏子河自东南（+X,+Z）流向西北汇入浑河；
+ *  - 三大板块：西侧抚顺关来路与河滩滞留重车、西南萨尔浒山大营、正东浑南苏北两河夹角半岛「界藩山·吉林崖」；
+ *  - 严格区分【史实】/【推论】/【合理复原】/【玩法改编】；
+ *  - 辽东边军使用「车营、步营、骑营」，严禁京师三大营/乌真超哈/关宁铁骑/红夷大炮/清中后期辫发与马铠。
  */
 
 export type Faction = 'ming' | 'laterjin';
 
-/** 七类实战步骑兵种（ADR-021 邮箱史料考据：明军车/步/骑三营 vs 后金八旗骑射与巴牙喇重甲护军） */
+/** 七类实战步骑兵种 */
 export type UnitType =
   | 'ming_spearman'
   | 'ming_shield_guard'
@@ -29,14 +32,26 @@ export function isMingUnit(unitType: UnitType): boolean {
   );
 }
 
-/** 网页版自适应性能档位：流畅(1200人) / 标准(2400人) / 极清(2400人+全阴影) */
+/** 网页版自适应性能档位 */
 export type PerformanceTier = 'smooth' | 'standard' | 'ultra';
 
-/** 士气与秩序状态（HUD 以状态标签与三段色条清晰表达） */
+/** 士气与秩序状态 */
 export type OrderState = 'STEADY' | 'SHAKEN' | 'WAVERING' | 'ROUTED';
 
-/** 编队级指令 */
-export type SquadCommand = 'HOLD_FORMATION' | 'MOVE' | 'STOP' | 'WITHDRAW';
+/** 编队级战术指令（ADR-023 解除 S 键冲突，补全 ATTACK 集火与 CHARGE 冲锋） */
+export type SquadCommand =
+  | 'HOLD_FORMATION'
+  | 'MOVE'
+  | 'ATTACK'
+  | 'CHARGE'
+  | 'STOP'
+  | 'WITHDRAW';
+
+/** 主动阵法样式：常规横阵 / 密盾拒骑阵 / 疏散抗箭阵 / 步兵四面圆阵·骑兵楔形冲阵 */
+export type FormationShape = 'line' | 'dense' | 'loose' | 'special';
+
+/** 地形三大自然河岸分区 */
+export type MapRegion = 'north_hun' | 'sw_camp' | 'east_peninsula';
 
 /** 单兵/单骑表现动画状态 */
 export type SoldierAnimState =
@@ -83,6 +98,11 @@ export interface SquadSnapshot {
   unitType: UnitType;
   isCavalry: boolean;
   command: SquadCommand;
+  formationShape: FormationShape;
+  customCols: number | null;
+  attackTargetSquadId: string | null;
+  fireAtWill: boolean;
+  chargeReadyRatio: number; // 0..1 骑兵冲锋蓄势进度
   orderState: OrderState;
   morale: number; // 0..100
   cohesion: number; // 0..1
@@ -101,7 +121,7 @@ export interface SquadSnapshot {
   inFord: boolean;
   onWithdrawalPath: boolean;
   volleyReady: number; // 0..1 火绳鸟铳装填进度
-  isVanguardPlayer: boolean; // true = 玩家可指挥的北岸千人先锋编队；false = 河中半渡主力或南岸萨尔浒山友军
+  isVanguardPlayer: boolean;
 }
 
 export interface DispatchReport {
@@ -153,10 +173,12 @@ export interface SimulationState {
   jinInitial: number;
   jinKills: number;
   waveIndex: number;
-  battleStage: number; // 2=强渡半渡受袭, 3=吉林崖受阻与六旗扑萨尔浒, 4=狂风黄沙与入夜举火, 5=六旗合围死战
-  windSandIntensity: number; // 0..1 阶段四午后狂风起沙
-  nightTorchIntensity: number; // 0..1 阶段四/五入夜「明兵举火」
-  scaleRatio: number; // 0.5 (流畅 1200人) | 1.0 (标准/极清 2400人)
+  battleStage: number; // 2=仰攻吉林崖与二旗惊变, 3=二旗反扑固守, 4=狂风起沙与入夜明兵举火, 5=六旗合围河口死战
+  jilinReinforcementTriggered: boolean;
+  objectiveText: string;
+  windSandIntensity: number; // 0..1 狂风黄沙
+  nightTorchIntensity: number; // 0..1 入夜「明兵举火」
+  scaleRatio: number; // 0.5 (流畅 1200) | 1.0 (标准/极清 2400)
   squads: SquadSnapshot[];
   soldiers: SoldierSnapshot[];
   reports: DispatchReport[];
@@ -164,51 +186,73 @@ export interface SimulationState {
 }
 
 /**
- * 1619 年三月初一西路杜松军真实地理三大板块空间常量（ADR-021，360x360）
- * -X 为西（抚顺关来向），+X 为东（界藩/赫图阿拉方向），-Z 为北（界藩山吉林崖方向），+Z 为南（萨尔浒山方向）
+ * 1619 年三月初一西路杜松军真实两河半岛地理常量（ADR-023，对照《第一关战术图》）
+ * -X 为西（抚顺关来向），+X 为东（吉林崖/赫图阿拉方向），-Z 为北（界藩山北麓），+Z 为南（萨尔浒山/苏子河上源）
  */
 export const WORLD = {
   size: 360,
   half: 180,
   waterLevel: -3.8,
 
-  // 1. 浑河南岸 · 萨尔浒山大营高地 (-68, 92)
-  campCenter: { x: -68, z: 92 },
-  campRadius: 30,
+  // 0. 正中两河浮冰交汇口 & 西来抚顺关入口
+  confluenceCenter: { x: -4, z: -10 },
+  fushunGateCenter: { x: -154, z: 18 },
 
-  // 2. 河西岸 · 滞留未渡的重型车营与火炮辎重阵地 (-58, -48)
-  strandedWagonsCenter: { x: -58, z: -48 },
+  // 1. 西南板块：抚顺关至交汇口西岸滞留重型车营与大将军炮/大型佛郎机炮 (-50, 14)
+  strandedWagonsCenter: { x: -50, z: 14 },
 
-  // 3. 苏子河北/东岸 · 杜松千人先锋已渡河列阵台地中心 (48, -14)
-  vanguardCenter: { x: 48, z: -14 },
-  outpostCenter: { x: 36, z: -22 },
+  // 2. 西南高地：萨尔浒山大营 (-34, 102)
+  campCenter: { x: -34, z: 102 },
+  campRadius: 28,
 
-  // 4. 苏子河东北岸 · 界藩山吉林崖高地要塞 (132, -64)
-  jilinCliffCenter: { x: 132, z: -64 },
-  jilinCliffRadius: 38,
+  // 3. 正东两河夹角半岛：杜松千人先锋列阵台地 (44, -4) & 界藩山吉林崖要塞 (108, -28)
+  vanguardCenter: { x: 44, z: -4 },
+  outpostCenter: { x: 44, z: -4 },
+  jilinCliffCenter: { x: 108, z: -28 },
+  jilinCliffRadius: 36,
+  eastReinforcePass: { x: 156, z: -22 },
+  northPassCenter: { x: 36, z: -118 },
 
-  // 5. 浑河—苏子河双浅滩渡口 + 浑河西流主干道
-  northFordZ: -52,
-  northFordHalfLen: 14.5,
-  southFordZ: 54,
-  southFordHalfLen: 14.5,
-  hunWestRiverZ: 22,
+  // 4. 三处跨河宽阔涉渡浅滩（均严格坐落于河道中心线）
+  suziConfluenceFord: { x: 14, z: 14, radius: 17.5 },
+  suziSouthFord: { x: 57, z: 66, radius: 17.5 },
+  hunNorthFord: { x: 36, z: -34, radius: 16.5 },
 
-  // 6. 北山隘口 & 西南撤离域
-  northPassCenter: { x: 18, z: -142 },
-  evacZone: { x: -142, z: 132, radius: 18 },
+  // 兼容旧代码读取点位
+  northFordZ: -34,
+  northFordHalfLen: 15.0,
+  southFordZ: 66,
+  southFordHalfLen: 15.0,
+  hunWestRiverZ: -11,
 
+  // 5. 西向退避通路 & 西南撤离域【玩法改编】
+  evacZone: { x: -144, z: 58, radius: 18 },
   withdrawalWaypoints: [
-    { x: 28, z: -24 },
-    { x: 8, z: -46 },
-    { x: -12, z: -52 },
-    { x: -42, z: -52 },
+    { x: 26, z: 6 },
+    { x: 14, z: 14 },
+    { x: -24, z: 18 },
+    { x: -84, z: 32 },
+    { x: -136, z: 54 },
+  ] as Vec2[],
+
+  fushunNorthRoad: [
+    { x: -154, z: 18 },
+    { x: -102, z: 22 },
+    { x: -50, z: 14 },
+    { x: -12, z: 14 },
+    { x: 14, z: 14 },
+  ] as Vec2[],
+
+  fushunSouthRoad: [
+    { x: -102, z: 22 },
+    { x: -72, z: 56 },
+    { x: -46, z: 86 },
   ] as Vec2[],
 
   palisadeArcs: [
-    { startAngle: -2.45, endAngle: -1.18, radius: 29.2 },
-    { startAngle: -0.72, endAngle: 0.34, radius: 30.0 },
-    { startAngle: 0.78, endAngle: 1.82, radius: 29.0 },
+    { startAngle: -2.45, endAngle: -1.18, radius: 27.2 },
+    { startAngle: -0.72, endAngle: 0.34, radius: 28.0 },
+    { startAngle: 0.78, endAngle: 1.82, radius: 27.0 },
   ],
 };
 
@@ -314,77 +358,84 @@ export function distToPath(x: number, z: number, pts: readonly Vec2[]): number {
 }
 
 // ============================================================================
-// 浑河—苏子河 Y/T 形两河交汇水系与双浅滩渡口
+// 浑河（东北—西南主干）× 苏子河（东南—西北支流）真实 Y 形两河交汇水系
 // ============================================================================
 
-export function sampleRiverCenterX(z: number): number {
-  return -10 + 14 * Math.sin(z * 0.0175 + 0.35) + 6 * Math.cos(z * 0.038 - 0.6);
+export function sampleHunRiverCenterZ(x: number): number {
+  const neRise = Math.max(0, x + 4) * -0.76;
+  return -11 + neRise + 6.5 * Math.sin(x * 0.024 + 0.4) + 3.2 * Math.cos(x * 0.048 - 0.5);
 }
 
-export function sampleRiverHalfWidth(z: number): number {
-  let baseW = 13.5 + 2.2 * Math.sin(z * 0.029);
-  if (z < -124) {
-    const narrowT = smoothStep(-124, -160, z);
-    baseW = lerp(baseW, 6.0, narrowT);
-  }
-  return baseW;
+export function sampleHunRiverHalfWidth(x: number): number {
+  return 12.5 + 2.0 * Math.sin(x * 0.026 + 0.8);
 }
 
-export function sampleHunWestRiverCenterZ(x: number): number {
-  return WORLD.hunWestRiverZ + 9.5 * Math.sin(x * 0.024 + 0.4);
+export function sampleHunSignedDist(x: number, z: number): number {
+  const centerZ = sampleHunRiverCenterZ(x);
+  const slopeCos = x > -4 ? 0.796 : 1.0;
+  return Math.abs(z - centerZ) * slopeCos - sampleHunRiverHalfWidth(x);
 }
 
-export function sampleHunWestRiverHalfWidth(x: number): number {
-  return 11.5 + 1.8 * Math.cos(x * 0.032);
+export function sampleSuziRiverCenterX(z: number): number {
+  return -4 + Math.max(0, z + 10) * 0.74 + 5.2 * Math.sin(z * 0.032 - 0.4);
 }
 
-export function sampleHunWestBranchSignedDist(x: number, z: number): number {
-  const mainCenterX = sampleRiverCenterX(z);
-  if (x > mainCenterX + 4) return 999;
-  const westBranchDist = Math.abs(z - sampleHunWestRiverCenterZ(x)) - sampleHunWestRiverHalfWidth(x);
-  const joinFade = smoothStep(mainCenterX + 4, mainCenterX - 6, x);
-  return lerp(999, westBranchDist, joinFade);
+export function sampleSuziRiverHalfWidth(z: number): number {
+  return 10.5 + 1.5 * Math.cos(z * 0.03);
 }
 
-export function getNorthFordCenter(): Vec2 {
-  return { x: sampleRiverCenterX(WORLD.northFordZ), z: WORLD.northFordZ };
-}
-
-export function getSouthFordCenter(): Vec2 {
-  return { x: sampleRiverCenterX(WORLD.southFordZ), z: WORLD.southFordZ };
+export function sampleSuziSignedDist(x: number, z: number): number {
+  if (z < -18) return 999;
+  const centerX = sampleSuziRiverCenterX(z);
+  const rawDist = Math.abs(x - centerX) * 0.804 - sampleSuziRiverHalfWidth(z);
+  const joinFade = smoothStep(-18, -4, z);
+  return lerp(999, rawDist, joinFade);
 }
 
 export function sampleRiverSignedDist(x: number, z: number): number {
-  const mainDist = Math.abs(x - sampleRiverCenterX(z)) - sampleRiverHalfWidth(z);
-  const westDist = sampleHunWestBranchSignedDist(x, z);
-  return Math.min(mainDist, westDist);
+  return Math.min(sampleHunSignedDist(x, z), sampleSuziSignedDist(x, z));
+}
+
+export function getMapRegion(x: number, z: number): MapRegion {
+  if (z < sampleHunRiverCenterZ(x)) return 'north_hun';
+  if (x < sampleSuziRiverCenterX(z)) return 'sw_camp';
+  return 'east_peninsula';
+}
+
+export function getConfluenceFordCenter(): Vec2 {
+  return {
+    x: sampleSuziRiverCenterX(WORLD.suziConfluenceFord.z),
+    z: WORLD.suziConfluenceFord.z,
+  };
+}
+
+export function getSouthSuziFordCenter(): Vec2 {
+  return {
+    x: sampleSuziRiverCenterX(WORLD.suziSouthFord.z),
+    z: WORLD.suziSouthFord.z,
+  };
+}
+
+export function getHunNorthFordCenter(): Vec2 {
+  return {
+    x: WORLD.hunNorthFord.x,
+    z: sampleHunRiverCenterZ(WORLD.hunNorthFord.x),
+  };
 }
 
 export function isInRiverFord(x: number, z: number): boolean {
-  const mainBankDist = Math.abs(x - sampleRiverCenterX(z)) - sampleRiverHalfWidth(z);
-  if (mainBankDist <= 5.5) {
-    if (
-      Math.abs(z - WORLD.northFordZ) <= WORLD.northFordHalfLen ||
-      Math.abs(z - WORLD.southFordZ) <= WORLD.southFordHalfLen
-    ) {
-      return true;
-    }
-  }
-  if (Math.abs(x - -64) <= 12 && sampleHunWestBranchSignedDist(x, z) <= 4.0) {
-    return true;
-  }
+  if (sampleRiverSignedDist(x, z) > 6.5) return false;
+  const c1 = getConfluenceFordCenter();
+  if (Math.hypot(x - c1.x, z - c1.z) <= WORLD.suziConfluenceFord.radius) return true;
+  const c2 = getSouthSuziFordCenter();
+  if (Math.hypot(x - c2.x, z - c2.z) <= WORLD.suziSouthFord.radius) return true;
+  const c3 = getHunNorthFordCenter();
+  if (Math.hypot(x - c3.x, z - c3.z) <= WORLD.hunNorthFord.radius) return true;
   return false;
 }
 
 export function isDeepWater(x: number, z: number): boolean {
-  if (z <= -134) return false;
-  const mainHalfW = sampleRiverHalfWidth(z);
-  const mainDx = Math.abs(x - sampleRiverCenterX(z));
-  const inMainDeep = mainDx < mainHalfW - 1.8;
-
-  const inWestDeep = sampleHunWestBranchSignedDist(x, z) < -1.8;
-  if (!inMainDeep && !inWestDeep) return false;
-
+  if (sampleRiverSignedDist(x, z) >= -1.8) return false;
   return !isInRiverFord(x, z);
 }
 
@@ -392,6 +443,26 @@ export function isOnJilinCliff(x: number, z: number): boolean {
   const dx = x - WORLD.jilinCliffCenter.x;
   const dz = z - WORLD.jilinCliffCenter.z;
   return dx * dx + dz * dz <= WORLD.jilinCliffRadius * WORLD.jilinCliffRadius;
+}
+
+// Legacy compatibility helpers for callers/props
+export function sampleRiverCenterX(z: number): number {
+  return sampleSuziRiverCenterX(z);
+}
+export function sampleRiverHalfWidth(z: number): number {
+  return sampleSuziRiverHalfWidth(z);
+}
+export function sampleHunWestRiverCenterZ(x: number): number {
+  return sampleHunRiverCenterZ(x);
+}
+export function sampleHunWestRiverHalfWidth(x: number): number {
+  return sampleHunRiverHalfWidth(x);
+}
+export function getNorthFordCenter(): Vec2 {
+  return getConfluenceFordCenter();
+}
+export function getSouthFordCenter(): Vec2 {
+  return getSouthSuziFordCenter();
 }
 
 // ============================================================================
@@ -410,137 +481,132 @@ const normalZLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 const slopeLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 let lutReady = false;
 
+function computeFordBlend(x: number, z: number): number {
+  const c1 = getConfluenceFordCenter();
+  const f1 = Math.exp(-Math.pow(Math.hypot(x - c1.x, z - c1.z) / (WORLD.suziConfluenceFord.radius * 0.96), 2));
+  const c2 = getSouthSuziFordCenter();
+  const f2 = Math.exp(-Math.pow(Math.hypot(x - c2.x, z - c2.z) / (WORLD.suziSouthFord.radius * 0.96), 2));
+  const c3 = getHunNorthFordCenter();
+  const f3 = Math.exp(-Math.pow(Math.hypot(x - c3.x, z - c3.z) / (WORLD.hunNorthFord.radius * 0.96), 2));
+  return clamp01(Math.max(f1, f2, f3));
+}
+
 function sampleTerrainHeightProcedural(x: number, z: number): number {
-  // 板块 1：浑河南岸 · 萨尔浒山高地大营 (-68, 92)
+  // 板块 1：西南 · 萨尔浒山高地大营 (-34, 102)
   const dxCamp = x - WORLD.campCenter.x;
   const dzCamp = z - WORLD.campCenter.z;
   const dCampSq = dxCamp * dxCamp + dzCamp * dzCamp;
-  const sarhuMtnPlateau = 15.2 * Math.exp(-dCampSq / (2 * 44 * 44));
-  const sarhuMtnFlat = Math.exp(-dCampSq / (2 * 24 * 24));
-  const sarhuSouthRidge = gaussianHill(x, z, -88, 138, 52, 34, 28);
+  const sarhuMtnPlateau = 13.8 * Math.exp(-dCampSq / (2 * 40 * 40));
+  const sarhuMtnFlat = Math.exp(-dCampSq / (2 * 23 * 23));
+  const sarhuSouthRidge = gaussianHill(x, z, -82, 146, 54, 34, 27);
 
-  // 板块 2：河西岸抚顺来路 · 滞留重车营缓坡台地 (-58, -48)
-  const westApproach = gaussianHill(x, z, -64, -52, 44, 38, 5.2);
+  // 板块 2：正西 · 抚顺关来路与河西滞留重车岸滩
+  const fushunWestBench = gaussianHill(x, z, -124, 24, 48, 42, 6.2);
 
-  // 板块 3：苏子河北/东岸 · 杜松千人先锋列阵开阔台地 (48, -14)
+  // 板块 3：正东两河夹角半岛 · 杜松千人先锋列阵开阔台地 (44, -4)
   const dxVan = x - WORLD.vanguardCenter.x;
   const dzVan = z - WORLD.vanguardCenter.z;
   const dVanSq = dxVan * dxVan + dzVan * dzVan;
-  const vanguardTerrace = 4.6 * Math.exp(-dVanSq / (2 * 58 * 54));
-  const vanguardFlat = Math.exp(-dVanSq / (2 * 44 * 42));
+  const vanguardTerrace = 4.4 * Math.exp(-dVanSq / (2 * 56 * 48));
+  const vanguardFlat = Math.exp(-dVanSq / (2 * 40 * 36));
 
-  // 板块 4：苏子河东北岸 · 界藩山吉林崖险要高地 (132, -64)
+  // 板块 4：正东夹角半岛东北 · 界藩山吉林崖险要高地 (108, -28) 与可仰攻西南缓坡脊
   const jilinCliffMain = gaussianHill(
     x,
     z,
     WORLD.jilinCliffCenter.x,
     WORLD.jilinCliffCenter.z,
-    44,
-    42,
-    33,
+    38,
+    34,
+    25.5,
   );
-  const jilinCliffSpur = gaussianHill(x, z, 118, -18, 32, 34, 18);
-  const jilinEastRidge = gaussianHill(x, z, 152, -108, 42, 40, 36);
+  const jilinAssaultSpur = gaussianHill(x, z, 82, -16, 26, 22, 10.5);
+  const jilinRearRidge = gaussianHill(x, z, 150, -56, 36, 38, 32);
 
-  // 外围辽东群山环抱
-  const ridgeNW = gaussianHill(x, z, -142, -124, 46, 42, 31);
-  const ridgeN = gaussianHill(x, z, -52, -146, 46, 34, 29);
-  const ridgeNE = gaussianHill(x, z, 72, -144, 44, 36, 32);
-  const eastSouthRidge = gaussianHill(x, z, 142, 78, 42, 46, 28);
-  const southEastPass = gaussianHill(x, z, 96, 144, 44, 36, 30);
+  // 外围辽东群山环抱（浑河北山 / 西北 / 东南赫图阿拉方向）
+  const ridgeNW = gaussianHill(x, z, -138, -118, 52, 44, 33);
+  const ridgeN = gaussianHill(x, z, -36, -128, 50, 38, 30);
+  const ridgeNE = gaussianHill(x, z, 64, -138, 44, 36, 29);
+  const eastSouthRidge = gaussianHill(x, z, 144, 86, 42, 46, 29);
+  const southEastPass = gaussianHill(x, z, 114, 144, 44, 36, 28);
 
   const mountainMass =
     sarhuSouthRidge +
     jilinCliffMain +
-    jilinCliffSpur +
-    jilinEastRidge +
+    jilinAssaultSpur +
+    jilinRearRidge +
     ridgeNW +
     ridgeN +
     ridgeNE +
     eastSouthRidge +
     southEastPass;
 
-  const ridgeGain = clamp01((mountainMass - 4) / 15);
-  const ridgeDetail = ridgedFbm(x * 0.025 + 1.4, z * 0.025 - 2.3) * (2.4 + mountainMass * 0.23);
+  const ridgeGain = clamp01((mountainMass - 4) / 16);
+  const ridgeDetail = ridgedFbm(x * 0.025 + 1.4, z * 0.025 - 2.3) * (2.2 + mountainMass * 0.21);
 
-  // 北山口通道
-  const dNorthPassSq =
-    (x - WORLD.northPassCenter.x) * (x - WORLD.northPassCenter.x) * 0.55 +
-    (z - WORLD.northPassCenter.z) * (z - WORLD.northPassCenter.z);
-  const northPassClear = Math.exp(-dNorthPassSq / (2 * 26 * 26));
+  // 正东援军与北口通道下切
+  const dEastPassSq =
+    (x - WORLD.eastReinforcePass.x) * (x - WORLD.eastReinforcePass.x) * 0.45 +
+    (z - WORLD.eastReinforcePass.z) * (z - WORLD.eastReinforcePass.z);
+  const eastPassClear = Math.exp(-dEastPassSq / (2 * 24 * 24));
 
   const macroUndul =
     fbm(x * 0.019 + 4.2, z * 0.019 - 3.1) *
-    2.8 *
+    2.6 *
     (1 - 0.72 * vanguardFlat) *
     (1 - 0.68 * sarhuMtnFlat);
-  const microDetail = fbm(x * 0.085 - 2.8, z * 0.085 + 5.7) * 0.45 * (1 - 0.75 * vanguardFlat);
+  const microDetail = fbm(x * 0.085 - 2.8, z * 0.085 + 5.7) * 0.42 * (1 - 0.75 * vanguardFlat);
 
   let landY =
-    2.6 +
+    2.5 +
     sarhuMtnPlateau +
-    westApproach +
+    fushunWestBench +
     vanguardTerrace +
-    mountainMass * (1 - 0.55 * northPassClear) +
+    mountainMass * (1 - 0.45 * eastPassClear) +
     ridgeDetail * ridgeGain +
     macroUndul +
     microDetail;
 
-  // 萨尔浒山南岸大营顶部平台 (~14.8m)
-  landY = lerp(landY, 14.8, sarhuMtnFlat * 0.76);
-  // 界藩山脚杜松千人先锋列阵开阔台地 (~6.8m)
-  landY = lerp(landY, 6.8, vanguardFlat * 0.65);
+  // 萨尔浒山西南大营顶部平台 (~14.2m)
+  landY = lerp(landY, 14.2, sarhuMtnFlat * 0.76);
+  // 杜松先锋半岛列阵台地 (~6.6m)
+  landY = lerp(landY, 6.6, vanguardFlat * 0.64);
 
-  // 浑河—苏子河主河道下切
-  const riverCenter = sampleRiverCenterX(z);
-  const halfW = sampleRiverHalfWidth(z);
-  const distMainRiver = Math.abs(x - riverCenter);
+  const fordFactor = computeFordBlend(x, z);
 
-  const fordN = Math.exp(-Math.pow((z - WORLD.northFordZ) / (WORLD.northFordHalfLen * 0.98), 2));
-  const fordS = Math.exp(-Math.pow((z - WORLD.southFordZ) / (WORLD.southFordHalfLen * 0.98), 2));
-  const northHeadwaters = smoothStep(-122, -154, z);
-  const fordFactor = clamp01(Math.max(fordN, fordS, northHeadwaters * 0.85));
-
-  const outerBankWidth = halfW + lerp(10.5, 17.5, fordFactor);
-  if (distMainRiver < outerBankWidth) {
+  // 1. 浑河（东北—西南主干）下切
+  const hunSigned = sampleHunSignedDist(x, z);
+  const hunBankPad = lerp(10.5, 16.5, fordFactor);
+  if (hunSigned < hunBankPad) {
     const deepBedY = WORLD.waterLevel - 3.2;
-    const fordBedY =
-      WORLD.waterLevel + 0.04 + smoothNoise(x * 0.55 + 3.1, z * 0.55 - 1.7) * 0.2;
+    const fordBedY = WORLD.waterLevel + 0.05 + smoothNoise(x * 0.55 + 3.1, z * 0.55 - 1.7) * 0.18;
     const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
-    const bankEdgeY = lerp(WORLD.waterLevel - 0.35, WORLD.waterLevel + 0.32, fordFactor);
+    const bankEdgeY = lerp(WORLD.waterLevel - 0.35, WORLD.waterLevel + 0.34, fordFactor);
 
-    if (distMainRiver <= halfW) {
-      const inChannelT = smoothStep(Math.max(1, halfW - 3.8), halfW, distMainRiver);
-      landY = lerp(targetBedY, bankEdgeY, inChannelT);
+    if (hunSigned <= 0) {
+      const chT = smoothStep(-4.0, 0, hunSigned);
+      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
     } else {
-      const bankSlopeT = smoothStep(halfW, outerBankWidth, distMainRiver);
-      landY = lerp(bankEdgeY, landY, bankSlopeT);
+      const slopeT = smoothStep(0, hunBankPad, hunSigned);
+      landY = lerp(bankEdgeY, landY, slopeT);
     }
   }
 
-  // 浑河西流主干道下切
-  if (x < riverCenter + 8) {
-    const westCenterZ = sampleHunWestRiverCenterZ(x);
-    const westHalfW = sampleHunWestRiverHalfWidth(x);
-    const distWest = Math.abs(z - westCenterZ);
-    const westFord = Math.exp(-Math.pow((x - -64) / 12, 2));
-    const westOuterW = westHalfW + lerp(9.5, 15.0, westFord);
-    const joinBlend = smoothStep(riverCenter + 8, riverCenter - 8, x);
+  // 2. 苏子河（东南—西北支流）下切
+  const suziSigned = sampleSuziSignedDist(x, z);
+  const suziBankPad = lerp(9.5, 15.5, fordFactor);
+  if (suziSigned < suziBankPad) {
+    const deepBedY = WORLD.waterLevel - 3.0;
+    const fordBedY = WORLD.waterLevel + 0.05 + smoothNoise(x * 0.52 - 1.4, z * 0.52 + 2.6) * 0.18;
+    const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
+    const bankEdgeY = lerp(WORLD.waterLevel - 0.32, WORLD.waterLevel + 0.34, fordFactor);
 
-    if (distWest < westOuterW && joinBlend > 0.001) {
-      const deepBedY = WORLD.waterLevel - 2.9;
-      const fordBedY = WORLD.waterLevel + 0.02;
-      const targetBedY = lerp(deepBedY, fordBedY, westFord);
-      const bankEdgeY = lerp(WORLD.waterLevel - 0.32, WORLD.waterLevel + 0.28, westFord);
-      let westY: number;
-      if (distWest <= westHalfW) {
-        const inChannelT = smoothStep(Math.max(1, westHalfW - 3.2), westHalfW, distWest);
-        westY = lerp(targetBedY, bankEdgeY, inChannelT);
-      } else {
-        const bankSlopeT = smoothStep(westHalfW, westOuterW, distWest);
-        westY = lerp(bankEdgeY, landY, bankSlopeT);
-      }
-      landY = lerp(landY, Math.min(landY, westY), joinBlend);
+    if (suziSigned <= 0) {
+      const chT = smoothStep(-3.8, 0, suziSigned);
+      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
+    } else {
+      const slopeT = smoothStep(0, suziBankPad, suziSigned);
+      landY = lerp(bankEdgeY, landY, slopeT);
     }
   }
 
@@ -586,7 +652,7 @@ function ensureTerrainLut(): void {
   lutReady = true;
 }
 
-/** O(1) 双线性 LUT 高程采样（零运行时三角函数运算） */
+/** O(1) 双线性 LUT 高程采样 */
 export function sampleTerrainHeight(x: number, z: number): number {
   if (!lutReady) ensureTerrainLut();
   if (Number.isNaN(x) || Number.isNaN(z)) return 0;
@@ -623,7 +689,6 @@ export function sampleTerrainHeight(x: number, z: number): number {
   return h0 + (h1 - h0) * fz;
 }
 
-/** O(1) LUT 法线采样 */
 export function sampleTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
   if (!lutReady) ensureTerrainLut();
   const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
@@ -636,7 +701,6 @@ export function sampleTerrainNormal(x: number, z: number): { x: number; y: numbe
   };
 }
 
-/** O(1) LUT 坡度模长采样（0 = 平地, >0.82 = 绝壁不可通行） */
 export function sampleTerrainSlope(x: number, z: number): number {
   if (!lutReady) ensureTerrainLut();
   const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
@@ -645,8 +709,7 @@ export function sampleTerrainSlope(x: number, z: number): number {
 }
 
 /**
- * 初春三月初一（4月14日）残雪与融雪泥地分布【审美复原变体·玩法改编】
- * （0 = 裸岩/融雪春泥滩涂，1 = 山坡覆雪）
+ * 初春残雪与融雪泥地分布【审美复原变体·玩法改编】
  */
 export function sampleSnowMask(x: number, z: number): number {
   const y = sampleTerrainHeight(x, z);
@@ -668,9 +731,13 @@ export function sampleSnowMask(x: number, z: number): number {
   }
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 56) {
-    const vanMud = (1 - smoothStep(16, 52, dVan)) * 0.58;
+  if (dVan < 54) {
+    const vanMud = (1 - smoothStep(16, 50, dVan)) * 0.58;
     snow *= 1 - vanMud;
+  }
+
+  if (distToPath(x, z, WORLD.fushunNorthRoad) < 8 || distToPath(x, z, WORLD.fushunSouthRoad) < 8) {
+    snow *= 0.28;
   }
 
   return clamp01(snow);
@@ -689,15 +756,19 @@ export function isInForestZone(x: number, z: number): boolean {
   if (dCamp < WORLD.campRadius + 10) return false;
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 44) return false;
+  if (dVan < 42) return false;
 
   const dWagon = Math.hypot(x - WORLD.strandedWagonsCenter.x, z - WORLD.strandedWagonsCenter.z);
   if (dWagon < 22) return false;
 
+  if (distToPath(x, z, WORLD.fushunNorthRoad) < 10 || distToPath(x, z, WORLD.fushunSouthRoad) < 10) {
+    return false;
+  }
+
   const n = fbm(x * 0.032 + 1.9, z * 0.032 - 2.4);
   const outerRing = Math.abs(x) > 102 || Math.abs(z) > 106;
-  const jilinSlopeWoods = x > 82 && z > -115 && z < 75 && n > -0.1;
-  const southBankWoods = x < -25 && z > 42 && dCamp > WORLD.campRadius + 10 && n > -0.06;
+  const jilinSlopeWoods = x > 80 && z > -92 && z < 48 && n > -0.1;
+  const southBankWoods = x < 24 && z > 52 && dCamp > WORLD.campRadius + 10 && n > -0.06;
 
   return (outerRing && n > -0.2) || jilinSlopeWoods || southBankWoods;
 }
@@ -712,22 +783,31 @@ export function isOnWithdrawalPath(x: number, z: number): boolean {
   return distToPath(x, z, WORLD.withdrawalWaypoints) <= 10.5;
 }
 
+export function pushOutOfRiver(x: number, z: number, margin = 3.2): Vec2 {
+  const hunS = sampleHunSignedDist(x, z);
+  const suziS = sampleSuziSignedDist(x, z);
+  if (hunS <= suziS) {
+    const hunZ = sampleHunRiverCenterZ(x);
+    const halfW = sampleHunRiverHalfWidth(x) + margin;
+    const slopeCos = x > -4 ? 0.796 : 1.0;
+    const sign = z < hunZ ? -1 : 1;
+    return { x, z: hunZ + sign * (halfW / slopeCos) };
+  }
+  const suziX = sampleSuziRiverCenterX(z);
+  const halfW = sampleSuziRiverHalfWidth(z) + margin;
+  const sign = x < suziX ? -1 : 1;
+  return { x: suziX + sign * (halfW / 0.804), z };
+}
+
 export function clampToPlayableTerrain(x: number, z: number, margin = 12): Vec2 {
   const half = WORLD.half - margin;
   let cx = clampRange(x, -half, half);
   let cz = clampRange(z, -half, half);
 
   if (isDeepWater(cx, cz)) {
-    const rCenter = sampleRiverCenterX(cz);
-    const rHalf = sampleRiverHalfWidth(cz) + 3.2;
-    const mainDx = Math.abs(cx - rCenter);
-    if (mainDx < rHalf) {
-      cx = cx < rCenter ? rCenter - rHalf : rCenter + rHalf;
-    } else {
-      const wCenter = sampleHunWestRiverCenterZ(cx);
-      const wHalf = sampleHunWestRiverHalfWidth(cx) + 3.2;
-      cz = cz < wCenter ? wCenter - wHalf : wCenter + wHalf;
-    }
+    const pushed = pushOutOfRiver(cx, cz, 3.2);
+    cx = clampRange(pushed.x, -half, half);
+    cz = clampRange(pushed.z, -half, half);
   }
   return { x: cx, z: cz };
 }

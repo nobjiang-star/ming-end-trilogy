@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import {
   WORLD,
+  isOnJilinCliff,
   sampleSnowMask,
   sampleTerrainHeight,
   type BattleEvent,
@@ -57,10 +58,16 @@ interface AmbientFlake {
 interface SquadVisualOverlay {
   group: THREE.Group;
   selectLine: THREE.Line;
+  hoverLine: THREE.Line;
+  frontArcLine: THREE.Line;
+  rangeLine: THREE.Line;
   orderLine: THREE.Line;
   cmdLine: THREE.Line;
   cmdArrow: THREE.Line;
   selectGeo: THREE.BufferGeometry;
+  hoverGeo: THREE.BufferGeometry;
+  frontArcGeo: THREE.BufferGeometry;
+  rangeGeo: THREE.BufferGeometry;
   orderGeo: THREE.BufferGeometry;
   cmdLineGeo: THREE.BufferGeometry;
   cmdArrowGeo: THREE.BufferGeometry;
@@ -73,6 +80,7 @@ const MAX_PARTICLES = 220;
 const MAX_ARROWS = 120;
 const SNOW_SAND_COUNT = 64;
 const RING_SEGMENTS = 36;
+const FRONT_ARC_STEPS = 18;
 const CMD_STEPS = 16;
 
 function orderStateColor(order: OrderState, isMing: boolean): number {
@@ -119,7 +127,9 @@ export class BattleVfxManager {
   // 右键拖拽拉阵地面预览
   private readonly previewGroup = new THREE.Group();
   private readonly previewLine: THREE.Line;
+  private readonly previewFootprintLine: THREE.Line;
   private readonly previewArrows: THREE.Line[] = [];
+  private hoveredSquadId: string | null = null;
 
   private clock = 0;
   private campfireTimer = 0;
@@ -188,6 +198,18 @@ export class BattleVfxManager {
     this.previewLine = new THREE.Line(previewGeo, previewMat);
     this.previewLine.renderOrder = 8;
     this.previewGroup.add(this.previewLine);
+
+    const footprintGeo = new THREE.BufferGeometry();
+    footprintGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(5 * 3), 3));
+    const footprintMat = new THREE.LineBasicMaterial({
+      color: 0xe6be5c,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    this.previewFootprintLine = new THREE.Line(footprintGeo, footprintMat);
+    this.previewFootprintLine.renderOrder = 7;
+    this.previewGroup.add(this.previewFootprintLine);
 
     for (let i = 0; i < 3; i++) {
       const aGeo = new THREE.BufferGeometry();
@@ -500,8 +522,18 @@ export class BattleVfxManager {
     }
   }
 
-  /** 右键拖拽拉阵型线淡金地面实时预览 */
-  public setFormationPreview(active: boolean, start: Vec2, end: Vec2, facing: number): void {
+  public setHoveredSquad(squadId: string | null): void {
+    this.hoveredSquadId = squadId;
+  }
+
+  /** 右键拖拽拉阵型线淡金地面实时预览（支持单队纵深足迹框显示） */
+  public setFormationPreview(
+    active: boolean,
+    start: Vec2,
+    end: Vec2,
+    facing: number,
+    rankDepthMeters = 0,
+  ): void {
     if (!active || Math.hypot(end.x - start.x, end.z - start.z) < 1.0) {
       this.previewGroup.visible = false;
       return;
@@ -520,6 +552,25 @@ export class BattleVfxManager {
     const fwdZ = Math.cos(facing);
     const rightX = Math.cos(facing);
     const rightZ = -Math.sin(facing);
+
+    if (rankDepthMeters > 1.2) {
+      this.previewFootprintLine.visible = true;
+      const fp = this.previewFootprintLine.geometry.attributes.position as THREE.BufferAttribute;
+      const d = rankDepthMeters;
+      const sx2 = start.x - fwdX * d;
+      const sz2 = start.z - fwdZ * d;
+      const ex2 = end.x - fwdX * d;
+      const ez2 = end.z - fwdZ * d;
+      fp.setXYZ(0, start.x, sampleTerrainHeight(start.x, start.z) + 0.3, start.z);
+      fp.setXYZ(1, sx2, sampleTerrainHeight(sx2, sz2) + 0.3, sz2);
+      fp.setXYZ(2, ex2, sampleTerrainHeight(ex2, ez2) + 0.3, ez2);
+      fp.setXYZ(3, end.x, sampleTerrainHeight(end.x, end.z) + 0.3, end.z);
+      fp.setXYZ(4, start.x, sampleTerrainHeight(start.x, start.z) + 0.3, start.z);
+      fp.needsUpdate = true;
+    } else {
+      this.previewFootprintLine.visible = false;
+    }
+
     const fractions = [0.2, 0.5, 0.8];
 
     for (let a = 0; a < 3; a++) {
@@ -558,6 +609,39 @@ export class BattleVfxManager {
     );
     selectLine.renderOrder = 6;
 
+    const hoverGeo = new THREE.BufferGeometry();
+    hoverGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
+    );
+    const hoverLine = new THREE.Line(
+      hoverGeo,
+      new THREE.LineBasicMaterial({ color: 0xf6cf68, transparent: true, opacity: 0.88, depthWrite: false }),
+    );
+    hoverLine.renderOrder = 7;
+
+    const frontArcGeo = new THREE.BufferGeometry();
+    frontArcGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((FRONT_ARC_STEPS + 1) * 3), 3),
+    );
+    const frontArcLine = new THREE.Line(
+      frontArcGeo,
+      new THREE.LineBasicMaterial({ color: 0x7ae394, transparent: true, opacity: 0.9, depthWrite: false }),
+    );
+    frontArcLine.renderOrder = 7;
+
+    const rangeGeo = new THREE.BufferGeometry();
+    rangeGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
+    );
+    const rangeLine = new THREE.Line(
+      rangeGeo,
+      new THREE.LineBasicMaterial({ color: 0xe6ad52, transparent: true, opacity: 0.45, depthWrite: false }),
+    );
+    rangeLine.renderOrder = 4;
+
     const orderGeo = new THREE.BufferGeometry();
     orderGeo.setAttribute(
       'position',
@@ -588,7 +672,6 @@ export class BattleVfxManager {
     );
     cmdArrow.renderOrder = 6;
 
-    // 世界空间编队小军旗
     const bannerGroup = new THREE.Group();
     const pole = new THREE.Mesh(this.bannerPoleGeo, this.bannerPoleMat);
     const flagMat = new THREE.MeshBasicMaterial({
@@ -600,16 +683,22 @@ export class BattleVfxManager {
     const bannerMat = flagMat;
     bannerGroup.add(pole, flag);
 
-    group.add(orderLine, selectLine, cmdLine, cmdArrow, bannerGroup);
+    group.add(orderLine, rangeLine, selectLine, hoverLine, frontArcLine, cmdLine, cmdArrow, bannerGroup);
     this.root.add(group);
 
     const overlay: SquadVisualOverlay = {
       group,
       selectLine,
+      hoverLine,
+      frontArcLine,
+      rangeLine,
       orderLine,
       cmdLine,
       cmdArrow,
       selectGeo,
+      hoverGeo,
+      frontArcGeo,
+      rangeGeo,
       orderGeo,
       cmdLineGeo,
       cmdArrowGeo,
@@ -696,6 +785,57 @@ export class BattleVfxManager {
         );
       }
 
+      // 悬停高亮框（友军金 / 敌军朱红）
+      const isHovered = this.hoveredSquadId === sq.id;
+      ov.hoverLine.visible = isHovered;
+      if (isHovered) {
+        (ov.hoverLine.material as THREE.LineBasicMaterial).color.setHex(
+          isMing ? 0xf6cf68 : 0xe85846,
+        );
+        this.updateRingGeometry(
+          ov.hoverGeo,
+          sq.centerX,
+          sq.centerZ,
+          baseRx + 0.85,
+          baseRz + 0.85,
+          sq.facing,
+          0.28,
+        );
+      }
+
+      // 正面朝向防线弧 / 四面圆阵 360° 护盾环
+      const showFront = isMing && sq.isVanguardPlayer && sq.selected && sq.orderState !== 'ROUTED';
+      ov.frontArcLine.visible = showFront;
+      if (showFront) {
+        const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
+        const spanHalf = isCircle ? Math.PI : Math.PI * 0.34;
+        (ov.frontArcLine.material as THREE.LineBasicMaterial).color.setHex(
+          sq.command === 'CHARGE' || sq.command === 'ATTACK'
+            ? 0xe85a48
+            : sq.command === 'HOLD_FORMATION' || isCircle
+              ? 0x7ae394
+              : 0xf4cf6b,
+        );
+        const fPos = ov.frontArcGeo.attributes.position as THREE.BufferAttribute;
+        const arcR = Math.max(baseRx, baseRz) + 1.15;
+        for (let i = 0; i <= FRONT_ARC_STEPS; i++) {
+          const t = -spanHalf + (i / FRONT_ARC_STEPS) * spanHalf * 2;
+          const ang = sq.facing + t;
+          const wx = sq.centerX + Math.sin(ang) * arcR;
+          const wz = sq.centerZ + Math.cos(ang) * arcR;
+          fPos.setXYZ(i, wx, sampleTerrainHeight(wx, wz) + 0.28, wz);
+        }
+        fPos.needsUpdate = true;
+      }
+
+      // 火绳鸟铳 44m（吉林崖 +20% -> 52.8m）射程提示圈
+      const showRange = isMing && sq.unitType === 'ming_matchlock' && sq.selected;
+      ov.rangeLine.visible = showRange;
+      if (showRange) {
+        const rangeR = isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0;
+        this.updateRingGeometry(ov.rangeGeo, sq.centerX, sq.centerZ, rangeR, rangeR, 0, 0.2);
+      }
+
       // 世界空间军旗跟随编队重心
       ov.bannerGroup.position.set(sq.centerX, sq.centerY + 0.4, sq.centerZ);
       ov.bannerGroup.rotation.y = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
@@ -712,18 +852,23 @@ export class BattleVfxManager {
       const dx = sq.targetX - sq.centerX;
       const dz = sq.targetZ - sq.centerZ;
       const dist = Math.hypot(dx, dz);
+      const isOffensive = sq.command === 'ATTACK' || sq.command === 'CHARGE';
       const showCmd =
         isMing &&
         sq.isVanguardPlayer &&
-        (sq.selected || sq.command === 'WITHDRAW') &&
-        (sq.command === 'MOVE' || sq.command === 'WITHDRAW') &&
+        (sq.selected || sq.command === 'WITHDRAW' || isOffensive) &&
+        (sq.command === 'MOVE' || sq.command === 'WITHDRAW' || isOffensive) &&
         dist > 2.2;
 
       ov.cmdLine.visible = showCmd;
       ov.cmdArrow.visible = showCmd;
 
       if (showCmd) {
-        const col = sq.command === 'WITHDRAW' ? 0xedd088 : 0xf4f0e4;
+        const col = isOffensive
+          ? 0xeb5646
+          : sq.command === 'WITHDRAW'
+            ? 0xedd088
+            : 0xf4f0e4;
         (ov.cmdLine.material as THREE.LineBasicMaterial).color.setHex(col);
         (ov.cmdArrow.material as THREE.LineBasicMaterial).color.setHex(col);
 
@@ -913,10 +1058,16 @@ export class BattleVfxManager {
     for (const f of this.flakes) f.sprite.material.dispose();
     for (const ov of this.squadOverlays.values()) {
       ov.selectGeo.dispose();
+      ov.hoverGeo.dispose();
+      ov.frontArcGeo.dispose();
+      ov.rangeGeo.dispose();
       ov.orderGeo.dispose();
       ov.cmdLineGeo.dispose();
       ov.cmdArrowGeo.dispose();
       (ov.selectLine.material as THREE.Material).dispose();
+      (ov.hoverLine.material as THREE.Material).dispose();
+      (ov.frontArcLine.material as THREE.Material).dispose();
+      (ov.rangeLine.material as THREE.Material).dispose();
       (ov.orderLine.material as THREE.Material).dispose();
       (ov.cmdLine.material as THREE.Material).dispose();
       (ov.cmdArrow.material as THREE.Material).dispose();
@@ -934,6 +1085,7 @@ export class BattleVfxManager {
     this.bannerFlagGeo.dispose();
     this.bannerPoleMat.dispose();
     this.previewLine.geometry.dispose();
+    this.previewFootprintLine.geometry.dispose();
     for (const pa of this.previewArrows) pa.geometry.dispose();
   }
 }
