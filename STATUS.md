@@ -1,6 +1,8 @@
 # 当前状态
 
-更新时间：2026-11-23 19:55（Asia/Shanghai，UTC+8）
+更新时间：2026-11-23 20:15（Asia/Shanghai，UTC+8）
+
+**当前方向（ADR-024）**：用户确认停止 Unity 开发，网页工程 `prototype/sarhu-camp-3d/` 为唯一开发主线。Unity 工程保留作历史参考。
 
 ## 已核实
 

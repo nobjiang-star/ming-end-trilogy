@@ -24,6 +24,10 @@
 | 哪些事实在哪个文件、哪些无法导出 | [docs/handoff/信息覆盖与缺口.md](./docs/handoff/信息覆盖与缺口.md) |
 | 设计与史顾原文、概念图 | [docs/design/README.md](./docs/design/README.md)、[docs/history/README.md](./docs/history/README.md)、[assets/concept/README.md](./assets/concept/README.md) |
 
-## 当前阶段（一句话）
+## 当前阶段
+
+2026-11-23 20:15（UTC+8），用户确认停止 Unity 开发。网页主线位于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)，当前第一关与操作见 [STATUS.md](./STATUS.md) ADR-023，开发方向见 ADR-024。
+
+### 历史阶段（M1）
 
 首作已定为 **1619 年萨尔浒之战**，首张切片为 **「萨尔浒山留营受攻」**。已通过 ADR-018 锁定 **Unity 6（URP 3D）** 并完成 **M1 正式垂直切片**（[unity/SarhuCamp/](./unity/SarhuCamp/)，总进度见 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)）；前期 WebGL2 原型保留于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)。系列做三部还是五部、游戏正式名称、硬件档位、预算、约 500 人口径与骑炮可玩承诺仍未锁定。
