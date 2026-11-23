@@ -39,6 +39,7 @@ export class BattleSoundEngine {
     matchlock_volley: 110,
     arrow_volley: 120,
     melee_clash: 75,
+    cavalry_charge: 650,
     soldier_down: 150,
     order_changed: 320,
     command_issued: 50,
@@ -144,6 +145,14 @@ export class BattleSoundEngine {
     this.listenerZ = camZ;
   }
 
+  public setWindIntensity(intensity: number): void {
+    if (!this.ctx || !this.ambience) return;
+    const t = Math.max(0, Math.min(1, intensity));
+    const now = this.ctx.currentTime;
+    this.ambience.ambienceGain.gain.setTargetAtTime(0.11 + t * 0.14, now, 0.25);
+    this.ambience.windHighFilter.frequency.setTargetAtTime(880 + t * 520, now, 0.25);
+  }
+
   /** 消费当帧战斗事件并合成分层空间音效 */
   public playEvents(events: BattleEvent[]): void {
     if (this.disposed || events.length === 0) return;
@@ -193,6 +202,9 @@ export class BattleSoundEngine {
           break;
         case 'melee_clash':
           this.playMeleeClash(ev.x, ev.z);
+          break;
+        case 'cavalry_charge':
+          this.playCavalryCharge(ev.x, ev.z);
           break;
         case 'soldier_down':
           this.playSoldierDown(ev.x, ev.z);
@@ -452,6 +464,33 @@ export class BattleSoundEngine {
         this.triggerRetreatGong(out.input, now, 0.68);
         break;
     }
+  }
+
+  private playCavalryCharge(x: number, z: number): void {
+    if (!this.ctx) return;
+    const out = this.createSpatialOut(x, z, 0.72, 0.85);
+    if (!out) return;
+    const now = this.ctx.currentTime;
+    for (let h = 0; h < 4; h++) {
+      this.triggerWarDrum(out.input, now + h * 0.085, 115 - h * 6, 56, 0.11, 0.35);
+    }
+    const horn = this.ctx.createOscillator();
+    horn.type = 'sawtooth';
+    horn.frequency.setValueAtTime(146, now);
+    horn.frequency.linearRampToValueAtTime(164, now + 0.18);
+    horn.frequency.exponentialRampToValueAtTime(138, now + 0.55);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 540;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.58);
+    horn.connect(lp);
+    lp.connect(g);
+    g.connect(out.input);
+    horn.start(now);
+    horn.stop(now + 0.62);
   }
 
   private triggerWarDrum(

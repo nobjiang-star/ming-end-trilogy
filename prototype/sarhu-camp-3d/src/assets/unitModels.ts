@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  isCavalryUnit,
+  isMingUnit,
   sampleTerrainNormal,
   type SoldierAnimState,
   type SoldierSnapshot,
@@ -11,6 +13,7 @@ export interface SoldierRig {
   root: THREE.Group;
   unitType: UnitType;
   variantSeed: number;
+  isCavalry: boolean;
   pelvis: THREE.Group;
   torso: THREE.Group;
   head: THREE.Group;
@@ -27,23 +30,31 @@ export interface SoldierRig {
   rightThigh: THREE.Group;
   rightShin: THREE.Group;
   weapon: THREE.Group;
-  /** 后金弓兵拔刀近战用的弯刀（挂载于右手） */
+  shieldGroup?: THREE.Group;
   meleeSaber?: THREE.Group;
-  /** 刀鞘内可见的刀柄（拔刀时隐藏） */
   sheathedSaberHilt?: THREE.Object3D;
-  /** 后金反曲弓动态弦与搭箭 */
   bowStringGeo?: THREE.BufferGeometry;
   drawnArrow?: THREE.Object3D;
-  /** 鸟铳燃火绳火星 */
   emberSprite?: THREE.Sprite;
-  /** 前后左右四片甲裙/下摆（随步态微摆） */
+  horsePelvis?: THREE.Group;
+  horseNeck?: THREE.Group;
+  horseTail?: THREE.Group;
+  horseLegs?: {
+    flU: THREE.Group;
+    flL: THREE.Group;
+    frU: THREE.Group;
+    frL: THREE.Group;
+    blU: THREE.Group;
+    blL: THREE.Group;
+    brU: THREE.Group;
+    brL: THREE.Group;
+  };
   tassets: {
     frontLeft: THREE.Object3D;
     frontRight: THREE.Object3D;
     backLeft: THREE.Object3D;
     backRight: THREE.Object3D;
   };
-  /** 内部平滑过渡状态 */
   state: {
     lastAnim: SoldierAnimState;
     deathProgress: number;
@@ -59,9 +70,11 @@ interface SharedGeometries {
   head: THREE.BufferGeometry;
   neck: THREE.BufferGeometry;
   torsoArmored: THREE.BufferGeometry;
+  torsoHeavy: THREE.BufferGeometry;
   torsoLight: THREE.BufferGeometry;
   pelvisBase: THREE.BufferGeometry;
   pauldron: THREE.BufferGeometry;
+  chestMirror: THREE.BufferGeometry;
   upperArm: THREE.BufferGeometry;
   forearm: THREE.BufferGeometry;
   hand: THREE.BufferGeometry;
@@ -87,31 +100,57 @@ interface SharedGeometries {
   jinFurTrim: THREE.BufferGeometry;
   jinPlume: THREE.BufferGeometry;
   spearShaft: THREE.BufferGeometry;
+  cavSpearShaft: THREE.BufferGeometry;
   spearBlade: THREE.BufferGeometry;
   spearSocket: THREE.BufferGeometry;
   spearTassel: THREE.BufferGeometry;
+  shieldBody: THREE.BufferGeometry;
+  shieldBoss: THREE.BufferGeometry;
+  heavyPoleShaft: THREE.BufferGeometry;
+  heavyPoleBlade: THREE.BufferGeometry;
   matchlockStock: THREE.BufferGeometry;
   matchlockBarrel: THREE.BufferGeometry;
   matchlockRamrod: THREE.BufferGeometry;
   matchlockLockplate: THREE.BufferGeometry;
   matchlockSerpentine: THREE.BufferGeometry;
   matchlockCord: THREE.BufferGeometry;
+  matchlockBand: THREE.BufferGeometry;
+  matchlockEmber: THREE.BufferGeometry;
+  matchlockStrap: THREE.BufferGeometry;
   recurveBow: THREE.BufferGeometry;
+  bowGrip: THREE.BufferGeometry;
   arrowShaft: THREE.BufferGeometry;
   arrowFletch: THREE.BufferGeometry;
   arrowTip: THREE.BufferGeometry;
   quiverBody: THREE.BufferGeometry;
   scabbard: THREE.BufferGeometry;
+  scabbardThroat: THREE.BufferGeometry;
   saberBlade: THREE.BufferGeometry;
   saberGrip: THREE.BufferGeometry;
   saberGuard: THREE.BufferGeometry;
   browBar: THREE.BufferGeometry;
+  jinCollarRim: THREE.BufferGeometry;
+  horseBarrel: THREE.BufferGeometry;
+  horseNeck: THREE.BufferGeometry;
+  horseHead: THREE.BufferGeometry;
+  horseEar: THREE.BufferGeometry;
+  horseMane: THREE.BufferGeometry;
+  horseTail: THREE.BufferGeometry;
+  horseUpperLeg: THREE.BufferGeometry;
+  horseLowerLeg: THREE.BufferGeometry;
+  horseHoof: THREE.BufferGeometry;
+  horseSaddle: THREE.BufferGeometry;
+  horseBlanket: THREE.BufferGeometry;
+  horseGirth: THREE.BufferGeometry;
+  horseStirrupStrap: THREE.BufferGeometry;
+  horseStirrupIron: THREE.BufferGeometry;
 }
 
 interface SharedMaterials {
   mingArmorVariants: THREE.MeshStandardMaterial[];
   mingClothVariants: THREE.MeshStandardMaterial[];
   jinArmorVariants: THREE.MeshStandardMaterial[];
+  jinHeavyArmor: THREE.MeshStandardMaterial;
   jinUnderCloth: THREE.MeshStandardMaterial;
   mingTrouserSpear: THREE.MeshStandardMaterial;
   mingTrouserMatchlock: THREE.MeshStandardMaterial;
@@ -125,18 +164,23 @@ interface SharedMaterials {
   walnutStock: THREE.MeshStandardMaterial;
   leatherDark: THREE.MeshStandardMaterial;
   leatherWarm: THREE.MeshStandardMaterial;
+  rattanShield: THREE.MeshStandardMaterial;
   crimsonSash: THREE.MeshStandardMaterial;
   whiteCollar: THREE.MeshStandardMaterial;
   hempRope: THREE.MeshStandardMaterial;
   furTrim: THREE.MeshStandardMaterial;
   darkHair: THREE.MeshStandardMaterial;
   skinVariants: THREE.MeshStandardMaterial[];
+  horseCoats: THREE.MeshStandardMaterial[];
+  horseMane: THREE.MeshStandardMaterial;
+  horseHoof: THREE.MeshStandardMaterial;
   bowString: THREE.LineBasicMaterial;
   emberCore: THREE.MeshBasicMaterial;
   emberGlow: THREE.SpriteMaterial;
 }
 
-let cachedGeos: SharedGeometries | null = null;
+let cachedHighGeos: SharedGeometries | null = null;
+let cachedArmyGeos: SharedGeometries | null = null;
 let cachedMats: SharedMaterials | null = null;
 
 function enableShadow(obj: THREE.Object3D): void {
@@ -578,10 +622,141 @@ function buildMatchCoilGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function getSharedGeometries(): SharedGeometries {
-  if (cachedGeos) return cachedGeos;
+/** 明军粗藤圆牌（弧形凸盾面，直径 ~0.72m，防矢利器） */
+function buildRoundShieldGeometry(segs: number): THREE.BufferGeometry {
+  const pts = [
+    new THREE.Vector2(0.0, 0.085),
+    new THREE.Vector2(0.09, 0.078),
+    new THREE.Vector2(0.20, 0.056),
+    new THREE.Vector2(0.32, 0.024),
+    new THREE.Vector2(0.365, 0.0),
+    new THREE.Vector2(0.348, -0.014),
+    new THREE.Vector2(0.18, 0.032),
+    new THREE.Vector2(0.0, 0.055),
+  ];
+  const geo = new THREE.LatheGeometry(pts, segs);
+  geo.rotateX(Math.PI / 2); // 凸面朝 +Z
+  geo.computeVertexNormals();
+  return geo;
+}
 
-  // Puttee-wrapped lower leg (LatheGeometry with subtle cloth wrap bands!)
+/** 后金巴牙喇双手重刃长兵（斩马大刀/宽厚弯刃，明显区别于明军窄尖长枪） */
+function buildHeavyPoleBladeGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.015, 0.0);
+  shape.lineTo(0.022, 0.0);
+  shape.quadraticCurveTo(0.034, 0.28, 0.064, 0.56);
+  shape.lineTo(0.038, 0.70);
+  shape.quadraticCurveTo(0.004, 0.54, -0.015, 0.25);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.008,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.0025,
+    bevelSegments: 1,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0.72, -0.004);
+  geo.rotateY(Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 北方实战战马躯干（前胸饱满、中背受鞍微凹、后臀浑圆，绝无马铠） */
+function buildHorseBarrelGeometry(segR: number, segH: number): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(1, 1, 1.62, segR, segH, false);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i); // -0.81..+0.81 -> becomes tail(-Z) to chest(+Z) after rotateX(PI/2)
+    const z = pos.getZ(i);
+    const t = (y + 0.81) / 1.62; // 0 = rump (-Z), 1 = chest (+Z)
+    const rx = (0.24 + Math.sin(t * Math.PI) * 0.11) * (1 - 0.18 * Math.pow(Math.max(0, t - 0.75) / 0.25, 2));
+    const ry = 0.28 + Math.sin(t * Math.PI) * 0.13;
+    const saddleDip = Math.exp(-Math.pow((t - 0.52) / 0.16, 2)) * 0.055;
+    const angle = Math.atan2(x, z);
+    const rFactor = Math.hypot(x, z) > 0.001 ? 1 : 0;
+    const nx = Math.sin(angle) * rx * rFactor;
+    const nz = Math.cos(angle) * ry * rFactor - (Math.cos(angle) > 0 ? saddleDip : 0);
+    pos.setXYZ(i, nx, y, nz);
+  }
+  geo.rotateX(Math.PI / 2); // Now +Z is chest forward, +Y is back up
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 战马弯曲弓颈（起点枢轴 y=0,z=0，向 +Y/+Z 伸展） */
+function buildHorseNeckGeometry(seg: number): THREE.BufferGeometry {
+  const pts: THREE.Vector3[] = [
+    new THREE.Vector3(0, -0.05, -0.02),
+    new THREE.Vector3(0, 0.22, 0.12),
+    new THREE.Vector3(0, 0.48, 0.22),
+    new THREE.Vector3(0, 0.64, 0.28),
+  ];
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, seg, 0.145, Math.max(6, seg >> 1), false);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const t = Math.max(0, Math.min(1, y / 0.68));
+    const x = pos.getX(i) * (0.78 - 0.24 * t);
+    pos.setX(i, x);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 战马雕塑长首（额宽吻窄） */
+function buildHorseHeadGeometry(seg: number): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.068, 0.125, 0.54, seg, 4, false);
+  geo.scale(0.84, 1.0, 1.15);
+  geo.rotateX(Math.PI * 0.66);
+  geo.translate(0, -0.08, 0.16);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildHorseBlanketGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.375, 0.405, 0.66, 12, 2, true, -1.05, 2.1);
+  geo.rotateZ(Math.PI / 2);
+  geo.rotateY(Math.PI / 2);
+  geo.scale(1.0, 0.85, 1.0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildHorseSaddleGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.26, 0.02);
+  shape.lineTo(-0.22, 0.12);
+  shape.quadraticCurveTo(-0.08, 0.04, 0.0, 0.03);
+  shape.quadraticCurveTo(0.10, 0.04, 0.22, 0.11);
+  shape.lineTo(0.25, 0.01);
+  shape.quadraticCurveTo(0.0, -0.03, -0.26, 0.02);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.015,
+    bevelSize: 0.012,
+    bevelSegments: 1,
+    curveSegments: 6,
+  });
+  geo.translate(0, 0, -0.17);
+  geo.rotateY(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometries {
+  const isArmy = quality === 'army';
+  if (isArmy && cachedArmyGeos) return cachedArmyGeos;
+  if (!isArmy && cachedHighGeos) return cachedHighGeos;
+
+  const sL = isArmy ? 8 : 16; // lathe/cyl segs
+  const sH = isArmy ? 10 : 22; // helmet segs
+  const sT = isArmy ? 10 : 20; // torso/ring segs
+
   const putteePts: THREE.Vector2[] = [
     new THREE.Vector2(0.044, 0.0),
     new THREE.Vector2(0.048, 0.05),
@@ -593,22 +768,20 @@ function getSharedGeometries(): SharedGeometries {
     new THREE.Vector2(0.062, 0.36),
     new THREE.Vector2(0.064, 0.4),
   ];
-  const shinPuttee = new THREE.LatheGeometry(putteePts, 16);
-  shinPuttee.translate(0, -0.4, 0); // Pivot at knee (y=0), ankle at y=-0.40
+  const shinPuttee = new THREE.LatheGeometry(putteePts, sL);
+  shinPuttee.translate(0, -0.4, 0);
 
-  // Leather war boot shaft (Later Jin)
   const bootPts: THREE.Vector2[] = [
     new THREE.Vector2(0.049, 0.0),
     new THREE.Vector2(0.052, 0.07),
     new THREE.Vector2(0.063, 0.2),
     new THREE.Vector2(0.071, 0.32),
-    new THREE.Vector2(0.079, 0.365), // Rolled boot cuff
+    new THREE.Vector2(0.079, 0.365),
     new THREE.Vector2(0.068, 0.395),
   ];
-  const shinBoot = new THREE.LatheGeometry(bootPts, 16);
+  const shinBoot = new THREE.LatheGeometry(bootPts, sL);
   shinBoot.translate(0, -0.4, 0);
 
-  // Baggy war trousers thigh (puffs naturally above knee binding!)
   const thighPts: THREE.Vector2[] = [
     new THREE.Vector2(0.066, 0.0),
     new THREE.Vector2(0.096, 0.065),
@@ -616,43 +789,40 @@ function getSharedGeometries(): SharedGeometries {
     new THREE.Vector2(0.098, 0.28),
     new THREE.Vector2(0.094, 0.41),
   ];
-  const thigh = new THREE.LatheGeometry(thighPts, 16);
-  thigh.translate(0, -0.41, 0); // Pivot at hip (y=0), knee at y=-0.41
+  const thigh = new THREE.LatheGeometry(thighPts, sL);
+  thigh.translate(0, -0.41, 0);
 
-  // Upper arm cloth sleeve (tapered fold)
   const uArmPts: THREE.Vector2[] = [
     new THREE.Vector2(0.052, 0.0),
     new THREE.Vector2(0.064, 0.07),
     new THREE.Vector2(0.068, 0.16),
     new THREE.Vector2(0.062, 0.28),
   ];
-  const upperArm = new THREE.LatheGeometry(uArmPts, 14);
-  upperArm.translate(0, -0.28, 0); // Pivot at shoulder (y=0), elbow at y=-0.28
+  const upperArm = new THREE.LatheGeometry(uArmPts, sL);
+  upperArm.translate(0, -0.28, 0);
 
-  // Forearm with bracer/cuff taper
   const fArmPts: THREE.Vector2[] = [
     new THREE.Vector2(0.036, 0.0),
     new THREE.Vector2(0.044, 0.05),
     new THREE.Vector2(0.051, 0.16),
     new THREE.Vector2(0.054, 0.26),
   ];
-  const forearm = new THREE.LatheGeometry(fArmPts, 14);
-  forearm.translate(0, -0.26, 0); // Pivot at elbow (y=0), wrist at y=-0.26
+  const forearm = new THREE.LatheGeometry(fArmPts, sL);
+  forearm.translate(0, -0.26, 0);
 
-  // Neck & collar
-  const neck = new THREE.CylinderGeometry(0.053, 0.068, 0.11, 16);
+  const neck = new THREE.CylinderGeometry(0.053, 0.068, 0.11, sL);
   neck.translate(0, 0.04, 0);
 
-  // Pelvis core
-  const pelvisBase = new THREE.CylinderGeometry(0.155, 0.148, 0.14, 18);
+  const pelvisBase = new THREE.CylinderGeometry(0.155, 0.148, 0.14, sL);
   pelvisBase.scale(1.06, 1.0, 0.76);
 
-  // Waist belt ring
-  const beltRing = new THREE.TorusGeometry(0.152, 0.025, 10, 24);
+  const beltRing = new THREE.TorusGeometry(0.152, 0.025, isArmy ? 6 : 10, sT);
   beltRing.rotateX(Math.PI / 2);
   beltRing.scale(1.08, 1.0, 0.78);
 
-  // Cloth sash hanging tails
+  const chestMirror = new THREE.CylinderGeometry(0.078, 0.078, 0.016, isArmy ? 10 : 16);
+  chestMirror.rotateX(Math.PI / 2);
+
   const sashTailShape = new THREE.Shape();
   sashTailShape.moveTo(-0.024, 0);
   sashTailShape.lineTo(0.024, 0);
@@ -662,14 +832,13 @@ function getSharedGeometries(): SharedGeometries {
   sashTailShape.closePath();
   const sashTail = new THREE.ExtrudeGeometry(sashTailShape, {
     depth: 0.01,
-    bevelEnabled: true,
+    bevelEnabled: !isArmy,
     bevelThickness: 0.003,
     bevelSize: 0.003,
-    bevelSegments: 2,
+    bevelSegments: 1,
   });
   sashTail.translate(0, 0, -0.005);
 
-  // Leather pouch
   const pouchShape = new THREE.Shape();
   pouchShape.moveTo(-0.048, 0);
   pouchShape.lineTo(0.048, 0);
@@ -678,79 +847,103 @@ function getSharedGeometries(): SharedGeometries {
   pouchShape.quadraticCurveTo(-0.058, -0.08, -0.048, 0);
   const pouch = new THREE.ExtrudeGeometry(pouchShape, {
     depth: 0.036,
-    bevelEnabled: true,
-    bevelThickness: 0.01,
-    bevelSize: 0.008,
-    bevelSegments: 3,
+    bevelEnabled: !isArmy,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+    bevelSegments: 1,
+    curveSegments: isArmy ? 5 : 10,
   });
   pouch.translate(0, 0, -0.018);
 
-  // Round priming powder flask (T02)
-  const powderFlask = new THREE.SphereGeometry(0.048, 16, 12);
+  const powderFlask = new THREE.SphereGeometry(0.048, isArmy ? 8 : 14, isArmy ? 6 : 10);
   powderFlask.scale(1.0, 1.06, 0.74);
 
-  // Fur trim rolled collar around Jin helmet flap (gap centered symmetrically on +Z face)
-  const jinFurTrim = new THREE.TorusGeometry(0.152, 0.017, 10, 22, Math.PI * 2 - 1.24);
+  const jinFurTrim = new THREE.TorusGeometry(0.152, 0.017, isArmy ? 6 : 10, sH, Math.PI * 2 - 1.24);
   jinFurTrim.rotateX(Math.PI / 2);
   jinFurTrim.rotateY(-Math.PI / 2 - 0.62);
 
-  // Short horsehair plume (Jin helmet & Ming hat)
+  const jinCollarRim = new THREE.TorusGeometry(0.088, 0.014, isArmy ? 5 : 8, isArmy ? 10 : 18);
+  jinCollarRim.rotateX(Math.PI / 2);
+
   const jinPlumeCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.215, 0),
     new THREE.Vector3(0, 0.255, -0.025),
     new THREE.Vector3(0, 0.21, -0.082),
   ]);
-  const jinPlume = new THREE.TubeGeometry(jinPlumeCurve, 12, 0.015, 8, false);
+  const jinPlume = new THREE.TubeGeometry(jinPlumeCurve, isArmy ? 6 : 12, 0.015, isArmy ? 5 : 8, false);
 
   const mingHatPlumeCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.185, 0),
     new THREE.Vector3(0, 0.195, -0.045),
     new THREE.Vector3(0, 0.115, -0.125),
   ]);
-  const mingHatPlume = new THREE.TubeGeometry(mingHatPlumeCurve, 12, 0.016, 8, false);
+  const mingHatPlume = new THREE.TubeGeometry(mingHatPlumeCurve, isArmy ? 6 : 12, 0.016, isArmy ? 5 : 8, false);
 
-  // Ming long spear shaft (2.46m shaft + 0.34m spearhead = ~2.80m!)
-  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.46, 12);
-  spearShaft.translate(0, 0.26, 0); // Grip center near y = 0, top at y = 1.49, butt at y = -0.97
+  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.46, isArmy ? 6 : 12);
+  spearShaft.translate(0, 0.26, 0);
 
-  const spearSocket = new THREE.CylinderGeometry(0.017, 0.0145, 0.11, 12);
-  spearSocket.translate(0, 1.50, 0);
+  const cavSpearShaft = new THREE.CylinderGeometry(0.014, 0.017, 2.15, isArmy ? 6 : 10);
+  cavSpearShaft.translate(0, 0.22, 0);
 
-  // Restrained crimson tassel tuft right below socket
-  const spearTassel = new THREE.ConeGeometry(0.036, 0.11, 14, 1, true);
+  const spearSocket = new THREE.CylinderGeometry(0.017, 0.0145, 0.11, isArmy ? 6 : 12);
+  spearSocket.translate(0, 1.5, 0);
+
+  const spearTassel = new THREE.ConeGeometry(0.036, 0.11, isArmy ? 7 : 14, 1, true);
   spearTassel.translate(0, 1.42, 0);
 
-  // Matchlock barrel (1.06m slender dark iron barrel pointing +Z)
-  const matchlockBarrel = new THREE.CylinderGeometry(0.0115, 0.0145, 1.06, 12);
+  const shieldBody = buildRoundShieldGeometry(isArmy ? 14 : 24);
+  const shieldBoss = new THREE.SphereGeometry(0.072, isArmy ? 8 : 14, isArmy ? 5 : 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  shieldBoss.rotateX(Math.PI / 2);
+  shieldBoss.translate(0, 0, 0.07);
+
+  const heavyPoleShaft = new THREE.CylinderGeometry(0.016, 0.019, 1.45, isArmy ? 6 : 10);
+  heavyPoleShaft.translate(0, 0.08, 0);
+
+  const matchlockBarrel = new THREE.CylinderGeometry(0.0115, 0.0145, 1.06, isArmy ? 6 : 12);
   matchlockBarrel.rotateX(Math.PI / 2);
   matchlockBarrel.translate(0, 0.022, 0.44);
 
-  // Thin ramrod beneath barrel
-  const matchlockRamrod = new THREE.CylinderGeometry(0.0042, 0.0042, 0.84, 8);
+  const matchlockRamrod = new THREE.CylinderGeometry(0.0042, 0.0042, 0.84, isArmy ? 5 : 8);
   matchlockRamrod.rotateX(Math.PI / 2);
   matchlockRamrod.translate(0, -0.006, 0.46);
 
-  // Side lockplate + curved S-serpentine + lit slow-match arc
   const matchlockLockplate = new THREE.BoxGeometry(0.008, 0.028, 0.145);
   matchlockLockplate.translate(-0.019, 0.006, 0.0);
+
+  const matchlockBand = new THREE.CylinderGeometry(0.016, 0.016, 0.014, isArmy ? 6 : 10);
+  matchlockBand.rotateX(Math.PI / 2);
+
+  const matchlockEmber = new THREE.SphereGeometry(0.0085, 6, 5);
+
+  const strapCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-0.125, 0.43, 0.04),
+      new THREE.Vector3(-0.02, 0.25, 0.125),
+      new THREE.Vector3(0.135, 0.06, 0.05),
+      new THREE.Vector3(0.13, 0.05, -0.06),
+      new THREE.Vector3(0.0, 0.25, -0.115),
+      new THREE.Vector3(-0.12, 0.43, -0.05),
+    ],
+    true,
+  );
+  const matchlockStrap = new THREE.TubeGeometry(strapCurve, isArmy ? 14 : 28, 0.011, isArmy ? 5 : 8, true);
 
   const serpCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.024, 0.004, -0.025),
     new THREE.Vector3(-0.031, 0.028, -0.005),
     new THREE.Vector3(-0.028, 0.044, 0.026),
   ]);
-  const matchlockSerpentine = new THREE.TubeGeometry(serpCurve, 12, 0.0045, 6, false);
+  const matchlockSerpentine = new THREE.TubeGeometry(serpCurve, isArmy ? 6 : 12, 0.0045, 5, false);
 
   const cordCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.026, -0.018, -0.08),
     new THREE.Vector3(-0.035, 0.035, -0.02),
     new THREE.Vector3(-0.028, 0.056, 0.035),
-    new THREE.Vector3(-0.022, 0.045, 0.068), // Glowing tip over flash pan!
+    new THREE.Vector3(-0.022, 0.045, 0.068),
   ]);
-  const matchlockCord = new THREE.TubeGeometry(cordCurve, 14, 0.0038, 6, false);
+  const matchlockCord = new THREE.TubeGeometry(cordCurve, isArmy ? 8 : 14, 0.0038, 5, false);
 
-  // Arrow components (length 0.72m along +Z)
-  const arrowShaft = new THREE.CylinderGeometry(0.0038, 0.0042, 0.72, 8);
+  const arrowShaft = new THREE.CylinderGeometry(0.0038, 0.0042, 0.72, 6);
   arrowShaft.rotateX(Math.PI / 2);
   arrowShaft.translate(0, 0, 0.36);
 
@@ -762,7 +955,6 @@ function getSharedGeometries(): SharedGeometries {
   arrowFletch.rotateX(-Math.PI / 2);
   arrowFletch.translate(0, 0, 0.06);
 
-  // Flared leather quiver
   const quiverPts = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(0.042, 0.015),
@@ -770,24 +962,59 @@ function getSharedGeometries(): SharedGeometries {
     new THREE.Vector2(0.064, 0.32),
     new THREE.Vector2(0.072, 0.44),
   ];
-  const quiverBody = new THREE.LatheGeometry(quiverPts, 14);
+  const quiverBody = new THREE.LatheGeometry(quiverPts, sL);
   quiverBody.scale(0.65, 1.0, 1.18);
 
-  // Saber grip & disc guard
-  const saberGrip = new THREE.CylinderGeometry(0.012, 0.014, 0.15, 10);
+  const scabbardThroat = new THREE.CylinderGeometry(0.024, 0.024, 0.03, 8);
+  const saberGrip = new THREE.CylinderGeometry(0.012, 0.014, 0.15, 8);
   saberGrip.translate(0, -0.075, 0);
-
-  const saberGuard = new THREE.CylinderGeometry(0.034, 0.032, 0.01, 14);
-
+  const saberGuard = new THREE.CylinderGeometry(0.034, 0.032, 0.01, 10);
   const browBar = new THREE.BoxGeometry(0.034, 0.007, 0.008);
 
-  cachedGeos = {
+  const bowGrip = new THREE.CylinderGeometry(0.016, 0.016, 0.14, 8);
+
+  // 战马解剖几何
+  const horseBarrel = buildHorseBarrelGeometry(isArmy ? 10 : 18, isArmy ? 6 : 10);
+  const horseNeck = buildHorseNeckGeometry(isArmy ? 8 : 14);
+  const horseHead = buildHorseHeadGeometry(isArmy ? 8 : 14);
+  const horseEar = new THREE.ConeGeometry(0.032, 0.11, 5);
+  const manePts = [
+    new THREE.Vector3(0, 0.05, -0.08),
+    new THREE.Vector3(0, 0.32, 0.04),
+    new THREE.Vector3(0, 0.62, 0.16),
+  ];
+  const horseMane = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(manePts), isArmy ? 6 : 10, 0.042, 6, false);
+  horseMane.scale(0.45, 1.0, 1.0);
+
+  const tailPts = [
+    new THREE.Vector3(0, 0.0, 0.0),
+    new THREE.Vector3(0, -0.25, -0.14),
+    new THREE.Vector3(0, -0.62, -0.19),
+    new THREE.Vector3(0, -0.88, -0.14),
+  ];
+  const horseTail = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(tailPts), isArmy ? 6 : 12, 0.055, 6, false);
+  const horseUpperLeg = new THREE.CylinderGeometry(0.078, 0.048, 0.54, isArmy ? 6 : 10);
+  horseUpperLeg.translate(0, -0.27, 0);
+  const horseLowerLeg = new THREE.CylinderGeometry(0.045, 0.034, 0.54, isArmy ? 6 : 10);
+  horseLowerLeg.translate(0, -0.27, 0);
+  const horseHoof = new THREE.CylinderGeometry(0.038, 0.052, 0.09, isArmy ? 6 : 10);
+  horseHoof.translate(0, -0.56, 0.01);
+
+  const horseBlanket = buildHorseBlanketGeometry();
+  const horseSaddle = buildHorseSaddleGeometry();
+  const horseGirth = new THREE.TorusGeometry(0.32, 0.018, 5, isArmy ? 12 : 18);
+  const horseStirrupStrap = new THREE.CylinderGeometry(0.01, 0.01, 0.58, 5);
+  const horseStirrupIron = new THREE.TorusGeometry(0.05, 0.01, 5, 10);
+
+  const result: SharedGeometries = {
     head: buildSculptedHeadGeometry(),
     neck,
     torsoArmored: buildAnatomicalTorsoGeometry(1.0),
+    torsoHeavy: buildAnatomicalTorsoGeometry(1.48),
     torsoLight: buildAnatomicalTorsoGeometry(0.35),
     pelvisBase,
     pauldron: buildPauldronGeometry(),
+    chestMirror,
     upperArm,
     forearm,
     hand: buildSculptedHandGeometry(),
@@ -798,7 +1025,7 @@ function getSharedGeometries(): SharedGeometries {
     tassetPanel: buildTassetPanelGeometry(0.36, 0.168, 0.215, 1.16),
     robeSkirtPanel: buildTassetPanelGeometry(0.45, 0.16, 0.228, 1.24),
     beltRing,
-    sashKnot: new THREE.SphereGeometry(0.042, 12, 10),
+    sashKnot: new THREE.SphereGeometry(0.042, isArmy ? 7 : 12, isArmy ? 6 : 10),
     sashTail,
     pouch,
     powderFlask,
@@ -813,28 +1040,55 @@ function getSharedGeometries(): SharedGeometries {
     jinFurTrim,
     jinPlume,
     spearShaft,
+    cavSpearShaft,
     spearBlade: buildSpearBladeGeometry(),
     spearSocket,
     spearTassel,
+    shieldBody,
+    shieldBoss,
+    heavyPoleShaft,
+    heavyPoleBlade: buildHeavyPoleBladeGeometry(),
     matchlockStock: buildMatchlockStockGeometry(),
     matchlockBarrel,
     matchlockRamrod,
     matchlockLockplate,
     matchlockSerpentine,
     matchlockCord,
+    matchlockBand,
+    matchlockEmber,
+    matchlockStrap,
     recurveBow: buildRecurveBowGeometry(),
+    bowGrip,
     arrowShaft,
     arrowFletch,
     arrowTip,
     quiverBody,
     scabbard: buildScabbardGeometry(),
+    scabbardThroat,
     saberBlade: buildSaberBladeGeometry(),
     saberGrip,
     saberGuard,
     browBar,
+    jinCollarRim,
+    horseBarrel,
+    horseNeck,
+    horseHead,
+    horseEar,
+    horseMane,
+    horseTail,
+    horseUpperLeg,
+    horseLowerLeg,
+    horseHoof,
+    horseSaddle,
+    horseBlanket,
+    horseGirth,
+    horseStirrupStrap,
+    horseStirrupIron,
   };
 
-  return cachedGeos;
+  if (isArmy) cachedArmyGeos = result;
+  else cachedHighGeos = result;
+  return result;
 }
 
 function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
@@ -895,10 +1149,30 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
       })
   );
 
+  const horseCoatColors = [0x6e462b, 0x4b2f1f, 0x824c31, 0x8b8b86];
+  const horseCoats = horseCoatColors.map(
+    (c) =>
+      new THREE.MeshStandardMaterial({
+        color: c,
+        roughness: 0.76,
+        metalness: 0.04,
+      })
+  );
+
   cachedMats = {
     mingArmorVariants,
     mingClothVariants,
     jinArmorVariants,
+    jinHeavyArmor: new THREE.MeshStandardMaterial({
+      color: 0xa4b0bf,
+      map: textures.jinArmor.map,
+      bumpMap: textures.jinArmor.bumpMap,
+      bumpScale: 0.032,
+      roughnessMap: textures.jinArmor.roughnessMap,
+      roughness: 0.68,
+      metalness: 0.36,
+      side: THREE.DoubleSide,
+    }),
     jinUnderCloth: new THREE.MeshStandardMaterial({
       color: 0x9b8662,
       map: textures.canvasTent.map,
@@ -987,6 +1261,14 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
       bumpScale: 0.018,
       roughness: 0.74,
     }),
+    rattanShield: new THREE.MeshStandardMaterial({
+      color: 0xab8e58,
+      map: textures.woodBark.map,
+      bumpMap: textures.woodBark.bumpMap,
+      bumpScale: 0.028,
+      roughness: 0.88,
+      side: THREE.DoubleSide,
+    }),
     crimsonSash: new THREE.MeshStandardMaterial({
       color: 0x982f24,
       map: textures.mingCloth.map,
@@ -1014,6 +1296,15 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
       roughness: 0.88,
     }),
     skinVariants,
+    horseCoats,
+    horseMane: new THREE.MeshStandardMaterial({
+      color: 0x25201d,
+      roughness: 0.92,
+    }),
+    horseHoof: new THREE.MeshStandardMaterial({
+      color: 0x2f2b27,
+      roughness: 0.8,
+    }),
     bowString: new THREE.LineBasicMaterial({ color: 0xd9cfb9 }),
     emberCore: new THREE.MeshBasicMaterial({ color: 0xff7b24 }),
     emberGlow: new THREE.SpriteMaterial({
@@ -1029,165 +1320,216 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
   return cachedMats;
 }
 
-/** 构造完整精细 17 世纪辽东明军/后金雕塑级士兵骨骼实例 */
+/** 构造完整精细 17 世纪辽东明军/后金七兵种步骑雕塑级骨骼实例 */
 export function createSoldierRig(
   unitType: UnitType,
   variantSeed: number,
-  textures?: AssetTextureSet
+  textures?: AssetTextureSet,
+  quality: 'high' | 'army' = 'high',
 ): SoldierRig {
   const tex = textures ?? getAssetTextures();
-  const geos = getSharedGeometries();
+  const geos = getSharedGeometries(quality);
   const mats = getSharedMaterials(tex);
 
   const seed = Math.abs(Math.floor(variantSeed));
   const vIdx = seed % 4;
-  const heightScale = 0.97 + ((seed * 37) % 100) * 0.00065; // ~0.97..1.035 organic stature variation
+  const heightScale = quality === 'army' ? 1.0 : 0.97 + ((seed * 37) % 100) * 0.00065;
+  const isCav = isCavalryUnit(unitType);
+  const isMing = isMingUnit(unitType);
 
   const root = new THREE.Group();
   root.name = `soldier_${unitType}_${seed}`;
   root.scale.setScalar(heightScale);
 
-  // Pelvis pivot at anatomical hip height (0.90m)
+  // 若为骑兵，构建无马铠北方战马骨架并挂载骑手骨盆至马鞍
+  let horsePelvis: THREE.Group | undefined;
+  let horseNeck: THREE.Group | undefined;
+  let horseTail: THREE.Group | undefined;
+  let horseLegs: SoldierRig['horseLegs'] | undefined;
+  let riderParent: THREE.Group = root;
+
+  if (isCav) {
+    const coatMat = mats.horseCoats[vIdx];
+    const blanketMat = isMing ? mats.crimsonSash : mats.jinArmorVariants[vIdx];
+
+    horsePelvis = new THREE.Group();
+    horsePelvis.position.set(0, 1.14, 0);
+    root.add(horsePelvis);
+
+    const barrel = new THREE.Mesh(geos.horseBarrel, coatMat);
+    const blanket = new THREE.Mesh(geos.horseBlanket, blanketMat);
+    blanket.position.set(0, 0.25, -0.02);
+    const saddle = new THREE.Mesh(geos.horseSaddle, mats.leatherDark);
+    saddle.position.set(0, 0.29, -0.02);
+    const girth = new THREE.Mesh(geos.horseGirth, mats.leatherDark);
+    girth.position.set(0, 0.02, 0.14);
+    const strapL = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
+    strapL.position.set(0.32, -0.04, 0.04);
+    strapL.rotation.z = 0.12;
+    const strapR = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
+    strapR.position.set(-0.32, -0.04, 0.04);
+    strapR.rotation.z = -0.12;
+    const ironL = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
+    ironL.position.set(0.35, -0.34, 0.04);
+    ironL.rotation.y = Math.PI / 2;
+    const ironR = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
+    ironR.position.set(-0.35, -0.34, 0.04);
+    ironR.rotation.y = Math.PI / 2;
+
+    horsePelvis.add(barrel, blanket, saddle, girth, strapL, strapR, ironL, ironR);
+
+    horseNeck = new THREE.Group();
+    horseNeck.position.set(0, 0.18, 0.62);
+    const neckMesh = new THREE.Mesh(geos.horseNeck, coatMat);
+    const headMeshH = new THREE.Mesh(geos.horseHead, coatMat);
+    headMeshH.position.set(0, 0.64, 0.30);
+    const earL = new THREE.Mesh(geos.horseEar, coatMat);
+    earL.position.set(0.065, 0.72, 0.24);
+    earL.rotation.set(0.25, 0, -0.22);
+    const earR = new THREE.Mesh(geos.horseEar, coatMat);
+    earR.position.set(-0.065, 0.72, 0.24);
+    earR.rotation.set(0.25, 0, 0.22);
+    const maneMesh = new THREE.Mesh(geos.horseMane, mats.horseMane);
+    horseNeck.add(neckMesh, headMeshH, earL, earR, maneMesh);
+    horsePelvis.add(horseNeck);
+
+    horseTail = new THREE.Group();
+    horseTail.position.set(0, 0.14, -0.78);
+    horseTail.add(new THREE.Mesh(geos.horseTail, mats.horseMane));
+    horsePelvis.add(horseTail);
+
+    const buildHorseLeg = (xOff: number, zOff: number) => {
+      const upper = new THREE.Group();
+      upper.position.set(xOff, -0.04, zOff);
+      upper.add(new THREE.Mesh(geos.horseUpperLeg, coatMat));
+      const lower = new THREE.Group();
+      lower.position.set(0, -0.52, 0);
+      lower.add(new THREE.Mesh(geos.horseLowerLeg, coatMat));
+      lower.add(new THREE.Mesh(geos.horseHoof, mats.horseHoof));
+      upper.add(lower);
+      horsePelvis!.add(upper);
+      return { upper, lower };
+    };
+
+    const fl = buildHorseLeg(0.21, 0.56);
+    const fr = buildHorseLeg(-0.21, 0.56);
+    const bl = buildHorseLeg(0.22, -0.56);
+    const br = buildHorseLeg(-0.22, -0.56);
+    horseLegs = {
+      flU: fl.upper,
+      flL: fl.lower,
+      frU: fr.upper,
+      frL: fr.lower,
+      blU: bl.upper,
+      blL: bl.lower,
+      brU: br.upper,
+      brL: br.lower,
+    };
+
+    riderParent = horsePelvis;
+  }
+
   const pelvis = new THREE.Group();
-  pelvis.position.set(0, 0.9, 0);
-  root.add(pelvis);
+  pelvis.position.set(0, isCav ? 0.34 : 0.9, isCav ? -0.02 : 0);
+  riderParent.add(pelvis);
 
   const torso = new THREE.Group();
   torso.position.set(0, 0.04, 0);
   pelvis.add(torso);
 
-  // Select unit-specific materials
-  const isMingSpear = unitType === 'ming_spearman';
   const isMingMatchlock = unitType === 'ming_matchlock';
-  const isJinArcher = unitType === 'laterjin_archer';
+  const isMingHeavyArmored =
+    unitType === 'ming_spearman' || unitType === 'ming_shield_guard' || unitType === 'ming_cavalry';
+  const isJinBowman = unitType === 'laterjin_archer' || unitType === 'laterjin_cavalry';
+  const isJinHeavy = unitType === 'laterjin_heavy_melee';
 
-  const torsoMat = isMingSpear
+  const torsoMat = isMingHeavyArmored
     ? mats.mingArmorVariants[vIdx]
     : isMingMatchlock
       ? mats.mingClothVariants[vIdx]
-      : mats.jinArmorVariants[vIdx];
+      : isJinHeavy
+        ? mats.jinHeavyArmor
+        : mats.jinArmorVariants[vIdx];
 
-  const sleeveMat = isJinArcher ? mats.jinUnderCloth : mats.mingClothVariants[vIdx];
-  const trouserMat = isMingSpear
+  const sleeveMat = !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx];
+  const trouserMat = isMingHeavyArmored
     ? mats.mingTrouserSpear
     : isMingMatchlock
       ? mats.mingTrouserMatchlock
       : mats.jinTrouser;
-  const shinMat = isMingSpear ? mats.putteeLight : isMingMatchlock ? mats.putteeKhaki : mats.leatherDark;
-  const tassetMat = isMingSpear
-    ? mats.mingArmorVariants[vIdx]
-    : isMingMatchlock
-      ? mats.mingClothVariants[vIdx]
-      : mats.jinArmorVariants[vIdx];
+  const shinMat = !isMing || isCav ? mats.leatherDark : isMingHeavyArmored ? mats.putteeLight : mats.putteeKhaki;
+  const tassetMat = torsoMat;
   const skinMat = mats.skinVariants[(seed + 1) % mats.skinVariants.length];
 
-  // Pelvis core
   const pelvisMesh = new THREE.Mesh(geos.pelvisBase, trouserMat);
   pelvisMesh.position.y = -0.02;
   pelvis.add(pelvisMesh);
 
-  // Anatomical torso / cuirass
   const torsoMesh = new THREE.Mesh(
-    isMingMatchlock ? geos.torsoLight : geos.torsoArmored,
-    torsoMat
+    isMingMatchlock ? geos.torsoLight : isJinHeavy ? geos.torsoHeavy : geos.torsoArmored,
+    torsoMat,
   );
   torso.add(torsoMesh);
 
-  // Belt & unit-specific waist gear
   const beltMesh = new THREE.Mesh(
     geos.beltRing,
-    isMingSpear ? mats.crimsonSash : mats.leatherDark
+    isMing && !isMingMatchlock ? mats.crimsonSash : mats.leatherDark,
   );
   beltMesh.position.y = 0.055;
   torso.add(beltMesh);
 
-  if (isMingSpear) {
-    // Crimson cloth sash knot + hanging tails & left-hip leather pouch (T01)
+  if (isMingHeavyArmored) {
     const knot = new THREE.Mesh(geos.sashKnot, mats.crimsonSash);
     knot.position.set(0.01, 0.048, 0.125);
-    torso.add(knot);
-
     const tailL = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
     tailL.position.set(0.026, 0.04, 0.132);
     tailL.rotation.z = 0.08;
-    torso.add(tailL);
-
     const tailR = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
     tailR.position.set(-0.015, 0.036, 0.134);
     tailR.rotation.z = -0.09;
     tailR.scale.set(0.92, 0.88, 1);
-    torso.add(tailR);
-
     const pouch = new THREE.Mesh(geos.pouch, mats.leatherWarm);
     pouch.position.set(0.14, 0.03, 0.075);
     pouch.rotation.y = 0.85;
-    torso.add(pouch);
-
-    // Subtle white inner collar visible at throat
     const innerCollar = new THREE.Mesh(geos.neck, mats.whiteCollar);
     innerCollar.position.y = 0.44;
     innerCollar.scale.set(1.18, 0.55, 1.18);
-    torso.add(innerCollar);
-  } else if (isMingMatchlock) {
-    // Tightly fitted diagonal leather cross-strap across chest & back (no floating hoop)
-    const strapCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(-0.125, 0.43, 0.04),
-        new THREE.Vector3(-0.02, 0.25, 0.125),
-        new THREE.Vector3(0.135, 0.06, 0.05),
-        new THREE.Vector3(0.13, 0.05, -0.06),
-        new THREE.Vector3(0.0, 0.25, -0.115),
-        new THREE.Vector3(-0.12, 0.43, -0.05),
-      ],
-      true,
-    );
-    const strap = new THREE.Mesh(
-      new THREE.TubeGeometry(strapCurve, 28, 0.011, 8, true),
-      mats.leatherDark,
-    );
-    torso.add(strap);
+    torso.add(knot, tailL, tailR, pouch, innerCollar);
 
-    // Standing Ming collar
+    if (unitType === 'ming_shield_guard' || unitType === 'ming_cavalry') {
+      const scabbardMesh = new THREE.Mesh(geos.scabbard, mats.leatherDark);
+      scabbardMesh.position.set(0.175, 0.015, 0.02);
+      scabbardMesh.rotation.set(0.58, -0.15, 0.24);
+      torso.add(scabbardMesh);
+    }
+  } else if (isMingMatchlock) {
+    torso.add(new THREE.Mesh(geos.matchlockStrap, mats.leatherDark));
     const standCollar = new THREE.Mesh(geos.neck, mats.mingClothVariants[vIdx]);
     standCollar.position.y = 0.44;
     standCollar.scale.set(1.22, 0.68, 1.22);
-    torso.add(standCollar);
-
-    // Round wooden/gourd priming flask on front-right hip
     const flask = new THREE.Mesh(geos.powderFlask, mats.crimsonSash);
     flask.position.set(-0.075, 0.025, 0.138);
-    torso.add(flask);
-
-    // Leather shot/powder bag on left hip
     const bag = new THREE.Mesh(geos.pouch, mats.leatherWarm);
     bag.position.set(0.155, 0.02, 0.045);
     bag.rotation.y = 1.25;
     bag.scale.setScalar(1.15);
-    torso.add(bag);
-  } else if (isJinArcher) {
-    // Fur collar piping + crossed back leather straps (T03)
-    const collarRim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.088, 0.014, 8, 18),
-      mats.furTrim
-    );
-    collarRim.rotation.x = Math.PI / 2;
+    torso.add(standCollar, flask, bag);
+  } else if (isJinBowman) {
+    const collarRim = new THREE.Mesh(geos.jinCollarRim, mats.furTrim);
     collarRim.position.set(0, 0.475, 0.008);
     torso.add(collarRim);
 
-    // Right-hip angled leather quiver with 5 feathered arrows! (T03: right side = -X)
     const quiverGroup = new THREE.Group();
     quiverGroup.position.set(-0.17, 0.01, -0.02);
     quiverGroup.rotation.set(-0.62, 0.18, -0.34);
     const quiverMesh = new THREE.Mesh(geos.quiverBody, mats.leatherWarm);
     quiverMesh.position.y = -0.34;
     quiverGroup.add(quiverMesh);
-
-    for (let a = 0; a < 5; a++) {
+    for (let a = 0; a < (quality === 'army' ? 3 : 5); a++) {
       const qArrow = new THREE.Group();
-      const spreadX = (a - 2) * 0.012;
-      const spreadZ = ((a % 2) - 0.5) * 0.016;
-      qArrow.position.set(spreadX, 0.06 + (a % 3) * 0.018, spreadZ);
-      qArrow.rotation.x = -Math.PI / 2 + (a - 2) * 0.035;
+      const spreadX = (a - 1.5) * 0.014;
+      qArrow.position.set(spreadX, 0.06 + (a % 2) * 0.018, 0);
+      qArrow.rotation.x = -Math.PI / 2 + (a - 1.5) * 0.035;
       const shaft = new THREE.Mesh(geos.arrowShaft, mats.woodShaft);
       shaft.scale.z = 0.58;
       const fletch = new THREE.Mesh(geos.arrowFletch, mats.whiteCollar);
@@ -1197,22 +1539,14 @@ export function createSoldierRig(
     }
     torso.add(quiverGroup);
 
-    // Left-hip curved saber scabbard (+X hip, T03)
     const scabbardGroup = new THREE.Group();
     scabbardGroup.position.set(0.175, 0.015, 0.02);
     scabbardGroup.rotation.set(0.58, -0.15, 0.24);
-    const scabbardMesh = new THREE.Mesh(geos.scabbard, mats.leatherDark);
-    scabbardGroup.add(scabbardMesh);
-
-    // Iron chape & throat band on scabbard
-    const throatBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.024, 0.024, 0.03, 10),
-      mats.darkIron
-    );
+    scabbardGroup.add(new THREE.Mesh(geos.scabbard, mats.leatherDark));
+    const throatBand = new THREE.Mesh(geos.scabbardThroat, mats.darkIron);
     throatBand.scale.set(0.68, 1, 1.45);
     scabbardGroup.add(throatBand);
 
-    // Sheathed saber hilt (hidden when drawn in melee!)
     const sheathedHilt = new THREE.Group();
     const sGuard = new THREE.Mesh(geos.saberGuard, mats.darkIron);
     sGuard.position.y = 0.015;
@@ -1221,23 +1555,23 @@ export function createSoldierRig(
     sheathedHilt.add(sGuard, sGrip);
     scabbardGroup.add(sheathedHilt);
     torso.add(scabbardGroup);
-    // Store reference on torso userData to wire into rig below
     torso.userData.sheathedHilt = sheathedHilt;
+  } else if (isJinHeavy) {
+    // 巴牙喇双层重甲护心镜铁盘 + 粗革肩护
+    const mirror = new THREE.Mesh(geos.chestMirror, mats.brightSteel);
+    mirror.position.set(0, 0.27, 0.145);
+    const collarRim = new THREE.Mesh(geos.jinCollarRim, mats.furTrim);
+    collarRim.position.set(0, 0.48, 0.008);
+    torso.add(mirror, collarRim);
   }
 
-  // Four-panel articulated tassets / lower robe skirt (no clipping when running!)
   const makeTasset = (rotY: number, isBack: boolean): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.set(0, 0.05, 0);
     pivot.rotation.y = rotY;
-    // Under-robe cloth hem
-    const underGeo = geos.robeSkirtPanel;
-    const underMat = isJinArcher ? mats.jinUnderCloth : mats.mingClothVariants[vIdx];
-    const under = new THREE.Mesh(underGeo, underMat);
+    const under = new THREE.Mesh(geos.robeSkirtPanel, !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx]);
     under.scale.set(0.96, isMingMatchlock ? 0.82 : 1.0, 0.84);
     pivot.add(under);
-
-    // Outer brigandine/quilted armor tasset overlay (for spearman & jin archer)
     if (!isMingMatchlock) {
       const armor = new THREE.Mesh(geos.tassetPanel, tassetMat);
       armor.scale.set(1.02, isBack ? 1.04 : 0.96, 0.89);
@@ -1254,92 +1588,71 @@ export function createSoldierRig(
     backRight: makeTasset(-Math.PI + 0.68, true),
   };
 
-  // Head & Neck assembly
+  // Head & helmet
   const head = new THREE.Group();
   head.position.set(0, 0.51, 0.005);
   torso.add(head);
 
   const neckMesh = new THREE.Mesh(geos.neck, skinMat);
   neckMesh.position.y = -0.025;
-  head.add(neckMesh);
-
   const headMesh = new THREE.Mesh(geos.head, skinMat);
   headMesh.position.y = 0.115;
-  head.add(headMesh);
+  head.add(neckMesh, headMesh);
 
-  // Subtle sculpted brows & dark eye shading for close-up readability
-  const browL = new THREE.Mesh(geos.browBar, mats.darkHair);
-  browL.position.set(0.031, 0.145, 0.095);
-  browL.rotation.z = -0.08;
-  const browR = new THREE.Mesh(geos.browBar, mats.darkHair);
-  browR.position.set(-0.031, 0.145, 0.095);
-  browR.rotation.z = 0.08;
-  head.add(browL, browR);
+  if (quality === 'high') {
+    const browL = new THREE.Mesh(geos.browBar, mats.darkHair);
+    browL.position.set(0.031, 0.145, 0.095);
+    browL.rotation.z = -0.08;
+    const browR = new THREE.Mesh(geos.browBar, mats.darkHair);
+    browR.position.set(-0.031, 0.145, 0.095);
+    browR.rotation.z = 0.08;
+    head.add(browL, browR);
+  }
 
-  // Unit-specific sculpted helmet (faithful to T01, T02, T03)
-  if (isMingSpear) {
+  if (isMingHeavyArmored) {
     const helmet = new THREE.Mesh(geos.mingSpearHelmet, mats.darkIron);
     helmet.position.set(0, 0.128, -0.002);
-    head.add(helmet);
-
     const neckFlap = new THREE.Mesh(geos.mingNeckFlap, mats.mingClothVariants[vIdx]);
     neckFlap.position.set(0, 0.135, -0.004);
-    head.add(neckFlap);
+    head.add(helmet, neckFlap);
   } else if (isMingMatchlock) {
     const hat = new THREE.Mesh(geos.mingHatHelmet, mats.darkIron);
     hat.position.set(0, 0.135, -0.002);
-    head.add(hat);
-
     const plume = new THREE.Mesh(geos.mingHatPlume, mats.crimsonSash);
     plume.position.set(0, 0.135, -0.002);
-    head.add(plume);
+    head.add(hat, plume);
   } else {
-    // Later Jin iron helmet + brow visor + full fur-edged ear/neck flaps (ZERO Qing braid!)
-    const helmet = new THREE.Mesh(geos.jinHelmet, mats.darkIron);
+    const helmet = new THREE.Mesh(geos.jinHelmet, isJinHeavy ? mats.jinHeavyArmor : mats.darkIron);
     helmet.position.set(0, 0.128, -0.002);
-    head.add(helmet);
-
     const visor = new THREE.Mesh(geos.jinVisor, mats.darkIron);
     visor.position.set(0, 0.15, 0.105);
-    head.add(visor);
-
-    const flap = new THREE.Mesh(geos.jinFurFlap, mats.jinArmorVariants[vIdx]);
+    const flap = new THREE.Mesh(geos.jinFurFlap, torsoMat);
     flap.position.set(0, 0.135, -0.004);
-    head.add(flap);
-
     const furEdge = new THREE.Mesh(geos.jinFurTrim, mats.furTrim);
     furEdge.position.set(0, 0.035, -0.008);
-    head.add(furEdge);
-
-    const plume = new THREE.Mesh(geos.jinPlume, mats.darkHair);
+    const plume = new THREE.Mesh(geos.jinPlume, isJinHeavy ? mats.crimsonSash : mats.darkHair);
     plume.position.set(0, 0.13, -0.002);
-    head.add(plume);
+    head.add(helmet, visor, flap, furEdge, plume);
   }
 
-  // Arms (+X = soldier's LEFT, -X = soldier's RIGHT)
+  // Arms
   const buildArm = (side: 1 | -1) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.215, 0.435, 0.0);
+    shoulder.position.set(side * (isJinHeavy ? 0.235 : 0.215), 0.435, 0.0);
     torso.add(shoulder);
 
     const upperArm = new THREE.Group();
     shoulder.add(upperArm);
+    upperArm.add(new THREE.Mesh(geos.upperArm, sleeveMat));
 
-    const uMesh = new THREE.Mesh(geos.upperArm, sleeveMat);
-    upperArm.add(uMesh);
-
-    // Layered shoulder pauldrons for armored units (spearman & Later Jin)
     if (!isMingMatchlock) {
-      const pauldron = new THREE.Mesh(
-        geos.pauldron,
-        isMingSpear ? mats.mingArmorVariants[vIdx] : mats.jinArmorVariants[vIdx]
-      );
+      const pauldron = new THREE.Mesh(geos.pauldron, torsoMat);
       pauldron.position.set(side * 0.015, -0.025, 0);
       pauldron.rotation.y = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
       pauldron.rotation.z = side * -0.14;
+      if (isJinHeavy) pauldron.scale.setScalar(1.16);
       upperArm.add(pauldron);
     } else if (side === 1) {
-      // Iconic multi-coil hemp slow-match cord wrapped around left upper arm (T02!)
       const coil = new THREE.Mesh(geos.matchCoil, mats.hempRope);
       coil.position.set(0, -0.115, 0);
       upperArm.add(coil);
@@ -1348,12 +1661,7 @@ export function createSoldierRig(
     const forearm = new THREE.Group();
     forearm.position.set(0, -0.275, 0);
     upperArm.add(forearm);
-
-    const fMesh = new THREE.Mesh(
-      geos.forearm,
-      isJinArcher ? mats.jinArmorVariants[vIdx] : sleeveMat
-    );
-    forearm.add(fMesh);
+    forearm.add(new THREE.Mesh(geos.forearm, !isMing ? torsoMat : sleeveMat));
 
     const handMesh = new THREE.Mesh(geos.hand, skinMat);
     handMesh.position.set(0, -0.255, 0.006);
@@ -1366,123 +1674,136 @@ export function createSoldierRig(
   const leftArm = buildArm(1);
   const rightArm = buildArm(-1);
 
-  // Legs (hip at y=0 in pelvis space -> 0.90m world; knee at -0.41 -> 0.49m; ankle at -0.40 -> 0.09m; sole at 0.00m)
   const buildLeg = (side: 1 | -1) => {
     const hip = new THREE.Group();
-    hip.position.set(side * 0.098, -0.01, 0);
+    hip.position.set(side * (isCav ? 0.145 : 0.098), -0.01, 0);
     pelvis.add(hip);
-
     const thigh = new THREE.Group();
     hip.add(thigh);
-    const thighMesh = new THREE.Mesh(geos.thigh, trouserMat);
-    thigh.add(thighMesh);
-
+    thigh.add(new THREE.Mesh(geos.thigh, trouserMat));
     const shin = new THREE.Group();
     shin.position.set(0, -0.405, 0);
     thigh.add(shin);
-
-    const shinMesh = new THREE.Mesh(isJinArcher ? geos.shinBoot : geos.shinPuttee, shinMat);
-    shin.add(shinMesh);
-
+    shin.add(new THREE.Mesh(!isMing || isCav ? geos.shinBoot : geos.shinPuttee, shinMat));
     const footMesh = new THREE.Mesh(geos.bootFoot, mats.leatherDark);
     footMesh.position.set(0, -0.485, -0.01);
     shin.add(footMesh);
-
     return { hip, thigh, shin };
   };
 
   const leftLeg = buildLeg(1);
   const rightLeg = buildLeg(-1);
 
-  // Unit-specific Primary & Secondary Weapons
+  // Weapons & Shield
   const weapon = new THREE.Group();
+  let shieldGroup: THREE.Group | undefined;
   let meleeSaber: THREE.Group | undefined;
   let bowStringGeo: THREE.BufferGeometry | undefined;
   let drawnArrow: THREE.Object3D | undefined;
   let emberSprite: THREE.Sprite | undefined;
 
-  if (isMingSpear) {
-    // 2.8m Ming Long Spear attached to right hand (NO SHIELD!)
+  if (unitType === 'ming_spearman' || unitType === 'ming_cavalry') {
     weapon.position.set(0, -0.295, 0.02);
-    const shaft = new THREE.Mesh(geos.spearShaft, mats.woodShaft);
+    const shaft = new THREE.Mesh(isCav ? geos.cavSpearShaft : geos.spearShaft, mats.woodShaft);
     const socket = new THREE.Mesh(geos.spearSocket, mats.darkIron);
     const blade = new THREE.Mesh(geos.spearBlade, mats.brightSteel);
-    blade.position.y = 1.545;
+    const headY = isCav ? 1.32 : 1.545;
+    if (isCav) {
+      socket.position.y = -0.22;
+      blade.position.y = headY;
+    } else {
+      blade.position.y = headY;
+    }
     const tassel = new THREE.Mesh(geos.spearTassel, mats.crimsonSash);
+    if (isCav) tassel.position.y = -0.22;
     weapon.add(shaft, socket, blade, tassel);
     rightArm.forearm.add(weapon);
-  } else if (isMingMatchlock) {
-    // Ming Matchlock Musket (鸟铳) attached to right forearm wrist
-    weapon.position.set(0.02, -0.29, 0.04);
-    const stock = new THREE.Mesh(geos.matchlockStock, mats.walnutStock);
-    const barrel = new THREE.Mesh(geos.matchlockBarrel, mats.darkIron);
-    const ramrod = new THREE.Mesh(geos.matchlockRamrod, mats.darkIron);
-    const lockplate = new THREE.Mesh(geos.matchlockLockplate, mats.darkIron);
-    const serpentine = new THREE.Mesh(geos.matchlockSerpentine, mats.antiqueBrass);
-    const cord = new THREE.Mesh(geos.matchlockCord, mats.hempRope);
+  } else if (unitType === 'ming_shield_guard') {
+    // 左臂藤牌圆盾
+    shieldGroup = new THREE.Group();
+    shieldGroup.position.set(0.06, -0.16, 0.05);
+    shieldGroup.rotation.set(0.0, Math.PI * 0.42, 0.0);
+    shieldGroup.add(new THREE.Mesh(geos.shieldBody, mats.rattanShield));
+    shieldGroup.add(new THREE.Mesh(geos.shieldBoss, mats.darkIron));
+    leftArm.forearm.add(shieldGroup);
 
-    // 3 subtle brass barrel bands
+    // 右手明式弧刃腰刀
+    weapon.position.set(0, -0.295, 0.025);
+    weapon.rotation.x = Math.PI * 0.45;
+    weapon.add(
+      new THREE.Mesh(geos.saberBlade, mats.brightSteel),
+      new THREE.Mesh(geos.saberGuard, mats.antiqueBrass),
+      new THREE.Mesh(geos.saberGrip, mats.leatherWarm),
+    );
+    rightArm.forearm.add(weapon);
+  } else if (unitType === 'ming_matchlock') {
+    weapon.position.set(0.02, -0.29, 0.04);
+    weapon.add(
+      new THREE.Mesh(geos.matchlockStock, mats.walnutStock),
+      new THREE.Mesh(geos.matchlockBarrel, mats.darkIron),
+      new THREE.Mesh(geos.matchlockRamrod, mats.darkIron),
+      new THREE.Mesh(geos.matchlockLockplate, mats.darkIron),
+      new THREE.Mesh(geos.matchlockSerpentine, mats.antiqueBrass),
+      new THREE.Mesh(geos.matchlockCord, mats.hempRope),
+    );
     for (const bz of [0.16, 0.44, 0.72]) {
-      const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.016, 0.016, 0.014, 10),
-        mats.antiqueBrass
-      );
-      band.rotation.x = Math.PI / 2;
+      const band = new THREE.Mesh(geos.matchlockBand, mats.antiqueBrass);
       band.position.set(0, 0.017, bz);
       weapon.add(band);
     }
-
-    // Glowing warm-orange ember tip on slow-match cord
-    const emberCore = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 8, 8), mats.emberCore);
+    const emberCore = new THREE.Mesh(geos.matchlockEmber, mats.emberCore);
     emberCore.position.set(-0.022, 0.045, 0.07);
-    emberSprite = new THREE.Sprite(mats.emberGlow);
-    emberSprite.position.set(-0.022, 0.045, 0.072);
-    emberSprite.scale.setScalar(0.085);
-
-    weapon.add(stock, barrel, ramrod, lockplate, serpentine, cord, emberCore, emberSprite);
+    weapon.add(emberCore);
+    if (quality === 'high') {
+      emberSprite = new THREE.Sprite(mats.emberGlow);
+      emberSprite.position.set(-0.022, 0.045, 0.072);
+      emberSprite.scale.setScalar(0.085);
+      weapon.add(emberSprite);
+    }
+    rightArm.forearm.add(weapon);
+  } else if (isJinHeavy) {
+    // 巴牙喇重甲护军：右手持重刃斩马长刀
+    weapon.position.set(0, -0.295, 0.02);
+    weapon.add(
+      new THREE.Mesh(geos.heavyPoleShaft, mats.woodShaft),
+      new THREE.Mesh(geos.heavyPoleBlade, mats.brightSteel),
+    );
     rightArm.forearm.add(weapon);
   } else {
-    // Later Jin Recurve Composite Bow in LEFT hand (+X), with dynamic bowstring & nocked arrow
+    // 后金弓箭步兵 / 后金精锐旗骑：左手反曲弓 + 右手腰刀
     weapon.position.set(0, -0.295, 0.035);
     const bowLimbs = new THREE.Mesh(geos.recurveBow, mats.walnutStock);
-    // Leather grip wrap
-    const gripWrap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.016, 0.016, 0.14, 10),
-      mats.leatherDark
-    );
+    const gripWrap = new THREE.Mesh(geos.bowGrip, mats.leatherDark);
     gripWrap.position.set(0, 0, 0.062);
+    weapon.add(bowLimbs, gripWrap);
 
-    // Dynamic 3-vertex taut bowstring (upper tip -> nock -> lower tip)
-    bowStringGeo = new THREE.BufferGeometry();
-    const stringVerts = new Float32Array([
-      0, 0.655, -0.125,
-      0, 0.0, -0.125,
-      0, -0.655, -0.125,
-    ]);
-    bowStringGeo.setAttribute('position', new THREE.BufferAttribute(stringVerts, 3));
-    const bowString = new THREE.Line(bowStringGeo, mats.bowString);
+    if (quality === 'high') {
+      bowStringGeo = new THREE.BufferGeometry();
+      const stringVerts = new Float32Array([0, 0.655, -0.125, 0, 0.0, -0.125, 0, -0.655, -0.125]);
+      bowStringGeo.setAttribute('position', new THREE.BufferAttribute(stringVerts, 3));
+      weapon.add(new THREE.Line(bowStringGeo, mats.bowString));
 
-    // Nocked arrow (visible during aim/fire/reload)
-    const arrowGroup = new THREE.Group();
-    const aShaft = new THREE.Mesh(geos.arrowShaft, mats.woodShaft);
-    const aTip = new THREE.Mesh(geos.arrowTip, mats.brightSteel);
-    const aFletch = new THREE.Mesh(geos.arrowFletch, mats.whiteCollar);
-    arrowGroup.add(aShaft, aTip, aFletch);
-    arrowGroup.position.set(-0.015, 0.02, -0.13);
-    arrowGroup.visible = false;
-    drawnArrow = arrowGroup;
-
-    weapon.add(bowLimbs, gripWrap, bowString, arrowGroup);
+      const arrowGroup = new THREE.Group();
+      arrowGroup.add(
+        new THREE.Mesh(geos.arrowShaft, mats.woodShaft),
+        new THREE.Mesh(geos.arrowTip, mats.brightSteel),
+        new THREE.Mesh(geos.arrowFletch, mats.whiteCollar),
+      );
+      arrowGroup.position.set(-0.015, 0.02, -0.13);
+      arrowGroup.visible = false;
+      drawnArrow = arrowGroup;
+      weapon.add(arrowGroup);
+    }
     leftArm.forearm.add(weapon);
 
-    // Drawn Curved Saber in RIGHT hand (automatically revealed in melee state!)
     meleeSaber = new THREE.Group();
     meleeSaber.position.set(0, -0.295, 0.025);
     meleeSaber.rotation.x = Math.PI * 0.45;
-    const sBlade = new THREE.Mesh(geos.saberBlade, mats.brightSteel);
-    const sGuard = new THREE.Mesh(geos.saberGuard, mats.darkIron);
-    const sGrip = new THREE.Mesh(geos.saberGrip, mats.leatherWarm);
-    meleeSaber.add(sBlade, sGuard, sGrip);
+    meleeSaber.add(
+      new THREE.Mesh(geos.saberBlade, mats.brightSteel),
+      new THREE.Mesh(geos.saberGuard, mats.darkIron),
+      new THREE.Mesh(geos.saberGrip, mats.leatherWarm),
+    );
     meleeSaber.visible = false;
     rightArm.forearm.add(meleeSaber);
   }
@@ -1497,6 +1818,7 @@ export function createSoldierRig(
     root,
     unitType,
     variantSeed: seed,
+    isCavalry: isCav,
     pelvis,
     torso,
     head,
@@ -1513,11 +1835,16 @@ export function createSoldierRig(
     rightThigh: rightLeg.thigh,
     rightShin: rightLeg.shin,
     weapon,
+    shieldGroup,
     meleeSaber,
     sheathedSaberHilt: torso.userData.sheathedHilt as THREE.Object3D | undefined,
     bowStringGeo,
     drawnArrow,
     emberSprite,
+    horsePelvis,
+    horseNeck,
+    horseTail,
+    horseLegs,
     tassets,
     state: {
       lastAnim: 'idle',
@@ -1541,14 +1868,14 @@ function dampEuler(
   ty: number,
   tz: number,
   lambda: number,
-  dt: number
+  dt: number,
 ): void {
   euler.x = damp(euler.x, tx, lambda, dt);
   euler.y = damp(euler.y, ty, lambda, dt);
   euler.z = damp(euler.z, tz, lambda, dt);
 }
 
-/** 驱动雕塑士兵流畅层次骨骼动画并精准贴合山坡地表 */
+/** 驱动七兵种步骑层次骨骼动画（含战马四足奔驰步态与鞍座骑姿） */
 export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: number): void {
   const safeDt = Math.max(0.001, Math.min(dt, 0.1));
   rig.root.position.set(snap.x, snap.y, snap.z);
@@ -1557,67 +1884,57 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   const anim = snap.alive ? snap.anim : 'dead';
   const t = snap.animTime + st.phaseOffset;
 
-  // Flicker matchlock slow-match ember gently
   if (rig.emberSprite) {
     st.emberFlicker += safeDt * 14;
     const pulse = 0.78 + Math.sin(st.emberFlicker) * 0.16 + Math.sin(st.emberFlicker * 2.3) * 0.08;
-    const scale = anim === 'fire' ? 0.16 : 0.08 * pulse;
-    rig.emberSprite.scale.setScalar(scale);
+    rig.emberSprite.scale.setScalar(anim === 'fire' ? 0.16 : 0.08 * pulse);
     rig.emberSprite.visible = snap.alive;
   }
 
-  // Handle death collapse smoothly flush with hillside normal
+  // 死亡倒地姿态
   if (!snap.alive || anim === 'dead') {
     st.deathProgress = Math.min(1, st.deathProgress + safeDt * 1.75);
     const ease = 1 - (1 - st.deathProgress) ** 3;
     const normal = sampleTerrainNormal(snap.x, snap.z);
     const slopePitch = Math.atan2(
       normal.x * Math.sin(snap.facing) + normal.z * Math.cos(snap.facing),
-      normal.y
+      normal.y,
     );
 
     rig.root.rotation.y = snap.facing;
-    rig.pelvis.position.y = THREE.MathUtils.lerp(0.9, 0.16, ease);
-    rig.pelvis.rotation.x = THREE.MathUtils.lerp(
-      0,
-      (st.fallForward ? Math.PI * 0.48 : -Math.PI * 0.48) - slopePitch * 0.65,
-      ease
-    );
-    rig.pelvis.rotation.z = THREE.MathUtils.lerp(0, st.fallRoll, ease);
-    dampEuler(rig.torso.rotation, 0.08, 0, st.fallRoll * 0.4, 8, safeDt);
-    dampEuler(rig.head.rotation, st.fallForward ? -0.3 : 0.25, st.fallRoll, 0, 8, safeDt);
-    dampEuler(rig.leftUpperArm.rotation, -0.4, 0, 0.65, 8, safeDt);
-    dampEuler(rig.leftForearm.rotation, -0.45, 0, 0, 8, safeDt);
-    dampEuler(rig.rightUpperArm.rotation, -0.35, 0, -0.75, 8, safeDt);
-    dampEuler(rig.rightForearm.rotation, -0.5, 0, 0, 8, safeDt);
-    dampEuler(rig.leftThigh.rotation, 0.18, 0, 0.12, 8, safeDt);
-    dampEuler(rig.leftShin.rotation, 0.28, 0, 0, 8, safeDt);
-    dampEuler(rig.rightThigh.rotation, -0.1, 0, -0.14, 8, safeDt);
-    dampEuler(rig.rightShin.rotation, 0.22, 0, 0, 8, safeDt);
+    if (rig.isCavalry && rig.horsePelvis) {
+      rig.horsePelvis.position.y = THREE.MathUtils.lerp(1.14, 0.34, ease);
+      rig.horsePelvis.rotation.z = THREE.MathUtils.lerp(0, (st.fallForward ? 1 : -1) * Math.PI * 0.46, ease);
+    } else {
+      rig.pelvis.position.y = THREE.MathUtils.lerp(0.9, 0.16, ease);
+      rig.pelvis.rotation.x = THREE.MathUtils.lerp(
+        0,
+        (st.fallForward ? Math.PI * 0.48 : -Math.PI * 0.48) - slopePitch * 0.65,
+        ease,
+      );
+      rig.pelvis.rotation.z = THREE.MathUtils.lerp(0, st.fallRoll, ease);
+    }
     if (rig.drawnArrow) rig.drawnArrow.visible = false;
     return;
   }
 
   st.deathProgress = 0;
 
-  // Smooth facing update
   let diff = snap.facing - rig.root.rotation.y;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   rig.root.rotation.y += diff * (1 - Math.exp(-12 * safeDt));
 
-  // Later Jin automatic bow <-> curved saber switch on melee!
-  const wantSaber = rig.unitType === 'laterjin_archer' && anim === 'melee';
+  const isJinArcher = rig.unitType === 'laterjin_archer' || rig.unitType === 'laterjin_cavalry';
+  const wantSaber = isJinArcher && (anim === 'melee' || anim === 'charge');
   if (rig.meleeSaber) {
     rig.meleeSaber.visible = wantSaber;
-    if (rig.sheathedSaberHilt) {
-      rig.sheathedSaberHilt.visible = !wantSaber;
-    }
+    if (rig.sheathedSaberHilt) rig.sheathedSaberHilt.visible = !wantSaber;
     st.usingSaber = wantSaber;
   }
 
-  // Default neutral target poses
-  let pelvisY = 0.9;
+  const isCav = rig.isCavalry;
+  let pelvisY = isCav ? 0.34 : 0.9;
   let pelvisRotX = 0;
   let pelvisRotY = 0;
   let pelvisRotZ = 0;
@@ -1627,10 +1944,10 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   let headX = 0;
   let headY = 0;
 
-  let lThighX = 0;
-  let lShinX = 0.04;
-  let rThighX = 0;
-  let rShinX = 0.04;
+  let lThighX = isCav ? -0.58 : 0;
+  let lShinX = isCav ? 0.56 : 0.04;
+  let rThighX = isCav ? -0.58 : 0;
+  let rShinX = isCav ? 0.56 : 0.04;
 
   let lArmX = 0.08;
   let lArmY = 0;
@@ -1649,19 +1966,31 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   let bowPull = 0;
   let showArrow = false;
 
-  const isSpear = rig.unitType === 'ming_spearman';
+  const isSpear = rig.unitType === 'ming_spearman' || rig.unitType === 'ming_cavalry';
+  const isShield = rig.unitType === 'ming_shield_guard';
+  const isHeavyPole = rig.unitType === 'laterjin_heavy_melee';
   const isMatchlock = rig.unitType === 'ming_matchlock';
-  const isArcher = rig.unitType === 'laterjin_archer';
 
-  // Unit idle/weapon rest defaults
   if (isSpear) {
     rArmX = -0.58;
     rArmZ = -0.14;
     rForeX = -0.62;
     weapX = 1.18;
     weapZ = -0.06;
+  } else if (isShield) {
+    lArmX = -0.78;
+    lArmY = -0.24;
+    lArmZ = 0.14;
+    lForeX = -0.65;
+    rArmX = -0.35;
+    rForeX = -0.65;
+  } else if (isHeavyPole) {
+    rArmX = -0.64;
+    rForeX = -0.58;
+    lArmX = -0.52;
+    lForeX = -0.45;
+    weapX = 0.96;
   } else if (isMatchlock) {
-    // Port-arms diagonal carry
     rArmX = -0.45;
     rArmY = 0.25;
     rForeX = -0.82;
@@ -1671,8 +2000,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     weapX = 0.36;
     weapY = 0.72;
     weapZ = -0.24;
-  } else if (isArcher) {
-    // Bow carried ready in left hand
+  } else if (isJinArcher) {
     lArmX = -0.42;
     lArmZ = 0.18;
     lForeX = -0.48;
@@ -1682,32 +2010,70 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     weapZ = 0.22;
   }
 
-  // State-specific layered animation choreography
+  // 战马运动骨骼
+  if (isCav && rig.horsePelvis && rig.horseLegs) {
+    const hl = rig.horseLegs;
+    if (anim === 'march' || anim === 'charge' || anim === 'rout') {
+      const freq = anim === 'charge' ? 10.5 : 7.2;
+      const amp = anim === 'charge' ? 0.58 : 0.38;
+      const cyc = t * freq;
+      const fSin = Math.sin(cyc);
+      const bSin = Math.sin(cyc + 0.75);
+      rig.horsePelvis.position.y = 1.14 + Math.abs(Math.cos(cyc)) * (anim === 'charge' ? 0.065 : 0.035);
+      rig.horsePelvis.rotation.x = Math.cos(cyc) * (anim === 'charge' ? 0.07 : 0.03);
+      if (rig.horseNeck) rig.horseNeck.rotation.x = anim === 'charge' ? 0.22 : 0.08 + Math.sin(cyc) * 0.05;
+      if (rig.horseTail) rig.horseTail.rotation.x = 0.45 + Math.sin(cyc) * 0.18;
+
+      hl.flU.rotation.x = fSin * amp;
+      hl.frU.rotation.x = -fSin * amp * 0.9;
+      hl.blU.rotation.x = bSin * amp;
+      hl.brU.rotation.x = -bSin * amp * 0.9;
+      hl.flL.rotation.x = Math.max(0, -fSin) * 0.65;
+      hl.frL.rotation.x = Math.max(0, fSin) * 0.65;
+      hl.blL.rotation.x = -Math.max(0, bSin) * 0.45;
+      hl.brL.rotation.x = -Math.max(0, -bSin) * 0.45;
+    } else {
+      rig.horsePelvis.position.y = 1.14 + Math.sin(t * 1.8) * 0.008;
+      rig.horsePelvis.rotation.x = 0;
+      if (rig.horseNeck) rig.horseNeck.rotation.x = Math.sin(t * 1.2) * 0.04;
+      if (rig.horseTail) rig.horseTail.rotation.x = Math.sin(t * 2.1) * 0.08;
+      hl.flU.rotation.x = 0;
+      hl.frU.rotation.x = 0;
+      hl.blU.rotation.x = 0;
+      hl.brU.rotation.x = 0;
+      hl.flL.rotation.x = 0;
+      hl.frL.rotation.x = 0;
+      hl.blL.rotation.x = 0;
+      hl.brL.rotation.x = 0;
+    }
+  }
+
   if (anim === 'idle') {
     const breath = Math.sin(t * 2.1);
-    pelvisY = 0.9 + breath * 0.008;
+    pelvisY += breath * 0.008;
     torsoX = 0.03 + breath * 0.015;
     headY = Math.sin(t * 0.75) * 0.08;
-  } else if (anim === 'march' || anim === 'rout') {
-    const isRout = anim === 'rout';
-    const freq = isRout ? 11.5 : 6.6;
-    const stride = isRout ? 0.66 : 0.44;
+  } else if (anim === 'march' || anim === 'rout' || (anim === 'charge' && !isCav)) {
+    const isFast = anim === 'rout' || anim === 'charge';
+    const freq = isFast ? 11.2 : 6.6;
+    const stride = isFast ? 0.62 : 0.44;
     const cycle = t * freq;
     const s = Math.sin(cycle);
     const c = Math.cos(cycle);
 
-    pelvisY = 0.89 + Math.abs(c) * (isRout ? 0.055 : 0.028) - (isRout ? 0.05 : 0);
-    pelvisRotY = s * (isRout ? 0.16 : 0.09);
-    torsoX = (isRout ? 0.28 : 0.1) + Math.abs(s) * 0.04;
-    torsoY = -s * (isRout ? 0.18 : 0.1);
+    if (!isCav) {
+      pelvisY = 0.89 + Math.abs(c) * (isFast ? 0.05 : 0.028) - (isFast ? 0.04 : 0);
+      pelvisRotY = s * (isFast ? 0.16 : 0.09);
+      lThighX = s * stride;
+      rThighX = -s * stride;
+      lShinX = Math.max(0.05, -c * (isFast ? 0.92 : 0.55) + 0.18);
+      rShinX = Math.max(0.05, c * (isFast ? 0.92 : 0.55) + 0.18);
+    }
 
-    lThighX = s * stride;
-    rThighX = -s * stride;
-    lShinX = Math.max(0.05, -c * (isRout ? 0.95 : 0.55) + 0.18);
-    rShinX = Math.max(0.05, c * (isRout ? 0.95 : 0.55) + 0.18);
+    torsoX = (anim === 'rout' ? 0.28 : 0.12) + Math.abs(s) * 0.04;
+    torsoY = -s * (isFast ? 0.15 : 0.1);
 
-    if (isRout) {
-      // Panicked flailing sprint
+    if (anim === 'rout') {
       headY = Math.sin(t * 4.8) * 0.38;
       lArmX = -s * 0.78 - 0.32;
       lArmZ = 0.34;
@@ -1715,18 +2081,24 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       rArmX = s * 0.72 - 0.32;
       rArmZ = -0.34;
       rForeX = -0.88;
-      if (isSpear) {
-        weapX = 0.75 + s * 0.22;
-      }
+      if (isSpear) weapX = 0.75 + s * 0.22;
     } else if (isSpear) {
-      // Disciplined sloped-spear march
-      lArmX = -s * 0.42;
-      lForeX = -0.35 - Math.max(0, s) * 0.25;
+      lArmX = isCav ? -0.68 : -s * 0.42;
+      lForeX = -0.38;
       rArmX = -0.68 + s * 0.12;
       rForeX = -0.78;
       weapX = 1.05;
+    } else if (isShield) {
+      lArmX = -0.86;
+      lArmY = -0.28;
+      lForeX = -0.62;
+      rArmX = -0.42 + s * 0.22;
+      rForeX = -0.68;
+    } else if (isHeavyPole) {
+      rArmX = -0.74 + s * 0.16;
+      lArmX = -0.65 - s * 0.14;
+      weapX = 1.35;
     } else if (isMatchlock) {
-      // Two-handed carry across chest while marching
       rArmX = -0.52 + s * 0.08;
       lArmX = -0.62 - s * 0.08;
       lArmY = -0.44;
@@ -1736,7 +2108,6 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       weapY = 0.68;
       weapZ = -0.2;
     } else {
-      // Later Jin purposeful skirmish advance
       lArmX = -0.45 - s * 0.22;
       lForeX = -0.45;
       rArmX = s * 0.45;
@@ -1744,23 +2115,35 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       weapX = 0.48;
       weapZ = 0.28;
     }
+  } else if (anim === 'charge' && isCav) {
+    // 骑兵平端长枪 / 挥弯刀高速冲锋！
+    torsoX = 0.28;
+    if (isSpear) {
+      rArmX = -0.76;
+      rForeX = -0.48;
+      lArmX = -0.85;
+      lArmY = -0.32;
+      weapX = 2.38;
+    } else {
+      rArmX = -1.65;
+      rForeX = -0.35;
+      lArmX = -0.72;
+    }
   } else if (anim === 'brace') {
-    // Low planted defensive formation stance — spears leveled forward to repel charge!
     const sway = Math.sin(t * 2.6) * 0.02;
-    pelvisY = 0.82;
-    pelvisRotY = -0.26;
+    if (!isCav) {
+      pelvisY = 0.82;
+      pelvisRotY = -0.26;
+      lThighX = -0.42;
+      lShinX = 0.44;
+      rThighX = 0.34;
+      rShinX = 0.26;
+    }
     torsoX = 0.22 + sway;
     torsoY = 0.24;
     headX = -0.14;
-    headY = -0.02;
-
-    lThighX = -0.42;
-    lShinX = 0.44;
-    rThighX = 0.34;
-    rShinX = 0.26;
 
     if (isSpear) {
-      // Two-handed leveled long spear thrusting forward (+Z) at ~12° upward tilt
       rArmX = -0.72;
       rArmY = 0.16;
       rArmZ = -0.08;
@@ -1769,9 +2152,16 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       lArmY = -0.52;
       lArmZ = 0.08;
       lForeX = -0.38;
-      weapX = 2.42; // Points spearhead cleanly forward (+Z) with slight upward guard!
+      weapX = 2.42;
       weapY = 0.06;
       weapZ = 0.05;
+    } else if (isShield) {
+      lArmX = -1.12;
+      lArmY = -0.48;
+      lArmZ = 0.06;
+      lForeX = -0.45;
+      rArmX = -0.58;
+      rForeX = -0.75;
     } else if (isMatchlock) {
       rArmX = -0.64;
       rArmY = 0.22;
@@ -1792,19 +2182,19 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     const strike = Math.sin(cycle);
     const lunge = Math.max(0, strike);
 
-    pelvisY = 0.83 - lunge * 0.04;
-    pelvisRotY = -0.22 + strike * 0.24;
+    if (!isCav) {
+      pelvisY = 0.83 - lunge * 0.04;
+      pelvisRotY = -0.22 + strike * 0.24;
+      lThighX = -0.42 - lunge * 0.18;
+      lShinX = 0.45;
+      rThighX = 0.36 + lunge * 0.12;
+      rShinX = 0.22;
+    }
     torsoX = 0.22 + lunge * 0.16;
     torsoY = 0.22 - strike * 0.34;
     headX = -0.12;
 
-    lThighX = -0.42 - lunge * 0.18;
-    lShinX = 0.45;
-    rThighX = 0.36 + lunge * 0.12;
-    rShinX = 0.22;
-
     if (isSpear) {
-      // Crisp repeated two-handed forward spear thrust!
       rArmX = -0.58 - lunge * 0.62;
       rArmY = 0.14;
       rForeX = -0.72 + lunge * 0.42;
@@ -1813,22 +2203,31 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       lForeX = -0.52 + lunge * 0.24;
       weapX = 2.38 + lunge * 0.14;
       weapY = 0.06;
-    } else if (isArcher) {
-      // Drawn curved saber slashing arc in right hand, bow held defensively in left!
-      const slashWave = Math.sin(cycle);
+    } else if (isShield) {
+      lArmX = -1.08;
+      lArmY = -0.44;
+      lForeX = -0.48;
+      rArmX = -1.35 + strike * 0.92;
+      rArmY = -0.25 + strike * 0.45;
+      rForeX = -0.45;
+    } else if (isHeavyPole) {
+      rArmX = -1.38 + strike * 0.96;
+      rForeX = -0.42;
+      lArmX = -1.12 + strike * 0.72;
+      lForeX = -0.48;
+      weapX = 1.65 + strike * 0.45;
+    } else if (isJinArcher) {
       const overhead = Math.cos(cycle);
-      rArmX = -1.45 + slashWave * 0.95;
-      rArmY = -0.35 + slashWave * 0.55;
+      rArmX = -1.45 + strike * 0.95;
+      rArmY = -0.35 + strike * 0.55;
       rArmZ = -0.48 + overhead * 0.38;
-      rForeX = -0.45 - Math.max(0, -slashWave) * 0.55;
-
+      rForeX = -0.45 - Math.max(0, -strike) * 0.55;
       lArmX = -0.45;
       lArmZ = 0.42;
       lForeX = -0.68;
       weapX = 0.25;
       weapZ = 0.72;
     } else {
-      // Matchlockman defensive butt-strike / short melee shove
       rArmX = -0.78 - lunge * 0.45;
       rForeX = -0.65 + lunge * 0.3;
       lArmX = -0.95 - lunge * 0.28;
@@ -1842,64 +2241,52 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     const recoil = isFire ? Math.exp(-((snap.animTime % 0.65) * 9.5)) : 0;
 
     if (isMatchlock) {
-      // Authentic Ming matchlock cheek-aiming stance
       pelvisY = 0.86;
       pelvisRotY = -0.36;
       torsoX = 0.1 - recoil * 0.18;
       torsoY = 0.34;
       headX = 0.08 - recoil * 0.1;
       headY = -0.14;
-
       lThighX = -0.28;
       lShinX = 0.28;
       rThighX = 0.24;
       rShinX = 0.18;
-
-      // Right hand tucked to cheek/trigger, left hand supporting slender forend
       rArmX = -1.16 - recoil * 0.26;
       rArmY = 0.26;
       rArmZ = -0.26;
       rForeX = -1.04 + recoil * 0.16;
-
       lArmX = -1.32 - recoil * 0.22;
       lArmY = -0.58;
       lArmZ = 0.06;
       lForeX = -0.42;
-
       weapX = 2.18 - recoil * 0.24;
       weapY = -0.14;
       weapZ = 0.12;
-    } else if (isArcher) {
-      // Sideways Manchu/Jurchen recurve archery draw!
-      pelvisY = 0.87;
-      pelvisRotY = -1.25; // Left shoulder aimed directly toward +Z target!
+    } else if (isJinArcher) {
+      if (!isCav) {
+        pelvisY = 0.87;
+        pelvisRotY = -1.25;
+        lThighX = -0.16;
+        rThighX = 0.18;
+        lShinX = 0.16;
+        rShinX = 0.16;
+      } else {
+        torsoY = -0.95;
+      }
       torsoX = 0.04;
-      torsoY = -0.05;
-      headY = 1.18; // Head turned sharply left looking down arrow shaft toward +Z
-
-      lThighX = -0.16;
-      rThighX = 0.18;
-      lShinX = 0.16;
-      rShinX = 0.16;
-
-      // Left arm extended straight toward +Z holding recurve bow vertically
+      headY = 1.18;
       lArmX = -0.08;
-      lArmY = 0.0;
       lArmZ = 1.52;
       lForeX = -0.04;
       weapX = 1.55;
       weapY = 1.55;
-      weapZ = 0.0;
-
       if (isFire) {
-        // Crisp release follow-through
         rArmX = -0.18;
         rArmZ = -1.42;
         rForeX = -1.12;
         bowPull = Math.max(0, 0.08 * recoil);
         showArrow = recoil > 0.65;
       } else {
-        // Full draw to jaw/ear!
         const holdBreath = Math.sin(t * 3.0) * 0.015;
         rArmX = -0.14;
         rArmZ = -1.34;
@@ -1908,7 +2295,6 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
         showArrow = true;
       }
     } else {
-      // Spearman guard
       torsoX = 0.12;
       rArmX = -0.74;
       rForeX = -0.58;
@@ -1917,43 +2303,32 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   } else if (anim === 'reload') {
     const pump = Math.sin(t * 5.2);
     if (isMatchlock) {
-      // Standing/slightly crouched Ming ramrod loading & pan priming
       pelvisY = 0.87;
       torsoX = 0.16;
       torsoY = -0.12;
       headX = 0.24;
-
       lThighX = -0.15;
       rThighX = 0.15;
       lShinX = 0.18;
       rShinX = 0.14;
-
-      // Left hand holds barrel upright diagonally across body, right hand pumps ramrod
       lArmX = -0.78;
       lArmY = -0.32;
       lForeX = -0.66;
-
       rArmX = -1.08 + pump * 0.28;
       rArmY = 0.36;
       rForeX = -0.85 - pump * 0.34;
-
       weapX = -0.42;
       weapY = 0.32;
       weapZ = 0.28;
-    } else if (isArcher) {
-      // Right hand reaches back to right-hip quiver to draw & nock a fresh arrow
-      pelvisY = 0.89;
-      pelvisRotY = -0.35;
+    } else if (isJinArcher) {
       torsoX = 0.08;
       headY = 0.32;
       headX = 0.12;
-
       lArmX = -0.68;
       lArmZ = 0.38;
       lForeX = -0.45;
       weapX = 0.35;
       weapZ = 0.42;
-
       const reach = Math.sin(t * 4.4);
       rArmX = 0.35 - Math.max(0, reach) * 1.05;
       rArmZ = -0.35;
@@ -1962,16 +2337,15 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     }
   }
 
-  // Smoothly damp all bone joints
-  const speed = anim === 'fire' || anim === 'melee' ? 18 : 11;
+  const speed = anim === 'fire' || anim === 'melee' || anim === 'charge' ? 18 : 11;
   rig.pelvis.position.y = damp(rig.pelvis.position.y, pelvisY, speed, safeDt);
   dampEuler(rig.pelvis.rotation, pelvisRotX, pelvisRotY, pelvisRotZ, speed, safeDt);
   dampEuler(rig.torso.rotation, torsoX, torsoY, torsoZ, speed, safeDt);
   dampEuler(rig.head.rotation, headX, headY, 0, speed, safeDt);
 
-  dampEuler(rig.leftThigh.rotation, lThighX, 0, 0.03, speed, safeDt);
+  dampEuler(rig.leftThigh.rotation, lThighX, 0, isCav ? 0.24 : 0.03, speed, safeDt);
   dampEuler(rig.leftShin.rotation, lShinX, 0, 0, speed, safeDt);
-  dampEuler(rig.rightThigh.rotation, rThighX, 0, -0.03, speed, safeDt);
+  dampEuler(rig.rightThigh.rotation, rThighX, 0, isCav ? -0.24 : -0.03, speed, safeDt);
   dampEuler(rig.rightShin.rotation, rShinX, 0, 0, speed, safeDt);
 
   dampEuler(rig.leftUpperArm.rotation, lArmX, lArmY, lArmZ, speed, safeDt);
@@ -1981,33 +2355,31 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
 
   dampEuler(rig.weapon.rotation, weapX, weapY, weapZ, speed, safeDt);
 
-  // Subtle tasset skirt follow-through with thighs so armor plates never clip legs
   rig.tassets.frontLeft.rotation.x = damp(
     rig.tassets.frontLeft.rotation.x,
     Math.min(0, lThighX * 0.65) - 0.04,
     12,
-    safeDt
+    safeDt,
   );
   rig.tassets.frontRight.rotation.x = damp(
     rig.tassets.frontRight.rotation.x,
     Math.min(0, rThighX * 0.65) - 0.04,
     12,
-    safeDt
+    safeDt,
   );
   rig.tassets.backLeft.rotation.x = damp(
     rig.tassets.backLeft.rotation.x,
     Math.max(0, lThighX * 0.55) + 0.05,
     12,
-    safeDt
+    safeDt,
   );
   rig.tassets.backRight.rotation.x = damp(
     rig.tassets.backRight.rotation.x,
     Math.max(0, rThighX * 0.55) + 0.05,
     12,
-    safeDt
+    safeDt,
   );
 
-  // Update dynamic recurve bowstring & nocked arrow pull
   if (rig.bowStringGeo) {
     const posAttr = rig.bowStringGeo.attributes.position as THREE.BufferAttribute;
     const pullZ = -0.125 - bowPull;

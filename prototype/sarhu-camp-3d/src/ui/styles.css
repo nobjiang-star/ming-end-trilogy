@@ -1219,6 +1219,178 @@ body {
 }
 
 /* ==========================================================================
+ * ADR-022 推广网页版补充样式（单行顶栏、9队纵列1280x720零重叠、审模高对比）
+ * ========================================================================== */
+
+.hud-topbar {
+  flex-wrap: nowrap;
+  min-height: 40px;
+  height: 42px;
+  padding: 4px 10px;
+  column-gap: 6px;
+  row-gap: 0;
+}
+
+.topbar-brand {
+  gap: 6px;
+}
+
+.topbar-title {
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.topbar-stats {
+  gap: 7px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.topbar-controls {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.hud-btn {
+  padding: 3px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hud-squad-rail,
+.hud-report-scroll,
+.inspect-banner {
+  top: 60px;
+}
+
+.hud-squad-rail {
+  width: 192px;
+  gap: 3px;
+  max-height: calc(100vh - 302px);
+  overflow-y: auto;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 107, 63, 0.45) transparent;
+}
+
+.squad-mini-card {
+  padding: 3px 7px;
+}
+
+.mini-sub {
+  margin-top: 2px;
+}
+
+.hud-selection-card {
+  width: 236px;
+}
+
+.inspect-banner {
+  gap: 6px;
+  padding: 5px 10px;
+}
+
+.inspect-banner .seal-badge.ink {
+  background: rgba(218, 174, 72, 0.22);
+  color: #f6e7c4;
+  border-color: rgba(218, 174, 72, 0.68);
+}
+
+.inspect-banner .hud-btn {
+  background: rgba(244, 236, 218, 0.92);
+  color: var(--ink);
+}
+
+.stat-stage {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  background: rgba(157, 43, 34, 0.14);
+  border: 1px solid rgba(157, 43, 34, 0.48);
+  color: var(--ming-red);
+  font-weight: 800;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.stat-fps {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.tier-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--bronze-dark);
+  background: rgba(235, 224, 200, 0.88);
+  padding: 1px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.tier-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.tier-btn:hover {
+  background: rgba(140, 107, 63, 0.2);
+  color: var(--ink);
+}
+
+.tier-btn.active {
+  background: var(--ming-red);
+  color: var(--paper);
+}
+
+.ford-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  background: rgba(45, 92, 118, 0.16);
+  border: 1px solid rgba(45, 92, 118, 0.45);
+  color: #204a63;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.legend-swatch.ally {
+  background: #c58a34;
+}
+
+@media (max-width: 1360px) {
+  .topbar-title {
+    font-size: 13px;
+  }
+  .topbar-stats {
+    gap: 5px;
+    padding: 2px 5px;
+    font-size: 10.5px;
+  }
+  .hud-btn {
+    font-size: 10.5px;
+    padding: 3px 5px;
+  }
+  .tier-btn {
+    font-size: 10px;
+    padding: 2px 4px;
+  }
+}
+
+/* ==========================================================================
  * 响应式适配（1280×720 及更紧凑视口下保证中央战场通透）
  * ========================================================================== */
 
@@ -1277,9 +1449,10 @@ body {
     height: 176px;
   }
   .hud-squad-rail {
-    gap: 4px;
+    gap: 3px;
+    max-height: calc(100vh - 302px);
   }
   .squad-mini-card {
-    padding: 5px 8px;
+    padding: 3px 7px;
   }
 }

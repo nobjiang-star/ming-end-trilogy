@@ -5,8 +5,12 @@ import type { UnitType } from '../shared/contracts';
 
 const DEFAULT_MODEL_PATHS: Record<UnitType, string> = {
   ming_spearman: '/models/ming_spearman.glb',
+  ming_shield_guard: '/models/ming_shield_guard.glb',
   ming_matchlock: '/models/ming_matchlock.glb',
+  ming_cavalry: '/models/ming_cavalry.glb',
   laterjin_archer: '/models/laterjin_archer.glb',
+  laterjin_heavy_melee: '/models/laterjin_heavy_melee.glb',
+  laterjin_cavalry: '/models/laterjin_cavalry.glb',
 };
 
 const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x74, 0x66] as const; // 'glTF'
@@ -38,7 +42,7 @@ export class GlbRegistry {
   }
 
   public async preloadAll(): Promise<string[]> {
-    const unitTypes: UnitType[] = ['ming_spearman', 'ming_matchlock', 'laterjin_archer'];
+    const unitTypes = Object.keys(DEFAULT_MODEL_PATHS) as UnitType[];
     await Promise.all(unitTypes.map((u) => this.loadModel(u)));
     return this.getLoadedModelNames();
   }

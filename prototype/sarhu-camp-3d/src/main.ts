@@ -1,751 +1,1015 @@
-import * as THREE from 'three';
 import './ui/styles.css';
-
+import * as THREE from 'three';
+import { InstancedArmyRenderer } from './assets/instancedArmy';
+import { buildBattlefieldEnvironment, type BattlefieldEnv } from './assets/terrainAndProps';
+import { getAssetTextures, type AssetTextureSet } from './assets/textures';
+import {
+  createSoldierRig,
+  updateSoldierRig,
+  type SoldierRig,
+} from './assets/unitModels';
+import { BattleVfxManager } from './assets/vfx';
+import { BattleSoundEngine } from './audio/soundEngine';
 import {
   WORLD,
   sampleTerrainHeight,
+  type PerformanceTier,
   type SimulationState,
   type SoldierSnapshot,
   type SquadCommand,
   type UnitType,
+  type Vec2,
 } from './shared/contracts';
-import { DISPATCH_TIMELINE } from './shared/dispatches';
-import { getAssetTextures } from './assets/textures';
-import { GlbRegistry } from './assets/glbRegistry';
-import { createSoldierRig, updateSoldierRig, type SoldierRig } from './assets/unitModels';
-import { buildBattlefieldEnvironment } from './assets/terrainAndProps';
-import { BattleVfxManager } from './assets/vfx';
 import { BattleSimulation } from './sim/simulation';
-import { BattleSoundEngine } from './audio/soundEngine';
 import { HudController } from './ui/hud';
 
-function hashId(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+const TIER_STORAGE_KEY = 'sarhu_perf_tier';
+
+const INSPECT_UNIT_ORDER: readonly UnitType[] = [
+  'ming_spearman',
+  'ming_shield_guard',
+  'ming_matchlock',
+  'ming_cavalry',
+  'laterjin_archer',
+  'laterjin_heavy_melee',
+  'laterjin_cavalry',
+];
+
+function isValidTier(raw: string | null): raw is PerformanceTier {
+  return raw === 'smooth' || raw === 'standard' || raw === 'ultra';
 }
 
-/** 早春辽东阴天微晨光渐变天幕 */
-function createEarlySpringSky(): THREE.Mesh {
-  const skyGeo = new THREE.SphereGeometry(260, 32, 18);
-  const pos = skyGeo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-  const horizonCol = new THREE.Color('#c2c8cc'); // 雾灰蓝偏暖地平
-  const midCol = new THREE.Color('#95a6b5'); // 早春微凉阴天
-  const zenithCol = new THREE.Color('#6f8396'); // 高空灰蓝
+function detectInitialTier(): PerformanceTier {
+  try {
+    const saved = window.localStorage.getItem(TIER_STORAGE_KEY);
+    if (isValidTier(saved)) return saved;
+  } catch {
+    // 忽略隐私模式或受限环境下的 localStorage 异常
+  }
+  const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
+  return cores <= 4 ? 'smooth' : 'standard';
+}
+
+function tierToScaleRatio(tier: PerformanceTier): number {
+  return tier === 'smooth' ? 0.5 : 1.0;
+}
+
+/** 初春冻雾多云渐变苍穹 */
+function createEarlySpringSky(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial } {
+  const geo = new THREE.SphereGeometry(540, 32, 20);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const cols = new Float32Array(pos.count * 3);
+  const topCol = new THREE.Color('#667b92');
+  const midCol = new THREE.Color('#97aab9');
+  const horCol = new THREE.Color('#c2c7cc');
+  const groundCol = new THREE.Color('#807a6d');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const t = Math.max(0, Math.min(1, y / 180));
-    if (t < 0.35) {
-      tmp.copy(horizonCol).lerp(midCol, t / 0.35);
+    const y = pos.getY(i) / 540;
+    if (y >= 0.35) {
+      tmp.copy(midCol).lerp(topCol, (y - 0.35) / 0.65);
+    } else if (y >= 0) {
+      tmp.copy(horCol).lerp(midCol, y / 0.35);
     } else {
-      tmp.copy(midCol).lerp(zenithCol, (t - 0.35) / 0.65);
+      tmp.copy(horCol).lerp(groundCol, Math.min(1, -y * 3.0));
     }
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
+    cols[i * 3] = tmp.r;
+    cols[i * 3 + 1] = tmp.g;
+    cols[i * 3 + 2] = tmp.b;
   }
-  skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const skyMat = new THREE.MeshBasicMaterial({
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  const mat = new THREE.MeshBasicMaterial({
     vertexColors: true,
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
   });
-  const mesh = new THREE.Mesh(skyGeo, skyMat);
-  mesh.name = 'early_spring_sky';
-  return mesh;
+  const mesh = new THREE.Mesh(geo, mat);
+  return { mesh, mat };
 }
 
-interface SoldierVisualEntry {
+interface InspectRigState {
+  unitType: UnitType;
+  soldierId: string;
   rig: SoldierRig;
-  glbOverride: THREE.Object3D | null;
+}
+
+interface DemoDebugApi {
+  getState: () => SimulationState;
+  getFps: () => number;
+  getTier: () => PerformanceTier;
+  setTier: (tier: PerformanceTier) => void;
+  setCamera: (x: number, z: number, dist?: number, yaw?: number, pitch?: number) => void;
+  setInspectUnit: (unitType: UnitType | null) => boolean;
+  selectAllVanguard: () => void;
+  fastForward: (seconds: number) => SimulationState;
+  setPaused: (paused: boolean) => void;
+  restart: () => void;
+}
+
+declare global {
+  interface Window {
+    __SARHU_DEMO__?: DemoDebugApi;
+  }
 }
 
 class SarhuBattleApp {
   private readonly canvas: HTMLCanvasElement;
   private readonly selectionBoxEl: HTMLElement;
+  private readonly hudRoot: HTMLElement;
+
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly textures: ReturnType<typeof getAssetTextures>;
-  private readonly glbRegistry = new GlbRegistry();
-  private readonly env: ReturnType<typeof buildBattlefieldEnvironment>;
+  private readonly skyMat: THREE.MeshBasicMaterial;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly rimLight: THREE.DirectionalLight;
+
+  private readonly textures: AssetTextureSet;
+  private readonly env: BattlefieldEnv;
+  private readonly armyRenderer: InstancedArmyRenderer;
+  private readonly inspectGroup = new THREE.Group();
+  private inspectRigState: InspectRigState | null = null;
+  private inspectForcedUnitType: UnitType | null = null;
+
   private readonly vfx: BattleVfxManager;
+  private readonly sound: BattleSoundEngine;
   private readonly sim: BattleSimulation;
-  private readonly audio: BattleSoundEngine;
   private readonly hud: HudController;
 
-  private readonly unitsGroup = new THREE.Group();
-  private readonly soldierVisuals = new Map<string, SoldierVisualEntry>();
+  private tier: PerformanceTier;
+  private fpsAvg = 60;
 
-  // 相机轨道与 RTS 平移状态
-  private camTarget = new THREE.Vector3(-12, sampleTerrainHeight(-12, 10), 10);
-  private camGoalTarget = new THREE.Vector3(-12, sampleTerrainHeight(-12, 10), 10);
-  private camYaw = -0.62; // 偏向从西南望向东北，同时收入留营、北东林缘来敌与西南撤离路方向
-  private camGoalYaw = -0.62;
-  private camPitch = 0.78; // ~45 deg 偏俯视战术机位
-  private camGoalPitch = 0.78;
-  private camDist = 38;
-  private camGoalDist = 38;
-
+  // 摄像机轨道控制状态（开局聚焦苏子河北岸千人先锋与双渡口交汇）
+  private camTarget = new THREE.Vector3(36, sampleTerrainHeight(36, -16), -16);
+  private camDist = 96;
+  private camYaw = -0.68;
+  private camPitch = 0.72;
   private inspectMode = false;
-  private inspectFocusType: UnitType | null = null;
   private savedCamState = {
-    x: -12,
-    z: 10,
-    yaw: -0.62,
-    pitch: 0.78,
-    dist: 38,
+    x: 36,
+    z: -16,
+    dist: 96,
+    yaw: -0.68,
+    pitch: 0.72,
   };
 
-  // 键盘与鼠标交互状态
-  private readonly keys = new Set<string>();
-  private isDraggingBox = false;
-  private isRotatingCam = false;
-  private dragStartX = 0;
-  private dragStartY = 0;
-  private lastPointerX = 0;
-  private lastPointerY = 0;
+  // 键鼠交互状态
+  private readonly keysDown = new Set<string>();
+  private pointerMode: 'none' | 'left' | 'right' | 'middle' | 'orbit' = 'none';
+  private pointerStartX = 0;
+  private pointerStartY = 0;
+  private pointerLastX = 0;
+  private pointerLastY = 0;
+  private pointerMovedDist = 0;
+  private rightDragStartWorld: Vec2 | null = null;
+  private rightDragLineActive = false;
+  private lastDigitKey = '';
+  private lastDigitTime = 0;
+
   private readonly raycaster = new THREE.Raycaster();
-  private readonly pointerNdc = new THREE.Vector2();
-
-  // 移动点击地面反馈环
-  private readonly clickPulseMesh: THREE.Mesh;
-  private clickPulseAge = 99;
-
-  private lastFrameTs = performance.now();
+  private readonly ndc = new THREE.Vector2();
+  private lastFrameTime = performance.now();
   private rafId = 0;
+  private renderDirty = true;
 
   constructor() {
     const canvas = document.getElementById('scene-canvas') as HTMLCanvasElement | null;
-    const selBox = document.getElementById('selection-box') as HTMLElement | null;
-    const hudRoot = document.getElementById('hud-root') as HTMLElement | null;
+    const selBox = document.getElementById('selection-box');
+    const hudRoot = document.getElementById('hud-root');
     if (!canvas || !selBox || !hudRoot) {
-      throw new Error('Missing required DOM containers (#scene-canvas / #selection-box / #hud-root)');
+      throw new Error('Missing root HTML elements for Sarhu Battle App.');
     }
     this.canvas = canvas;
     this.selectionBoxEl = selBox;
+    this.hudRoot = hudRoot;
 
-    // 1. WebGL2 高精渲染器
+    this.tier = detectInitialTier();
+
+    // 1. WebGL2 渲染器
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.shadowMap.enabled = this.tier !== 'smooth';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // 2. 场景、雾效与辽东早春光照（严格对齐美术圣经 v0）
+    // 2. 场景与初春冻雾光照
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#aab6bf');
-    this.scene.fog = new THREE.FogExp2('#aab6bf', 0.0048);
-    this.scene.add(createEarlySpringSky());
+    this.scene.background = new THREE.Color('#aab8c4');
+    this.scene.fog = new THREE.FogExp2(0xaab8c4, 0.0021);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
-      window.innerWidth / Math.max(1, window.innerHeight),
+      Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
       0.4,
-      420,
+      900,
     );
 
-    this.setupLighting();
+    const sky = createEarlySpringSky();
+    this.skyMat = sky.mat;
+    this.scene.add(sky.mesh);
 
-    // 3. PBR 贴图集、辽东山营地形与特效层
+    this.hemiLight = new THREE.HemisphereLight('#c8d4de', '#6b5e4d', 1.15);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight('#fff0da', 2.45);
+    this.sunLight.position.set(110, 145, 76);
+    this.sunLight.castShadow = this.tier !== 'smooth';
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.left = -175;
+    this.sunLight.shadow.camera.right = 175;
+    this.sunLight.shadow.camera.top = 175;
+    this.sunLight.shadow.camera.bottom = -175;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 480;
+    this.sunLight.shadow.bias = -0.0005;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    this.rimLight = new THREE.DirectionalLight('#8da2b8', 0.65);
+    this.rimLight.position.set(-120, 72, -110);
+    this.scene.add(this.rimLight);
+
+    // 3. 贴图、地形、42 批次实例化大军、特效与音效
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = getAssetTextures(maxAniso);
     this.env = buildBattlefieldEnvironment(this.scene, this.textures);
-    this.unitsGroup.name = 'battle_units_layer';
-    this.scene.add(this.unitsGroup);
+    this.armyRenderer = new InstancedArmyRenderer(this.textures);
+    this.scene.add(this.armyRenderer.group);
+    this.inspectGroup.name = 'inspect_hero_layer';
+    this.scene.add(this.inspectGroup);
+
     this.vfx = new BattleVfxManager(this.scene, this.textures);
+    this.sound = new BattleSoundEngine();
 
-    // 地面点击脉冲指示环
-    const pulseGeo = new THREE.RingGeometry(0.6, 0.92, 32);
-    pulseGeo.rotateX(-Math.PI / 2);
-    const pulseMat = new THREE.MeshBasicMaterial({
-      color: 0xe6c37a,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.clickPulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
-    this.clickPulseMesh.visible = false;
-    this.scene.add(this.clickPulseMesh);
-
-    // 4. 模拟引擎、空间音效与原创刻本 HUD
-    this.sim = new BattleSimulation(DISPATCH_TIMELINE);
-    this.audio = new BattleSoundEngine();
-    this.audio.startAmbience();
-
-    this.hud = new HudController(hudRoot, {
-      onCommand: (cmd) => this.handleCommand(cmd),
+    // 4. 仿真引擎 & HUD
+    this.sim = new BattleSimulation(undefined, tierToScaleRatio(this.tier));
+    this.hud = new HudController(this.hudRoot, {
       onSelectSquad: (id, additive) => {
-        this.audio.unlock();
+        this.sound.unlock();
         this.sim.selectSquads([id], additive);
-        if (this.inspectMode) {
-          this.focusInspectOnSelected();
+        const sq = this.sim.getState().squads.find((s) => s.id === id);
+        if (sq && !additive) {
+          this.focusWorld(sq.centerX, sq.centerZ, Math.min(this.camDist, 72));
         }
+        this.refreshHudNow();
       },
-      onMinimapNavigate: (wx, wz) => {
-        if (this.inspectMode) this.setInspectMode(false);
-        this.camGoalTarget.set(wx, sampleTerrainHeight(wx, wz), wz);
+      onSelectAllVanguard: () => {
+        this.sound.unlock();
+        this.sim.selectAllMingSquads();
+        this.refreshHudNow();
+      },
+      onCommand: (cmd: SquadCommand) => {
+        this.sound.unlock();
+        this.sim.issueCommand(cmd);
+        this.refreshHudNow();
       },
       onTogglePause: () => {
-        this.audio.unlock();
+        this.sound.unlock();
         this.sim.togglePause();
+        this.refreshHudNow();
       },
-      onReset: () => {
-        this.audio.unlock();
-        this.resetBattle();
+      onRestart: () => {
+        this.restartBattle();
       },
       onToggleMute: () => {
-        this.audio.unlock();
-        const nextMuted = !this.audio.isMuted();
-        this.audio.setMuted(nextMuted);
-        this.hud.setMuted(nextMuted);
+        this.sound.unlock();
+        this.sound.setMuted(!this.sound.isMuted());
+        this.hud.setMutedState(this.sound.isMuted());
       },
-      onToggleInspectMode: () => {
-        this.audio.unlock();
-        this.setInspectMode(!this.inspectMode);
+      onToggleInspect: () => {
+        this.toggleInspectMode();
+      },
+      onCycleInspectUnit: (delta) => {
+        this.cycleInspectUnit(delta);
+      },
+      onFocusVanguard: () => {
+        this.exitInspectIfActive();
+        this.focusWorld(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z, 84);
+      },
+      onFocusFords: () => {
+        this.exitInspectIfActive();
+        this.focusWorld(0, -18, 98);
       },
       onFocusCamp: () => {
-        if (this.inspectMode) this.setInspectMode(false);
-        const cx = WORLD.campCenter.x + 2;
-        const cz = WORLD.campCenter.z - 2;
-        this.camGoalTarget.set(cx, sampleTerrainHeight(cx, cz), cz);
-        this.camGoalDist = 36;
-        this.camGoalPitch = 0.78;
+        this.exitInspectIfActive();
+        this.focusWorld(WORLD.campCenter.x, WORLD.campCenter.z, 88);
       },
-      onFocusWithdraw: () => {
-        if (this.inspectMode) this.setInspectMode(false);
-        const wx = -38;
-        const wz = 35;
-        this.camGoalTarget.set(wx, sampleTerrainHeight(wx, wz), wz);
-        this.camGoalDist = 40;
-        this.camGoalPitch = 0.8;
+      onSetTier: (tier) => {
+        this.setTier(tier, true);
+      },
+      onMinimapNavigate: (wx, wz) => {
+        this.exitInspectIfActive();
+        this.focusWorld(wx, wz);
       },
     });
 
-    // 5. 静默检查 GLB 热替换资产
-    void this.glbRegistry.preloadAll().then((loaded) => {
-      if (loaded.length > 0) {
-        this.applyLoadedGlbs();
-      }
-    });
+    // 应用初始性能档位但不重复 reset
+    this.applyTierGraphics(this.tier);
+    this.onResize();
+    this.updateCameraTransform();
+    this.bindInputListeners();
+    this.installDebugApi();
 
-    // 6. 同步初始兵力模型并绑定输入
-    this.syncSoldiers(this.sim.getState(), 0.016);
-    this.bindInputs();
-    this.exposeDebugHandle();
-    this.updateCameraTransform(1);
+    // 首帧同步场景、实例化单位与 HUD，并支持可选 URL 参数（?tier=&ff=&inspect=&pause=）
+    const initState = this.sim.getState();
+    this.syncVisuals(initState, 0.016, true);
+    this.applyUrlQueryParams();
+    this.renderer.render(this.scene, this.camera);
+    this.renderDirty = false;
 
-    this.lastFrameTs = performance.now();
-    this.rafId = requestAnimationFrame(this.loop);
+    this.lastFrameTime = performance.now();
+    this.loop(this.lastFrameTime);
   }
 
-  private setupLighting(): void {
-    // 阴天冷雾蓝天光 + 早春赭土地表反弹
-    const hemi = new THREE.HemisphereLight('#bfd0de', '#7c694f', 1.14);
-    this.scene.add(hemi);
-
-    // 主光：早春低角度微暖晨光，拉开坡面明暗与盔甲高光
-    const sun = new THREE.DirectionalLight('#ffedd4', 2.48);
-    sun.position.set(48, 42, -32);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 6;
-    sun.shadow.camera.far = 185;
-    const d = 68;
-    sun.shadow.camera.left = -d;
-    sun.shadow.camera.right = d;
-    sun.shadow.camera.top = d;
-    sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.035;
-    this.scene.add(sun);
-
-    // 背面冷雾轮廓光：让俯视与近景剪影立体清晰
-    const rim = new THREE.DirectionalLight('#8da8c4', 0.62);
-    rim.position.set(-45, 24, 44);
-    this.scene.add(rim);
+  private applyUrlQueryParams(): void {
+    const params = new URLSearchParams(window.location.search);
+    const tierParam = params.get('tier');
+    if (isValidTier(tierParam) && tierParam !== this.tier) {
+      this.setTier(tierParam, true);
+    }
+    const ffParam = Number(params.get('ff'));
+    if (Number.isFinite(ffParam) && ffParam > 0) {
+      window.__SARHU_DEMO__?.fastForward(Math.min(180, ffParam));
+    }
+    const inspectParam = params.get('inspect');
+    if (inspectParam && INSPECT_UNIT_ORDER.includes(inspectParam as UnitType)) {
+      this.toggleInspectMode(inspectParam as UnitType);
+      this.sim.setPaused(true);
+      this.syncVisuals(this.sim.getState(), 0.016, true);
+    }
+    if (params.get('pause') === '1') {
+      this.sim.setPaused(true);
+      this.syncVisuals(this.sim.getState(), 0.016, true);
+    }
+    this.renderDirty = true;
   }
 
-  private handleCommand(cmd: SquadCommand): void {
-    this.audio.unlock();
-    if (cmd === 'MOVE') {
-      // 仅视觉提示：右键点击地面即可移动
-      return;
-    }
-    this.sim.issueCommand(cmd);
+  private cycleInspectUnit(delta: -1 | 1): void {
+    const curUnit =
+      this.inspectForcedUnitType ?? this.inspectRigState?.unitType ?? INSPECT_UNIT_ORDER[0];
+    const idx = INSPECT_UNIT_ORDER.indexOf(curUnit);
+    const safeIdx = idx >= 0 ? idx : 0;
+    const nextIdx =
+      (safeIdx + delta + INSPECT_UNIT_ORDER.length) % INSPECT_UNIT_ORDER.length;
+    this.toggleInspectMode(INSPECT_UNIT_ORDER[nextIdx]);
   }
 
-  private resetBattle(): void {
-    // 清理旧士兵 Mesh
-    for (const entry of this.soldierVisuals.values()) {
-      this.unitsGroup.remove(entry.rig.root);
-      if (entry.glbOverride) {
-        this.unitsGroup.remove(entry.glbOverride);
-      }
+  private applyTierGraphics(tier: PerformanceTier): void {
+    this.tier = tier;
+    try {
+      window.localStorage.setItem(TIER_STORAGE_KEY, tier);
+    } catch {
+      // ignore
     }
-    this.soldierVisuals.clear();
-    this.sim.reset();
-    this.syncSoldiers(this.sim.getState(), 0.016);
-    if (this.inspectMode) {
-      this.setInspectMode(false);
-    }
-    this.camGoalTarget.set(-12, sampleTerrainHeight(-12, 10), 10);
-    this.camGoalYaw = -0.62;
-    this.camGoalPitch = 0.78;
-    this.camGoalDist = 38;
+
+    const dprCap = tier === 'smooth' ? 1.25 : tier === 'standard' ? 1.5 : 2.0;
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+    const shadowsEnabled = tier !== 'smooth';
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.sunLight.castShadow = shadowsEnabled;
+    this.armyRenderer.setCastShadow(tier === 'ultra');
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
-  private applyLoadedGlbs(): void {
-    for (const entry of this.soldierVisuals.values()) {
-      if (!entry.glbOverride && this.glbRegistry.hasModel(entry.rig.unitType)) {
-        const clone = this.glbRegistry.cloneModel(entry.rig.unitType);
-        if (clone) {
-          entry.rig.root.visible = false;
-          entry.glbOverride = clone;
-          this.unitsGroup.add(clone);
-        }
-      }
+  public setTier(tier: PerformanceTier, resetIfScaleChanged = true): void {
+    const prevScale = this.sim.getScaleRatio();
+    const nextScale = tierToScaleRatio(tier);
+    this.applyTierGraphics(tier);
+
+    if (resetIfScaleChanged && Math.abs(prevScale - nextScale) > 0.01) {
+      this.exitInspectIfActive();
+      this.sim.reset(nextScale);
+      this.hud.resetVisualCaches();
+      this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
     }
+    this.syncVisuals(this.sim.getState(), 0.016, true);
+    this.renderDirty = true;
   }
 
-  private syncSoldiers(state: SimulationState, dt: number): void {
-    const activeIds = new Set<string>();
-    for (const snap of state.soldiers) {
-      activeIds.add(snap.id);
-      let entry = this.soldierVisuals.get(snap.id);
-      if (!entry) {
-        const rig = createSoldierRig(snap.unitType, hashId(snap.id), this.textures);
-        let glbOverride: THREE.Object3D | null = null;
-        if (this.glbRegistry.hasModel(snap.unitType)) {
-          glbOverride = this.glbRegistry.cloneModel(snap.unitType);
-          if (glbOverride) {
-            rig.root.visible = false;
-            this.unitsGroup.add(glbOverride);
-          }
-        }
-        this.unitsGroup.add(rig.root);
-        entry = { rig, glbOverride };
-        this.soldierVisuals.set(snap.id, entry);
-      }
-      if (entry.glbOverride) {
-        entry.glbOverride.position.set(snap.x, snap.y, snap.z);
-        entry.glbOverride.rotation.y = snap.facing;
-        entry.glbOverride.visible = snap.alive;
-      } else {
-        updateSoldierRig(entry.rig, snap, dt);
-      }
-    }
-
-    // 清理已撤离出场的士兵实体
-    for (const [id, entry] of this.soldierVisuals.entries()) {
-      if (!activeIds.has(id)) {
-        this.unitsGroup.remove(entry.rig.root);
-        if (entry.glbOverride) this.unitsGroup.remove(entry.glbOverride);
-        this.soldierVisuals.delete(id);
-      }
-    }
+  private restartBattle(): void {
+    this.sound.unlock();
+    this.exitInspectIfActive();
+    this.sim.reset(tierToScaleRatio(this.tier));
+    this.hud.resetVisualCaches();
+    this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+    this.syncVisuals(this.sim.getState(), 0.016, true);
+    this.renderDirty = true;
   }
 
-  private setInspectMode(enable: boolean, unitType?: UnitType): void {
-    if (enable && !this.inspectMode) {
+  private exitInspectIfActive(): void {
+    if (!this.inspectMode) return;
+    this.inspectMode = false;
+    this.inspectForcedUnitType = null;
+    if (this.inspectRigState) {
+      this.inspectRigState.rig.root.visible = false;
+    }
+    this.hud.setInspectState(false);
+    this.camTarget.set(
+      this.savedCamState.x,
+      sampleTerrainHeight(this.savedCamState.x, this.savedCamState.z),
+      this.savedCamState.z,
+    );
+    this.camDist = this.savedCamState.dist;
+    this.camYaw = this.savedCamState.yaw;
+    this.camPitch = this.savedCamState.pitch;
+    this.updateCameraTransform();
+  }
+
+  private pickInspectSoldier(
+    state: SimulationState,
+    preferredUnitType: UnitType | null,
+  ): SoldierSnapshot | null {
+    if (preferredUnitType) {
+      const match = state.soldiers.find((s) => s.alive && s.unitType === preferredUnitType);
+      if (match) return match;
+    }
+    const selectedSquad = state.squads.find((s) => s.selected && s.aliveCount > 0);
+    if (selectedSquad) {
+      const member = state.soldiers.find((s) => s.alive && s.squadId === selectedSquad.id);
+      if (member) return member;
+    }
+    return state.soldiers.find((s) => s.alive) ?? null;
+  }
+
+  private toggleInspectMode(forcedUnitType: UnitType | null = null): boolean {
+    if (!forcedUnitType && this.inspectMode) {
+      this.exitInspectIfActive();
+      return false;
+    }
+
+    const state = this.sim.getState();
+    const targetSoldier = this.pickInspectSoldier(state, forcedUnitType);
+    if (!targetSoldier) return false;
+
+    if (!this.inspectMode) {
       this.savedCamState = {
-        x: this.camGoalTarget.x,
-        z: this.camGoalTarget.z,
-        yaw: this.camGoalYaw,
-        pitch: this.camGoalPitch,
-        dist: this.camGoalDist,
+        x: this.camTarget.x,
+        z: this.camTarget.z,
+        dist: this.camDist,
+        yaw: this.camYaw,
+        pitch: this.camPitch,
       };
     }
-    this.inspectMode = enable;
-    this.inspectFocusType = unitType ?? null;
-    this.hud.setInspectMode(enable);
 
-    if (enable) {
-      this.focusInspectOnSelected(unitType);
-    } else {
-      this.camGoalTarget.set(
-        this.savedCamState.x,
-        sampleTerrainHeight(this.savedCamState.x, this.savedCamState.z),
-        this.savedCamState.z,
-      );
-      this.camGoalYaw = this.savedCamState.yaw;
-      this.camGoalPitch = this.savedCamState.pitch;
-      this.camGoalDist = this.savedCamState.dist;
-    }
+    this.inspectMode = true;
+    this.inspectForcedUnitType = forcedUnitType ?? targetSoldier.unitType;
+    this.ensureInspectHeroRig(targetSoldier.unitType, targetSoldier.id);
+    this.camTarget.set(targetSoldier.x, targetSoldier.y + 1.15, targetSoldier.z);
+    this.camDist = targetSoldier.unitType.endsWith('_cavalry') ? 6.8 : 5.4;
+    this.camPitch = 0.28;
+    this.camYaw = targetSoldier.facing + 0.52;
+    this.updateCameraTransform();
+    this.hud.setInspectState(true, targetSoldier.unitType);
+    this.syncVisuals(state, 0.016, true);
+    return true;
   }
 
-  private focusInspectOnSelected(unitType?: UnitType): void {
-    const state = this.sim.getState();
-    let targetSoldier: SoldierSnapshot | undefined;
-
-    if (unitType) {
-      targetSoldier = state.soldiers.find((s) => s.alive && s.unitType === unitType);
-    } else {
-      const selSquad = state.squads.find((sq) => sq.selected && sq.aliveCount > 0);
-      if (selSquad) {
-        targetSoldier = state.soldiers.find((s) => s.alive && s.squadId === selSquad.id);
+  private ensureInspectHeroRig(unitType: UnitType, soldierId: string): InspectRigState {
+    if (!this.inspectRigState || this.inspectRigState.unitType !== unitType) {
+      if (this.inspectRigState) {
+        this.inspectGroup.remove(this.inspectRigState.rig.root);
       }
-      if (!targetSoldier) {
-        targetSoldier = state.soldiers.find((s) => s.alive && s.faction === 'ming');
-      }
-    }
-
-    if (targetSoldier) {
-      this.camGoalTarget.set(targetSoldier.x, targetSoldier.y + 1.05, targetSoldier.z);
-      this.camGoalDist = 4.6;
-      this.camGoalPitch = 0.28;
-      this.camGoalYaw = targetSoldier.facing + 0.55;
-    }
-  }
-
-  private raycastTerrain(clientX: number, clientY: number): THREE.Vector3 | null {
-    const rect = this.canvas.getBoundingClientRect();
-    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const hits = this.raycaster.intersectObject(this.env.terrainMesh, false);
-    return hits.length > 0 ? hits[0].point : null;
-  }
-
-  private triggerClickPulse(x: number, z: number, colorHex: number): void {
-    this.clickPulseMesh.position.set(x, sampleTerrainHeight(x, z) + 0.14, z);
-    const mat = this.clickPulseMesh.material as THREE.MeshBasicMaterial;
-    mat.color.setHex(colorHex);
-    mat.opacity = 0.9;
-    this.clickPulseMesh.scale.setScalar(0.5);
-    this.clickPulseMesh.visible = true;
-    this.clickPulseAge = 0;
-  }
-
-  private bindInputs(): void {
-    window.addEventListener('resize', () => {
-      const w = window.innerWidth;
-      const h = Math.max(1, window.innerHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
-    });
-
-    window.addEventListener('keydown', (e) => {
-      const code = e.code;
-      this.keys.add(code);
-      if (e.repeat) return;
-
-      if (code === 'Space') {
-        e.preventDefault();
-        this.audio.unlock();
-        this.sim.togglePause();
-      } else if (code === 'KeyH') {
-        this.handleCommand('HOLD_FORMATION');
-      } else if (code === 'KeyS' && e.shiftKey) {
-        this.handleCommand('STOP');
-      } else if (code === 'KeyR') {
-        this.handleCommand('WITHDRAW');
-      } else if (code === 'KeyM') {
-        this.audio.unlock();
-        const nextMuted = !this.audio.isMuted();
-        this.audio.setMuted(nextMuted);
-        this.hud.setMuted(nextMuted);
-      } else if (code === 'KeyV') {
-        this.setInspectMode(!this.inspectMode);
-      } else if (code === 'KeyF') {
-        if (this.inspectMode) this.setInspectMode(false);
-        this.camGoalTarget.set(WORLD.campCenter.x + 2, sampleTerrainHeight(WORLD.campCenter.x + 2, WORLD.campCenter.z - 2), WORLD.campCenter.z - 2);
-      } else if (code === 'Digit1') {
-        this.sim.selectSquads(['ming-spear-1'], e.shiftKey);
-      } else if (code === 'Digit2') {
-        this.sim.selectSquads(['ming-spear-2'], e.shiftKey);
-      } else if (code === 'Digit3') {
-        this.sim.selectSquads(['ming-spear-3'], e.shiftKey);
-      } else if (code === 'Digit4') {
-        this.sim.selectSquads(['ming-fire-1'], e.shiftKey);
-      }
-    });
-
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-    });
-
-    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-    this.canvas.addEventListener('pointerdown', (e) => {
-      this.audio.unlock();
-      if (e.button === 0) {
-        this.isDraggingBox = true;
-        this.dragStartX = e.clientX;
-        this.dragStartY = e.clientY;
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
-        this.selectionBoxEl.classList.add('hidden');
-      } else if (e.button === 1 || (e.button === 2 && e.altKey)) {
-        e.preventDefault();
-        this.isRotatingCam = true;
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
-      } else if (e.button === 2) {
-        const hit = this.raycastTerrain(e.clientX, e.clientY);
-        if (hit) {
-          this.sim.issueMove(hit.x, hit.z);
-          this.triggerClickPulse(hit.x, hit.z, 0xe8d094);
+      const rig = createSoldierRig(unitType, 17, this.textures, 'high');
+      rig.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = this.tier !== 'smooth';
+          obj.receiveShadow = true;
         }
+      });
+      this.inspectGroup.add(rig.root);
+      this.inspectRigState = { unitType, soldierId, rig };
+    } else {
+      this.inspectRigState.soldierId = soldierId;
+    }
+    this.inspectRigState.rig.root.visible = true;
+    return this.inspectRigState;
+  }
+
+  private focusWorld(x: number, z: number, dist?: number): void {
+    const cx = Math.max(-162, Math.min(162, x));
+    const cz = Math.max(-162, Math.min(162, z));
+    this.camTarget.set(cx, sampleTerrainHeight(cx, cz), cz);
+    if (dist !== undefined) {
+      this.camDist = Math.max(6, Math.min(185, dist));
+    }
+    this.updateCameraTransform();
+  }
+
+  private updateCameraTransform(): void {
+    const horiz = Math.cos(this.camPitch) * this.camDist;
+    const vert = Math.sin(this.camPitch) * this.camDist;
+    const ox = Math.sin(this.camYaw) * horiz;
+    const oz = Math.cos(this.camYaw) * horiz;
+    this.camera.position.set(
+      this.camTarget.x + ox,
+      this.camTarget.y + vert,
+      this.camTarget.z + oz,
+    );
+    this.camera.lookAt(this.camTarget);
+    this.renderDirty = true;
+  }
+
+  private pickWorldPoint(clientX: number, clientY: number): THREE.Vector3 | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hits = this.raycaster.intersectObject(this.env.terrainMesh, false);
+    if (hits.length > 0) return hits[0].point;
+
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const out = new THREE.Vector3();
+    return this.raycaster.ray.intersectPlane(plane, out);
+  }
+
+  private computePreviewFacing(state: SimulationState, start: Vec2, end: Vec2): number {
+    const selected = state.squads.filter(
+      (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
+    );
+    const lx = end.x - start.x;
+    const lz = end.z - start.z;
+    const len = Math.hypot(lx, lz);
+    if (len < 1e-3) return 1.57;
+
+    let avgX = start.x;
+    let avgZ = start.z;
+    if (selected.length > 0) {
+      avgX = selected.reduce((sum, s) => sum + s.centerX, 0) / selected.length;
+      avgZ = selected.reduce((sum, s) => sum + s.centerZ, 0) / selected.length;
+    }
+
+    const rightX = lx / len;
+    const rightZ = lz / len;
+    let fwdX = -rightZ;
+    let fwdZ = rightX;
+
+    const midX = (start.x + end.x) * 0.5;
+    const midZ = (start.z + end.z) * 0.5;
+    const pushX = midX - avgX;
+    const pushZ = midZ - avgZ;
+    const pushLen = Math.hypot(pushX, pushZ);
+    const flip = pushLen > 3.0 ? fwdX * pushX + fwdZ * pushZ < 0 : fwdX < -0.05;
+    if (flip) {
+      fwdX = -fwdX;
+      fwdZ = -fwdZ;
+    }
+    return Math.atan2(fwdX, fwdZ);
+  }
+
+  private onResize(): void {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    const dprCap = this.tier === 'smooth' ? 1.25 : this.tier === 'standard' ? 1.5 : 2.0;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+    this.renderer.setSize(w, h, false);
+    this.renderDirty = true;
+  }
+
+  private bindInputListeners(): void {
+    window.addEventListener('resize', () => this.onResize());
+    this.canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+    this.canvas.addEventListener('pointerdown', (ev) => {
+      this.sound.unlock();
+      this.pointerStartX = ev.clientX;
+      this.pointerStartY = ev.clientY;
+      this.pointerLastX = ev.clientX;
+      this.pointerLastY = ev.clientY;
+      this.pointerMovedDist = 0;
+
+      if (ev.button === 1 || (ev.button === 0 && ev.altKey)) {
+        this.pointerMode = 'middle';
+        this.canvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+      if (ev.button === 0) {
+        this.pointerMode = 'left';
+        this.canvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+      if (ev.button === 2) {
+        if (this.inspectMode) {
+          this.pointerMode = 'orbit';
+          this.canvas.setPointerCapture(ev.pointerId);
+          return;
+        }
+        this.pointerMode = 'right';
+        this.rightDragLineActive = false;
+        const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+        this.rightDragStartWorld = pt ? { x: pt.x, z: pt.z } : null;
+        this.canvas.setPointerCapture(ev.pointerId);
       }
     });
 
-    window.addEventListener('pointermove', (e) => {
-      if (this.isRotatingCam) {
-        const dx = e.clientX - this.lastPointerX;
-        const dy = e.clientY - this.lastPointerY;
-        this.camGoalYaw -= dx * 0.006;
-        this.camGoalPitch = Math.max(0.18, Math.min(1.32, this.camGoalPitch + dy * 0.0045));
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
+    this.canvas.addEventListener('pointermove', (ev) => {
+      if (this.pointerMode === 'none') return;
+      const dx = ev.clientX - this.pointerLastX;
+      const dy = ev.clientY - this.pointerLastY;
+      this.pointerLastX = ev.clientX;
+      this.pointerLastY = ev.clientY;
+      this.pointerMovedDist += Math.hypot(dx, dy);
+
+      if (this.pointerMode === 'middle' || this.pointerMode === 'orbit') {
+        this.camYaw -= dx * 0.0055;
+        this.camPitch = Math.max(0.24, Math.min(1.38, this.camPitch + dy * 0.005));
+        this.updateCameraTransform();
         return;
       }
 
-      if (this.isDraggingBox) {
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
-        const dx = Math.abs(e.clientX - this.dragStartX);
-        const dy = Math.abs(e.clientY - this.dragStartY);
-        if (dx > 6 || dy > 6) {
-          const left = Math.min(this.dragStartX, e.clientX);
-          const top = Math.min(this.dragStartY, e.clientY);
-          const width = Math.abs(e.clientX - this.dragStartX);
-          const height = Math.abs(e.clientY - this.dragStartY);
-          this.selectionBoxEl.style.left = `${left}px`;
-          this.selectionBoxEl.style.top = `${top}px`;
-          this.selectionBoxEl.style.width = `${width}px`;
-          this.selectionBoxEl.style.height = `${height}px`;
-          this.selectionBoxEl.classList.remove('hidden');
+      if (this.pointerMode === 'left' && this.pointerMovedDist > 8) {
+        const left = Math.min(this.pointerStartX, ev.clientX);
+        const top = Math.min(this.pointerStartY, ev.clientY);
+        const width = Math.abs(ev.clientX - this.pointerStartX);
+        const height = Math.abs(ev.clientY - this.pointerStartY);
+        this.selectionBoxEl.classList.remove('hidden');
+        this.selectionBoxEl.style.left = `${left}px`;
+        this.selectionBoxEl.style.top = `${top}px`;
+        this.selectionBoxEl.style.width = `${width}px`;
+        this.selectionBoxEl.style.height = `${height}px`;
+        return;
+      }
+
+      if (this.pointerMode === 'right' && this.rightDragStartWorld) {
+        const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+        if (!pt) return;
+        const worldSpan = Math.hypot(
+          pt.x - this.rightDragStartWorld.x,
+          pt.z - this.rightDragStartWorld.z,
+        );
+        if (worldSpan >= 4.0) {
+          this.rightDragLineActive = true;
+          const endPt: Vec2 = { x: pt.x, z: pt.z };
+          const facing = this.computePreviewFacing(
+            this.sim.getState(),
+            this.rightDragStartWorld,
+            endPt,
+          );
+          this.vfx.setFormationPreview(true, this.rightDragStartWorld, endPt, facing);
+          this.renderDirty = true;
+        } else if (this.rightDragLineActive) {
+          this.rightDragLineActive = false;
+          this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+          this.renderDirty = true;
         }
       }
     });
 
-    window.addEventListener('pointerup', (e) => {
-      if (e.button === 1 || this.isRotatingCam) {
-        this.isRotatingCam = false;
+    this.canvas.addEventListener('pointerup', (ev) => {
+      if (this.pointerMode === 'none') return;
+      const mode = this.pointerMode;
+      this.pointerMode = 'none';
+      if (this.canvas.hasPointerCapture(ev.pointerId)) {
+        this.canvas.releasePointerCapture(ev.pointerId);
       }
-      if (e.button === 0 && this.isDraggingBox) {
-        this.isDraggingBox = false;
-        this.selectionBoxEl.classList.add('hidden');
 
-        const dx = Math.abs(e.clientX - this.dragStartX);
-        const dy = Math.abs(e.clientY - this.dragStartY);
-        if (dx <= 6 && dy <= 6) {
-          // 点选编队
-          const hit = this.raycastTerrain(e.clientX, e.clientY);
-          if (hit) {
-            this.sim.selectSquadAt(hit.x, hit.z, e.shiftKey);
-            if (this.inspectMode) {
-              this.focusInspectOnSelected();
-            }
+      if (mode === 'left') {
+        this.selectionBoxEl.classList.add('hidden');
+        if (this.pointerMovedDist <= 8) {
+          const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+          if (pt) {
+            this.sim.selectSquadAt(pt.x, pt.z, ev.shiftKey);
           }
         } else {
-          // 屏幕矩形框选所有落在框内的明军编队
-          const minSx = Math.min(this.dragStartX, e.clientX);
-          const maxSx = Math.max(this.dragStartX, e.clientX);
-          const minSy = Math.min(this.dragStartY, e.clientY);
-          const maxSy = Math.max(this.dragStartY, e.clientY);
+          const left = Math.min(this.pointerStartX, ev.clientX);
+          const right = Math.max(this.pointerStartX, ev.clientX);
+          const top = Math.min(this.pointerStartY, ev.clientY);
+          const bottom = Math.max(this.pointerStartY, ev.clientY);
           const rect = this.canvas.getBoundingClientRect();
-          const picked: string[] = [];
-          const proj = new THREE.Vector3();
-          const state = this.sim.getState();
-
-          for (const sq of state.squads) {
-            if (sq.faction !== 'ming' || sq.aliveCount <= 0 || sq.evacuated) continue;
-            proj.set(sq.centerX, sq.centerY + 1.0, sq.centerZ).project(this.camera);
-            if (proj.z > 1) continue;
-            const sx = rect.left + ((proj.x + 1) * 0.5) * rect.width;
-            const sy = rect.top + ((1 - proj.y) * 0.5) * rect.height;
-            if (sx >= minSx && sx <= maxSx && sy >= minSy && sy <= maxSy) {
-              picked.push(sq.id);
+          const tmpVec = new THREE.Vector3();
+          const selectedIds: string[] = [];
+          for (const sq of this.sim.getState().squads) {
+            if (sq.faction !== 'ming' || !sq.isVanguardPlayer || sq.aliveCount <= 0) continue;
+            tmpVec.set(sq.centerX, sq.centerY + 1.0, sq.centerZ).project(this.camera);
+            if (tmpVec.z > 1) continue;
+            const sx = rect.left + (tmpVec.x * 0.5 + 0.5) * rect.width;
+            const sy = rect.top + (-tmpVec.y * 0.5 + 0.5) * rect.height;
+            if (sx >= left && sx <= right && sy >= top && sy <= bottom) {
+              selectedIds.push(sq.id);
             }
           }
-          this.sim.selectSquads(picked, e.shiftKey);
+          if (selectedIds.length > 0 || !ev.shiftKey) {
+            this.sim.selectSquads(selectedIds, ev.shiftKey);
+          }
+        }
+        this.refreshHudNow();
+      } else if (mode === 'right') {
+        const startWorld = this.rightDragStartWorld;
+        const wasLine = this.rightDragLineActive;
+        this.rightDragStartWorld = null;
+        this.rightDragLineActive = false;
+        this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+
+        const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+        if (pt) {
+          if (wasLine && startWorld && Math.hypot(pt.x - startWorld.x, pt.z - startWorld.z) >= 4.0) {
+            this.sim.issueMoveLine(startWorld, { x: pt.x, z: pt.z });
+          } else {
+            this.sim.issueMove(pt.x, pt.z);
+          }
+          this.refreshHudNow();
         }
       }
     });
 
     this.canvas.addEventListener(
       'wheel',
-      (e) => {
-        e.preventDefault();
-        const factor = e.deltaY > 0 ? 1.1 : 0.91;
-        const minDist = this.inspectMode ? 2.8 : 5.5;
-        this.camGoalDist = Math.max(minDist, Math.min(78, this.camGoalDist * factor));
-        if (!this.inspectMode) {
-          // 缩近时自然压低倾角便于看清盔甲与兵器，拉远时抬高俯视战局
-          const t = (this.camGoalDist - 5.5) / (78 - 5.5);
-          this.camGoalPitch = 0.36 + t * 0.62;
-        }
+      (ev) => {
+        ev.preventDefault();
+        const factor = 1 + Math.sign(ev.deltaY) * 0.1;
+        this.camDist = Math.max(4.2, Math.min(185, this.camDist * factor));
+        this.updateCameraTransform();
       },
       { passive: false },
     );
+
+    window.addEventListener('keydown', (ev) => {
+      if (
+        ev.target instanceof HTMLInputElement ||
+        ev.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA') {
+        ev.preventDefault();
+        this.sound.unlock();
+        this.sim.selectAllMingSquads();
+        this.refreshHudNow();
+        return;
+      }
+
+      this.keysDown.add(ev.code);
+
+      if (ev.code.startsWith('Digit') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const num = Number(ev.code.slice(5));
+        if (num >= 1 && num <= 9) {
+          this.sound.unlock();
+          const playerSquads = this.sim
+            .getState()
+            .squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+          const targetSq = playerSquads[num - 1];
+          if (targetSq) {
+            this.sim.selectSquads([targetSq.id], ev.shiftKey);
+            const now = performance.now();
+            if (this.lastDigitKey === ev.code && now - this.lastDigitTime < 360) {
+              this.exitInspectIfActive();
+              this.focusWorld(targetSq.centerX, targetSq.centerZ, Math.min(this.camDist, 72));
+            }
+            this.lastDigitKey = ev.code;
+            this.lastDigitTime = now;
+            this.refreshHudNow();
+          }
+          return;
+        }
+      }
+
+      switch (ev.code) {
+        case 'Space':
+          ev.preventDefault();
+          this.sound.unlock();
+          this.sim.togglePause();
+          this.refreshHudNow();
+          break;
+        case 'KeyH':
+          this.sound.unlock();
+          this.sim.issueCommand('HOLD_FORMATION');
+          this.refreshHudNow();
+          break;
+        case 'KeyM':
+          this.sound.unlock();
+          this.sim.issueCommand('MOVE');
+          this.refreshHudNow();
+          break;
+        case 'KeyS':
+          if (!ev.ctrlKey && !ev.metaKey) {
+            this.sound.unlock();
+            this.sim.issueCommand('STOP');
+            this.refreshHudNow();
+          }
+          break;
+        case 'KeyR':
+          this.sound.unlock();
+          this.sim.issueCommand('WITHDRAW');
+          this.refreshHudNow();
+          break;
+        case 'KeyV':
+          this.sound.unlock();
+          this.toggleInspectMode();
+          break;
+        case 'KeyF':
+          this.exitInspectIfActive();
+          this.focusWorld(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z, 84);
+          break;
+        case 'KeyG':
+          this.exitInspectIfActive();
+          this.focusWorld(0, -18, 98);
+          break;
+        case 'KeyB':
+          this.exitInspectIfActive();
+          this.focusWorld(WORLD.campCenter.x, WORLD.campCenter.z, 88);
+          break;
+      }
+    });
+
+    window.addEventListener('keyup', (ev) => {
+      this.keysDown.delete(ev.code);
+    });
+
+    window.addEventListener('blur', () => {
+      this.keysDown.clear();
+    });
   }
 
   private updateCameraControls(dt: number): void {
-    if (this.inspectMode) {
-      // 审模模式缓缓围绕目标旋转，同时跟随目标士兵移动
-      this.camGoalYaw += dt * 0.24;
-      const state = this.sim.getState();
-      let s: SoldierSnapshot | undefined;
-      if (this.inspectFocusType) {
-        s = state.soldiers.find((u) => u.alive && u.unitType === this.inspectFocusType);
-      } else {
-        const sel = state.squads.find((sq) => sq.selected && sq.aliveCount > 0);
-        s = sel
-          ? state.soldiers.find((u) => u.alive && u.squadId === sel.id)
-          : state.soldiers.find((u) => u.alive && u.faction === 'ming');
-      }
-      if (s) {
-        this.camGoalTarget.set(s.x, s.y + 1.05, s.z);
-      }
-    } else {
-      const panSpeed = (18 + this.camDist * 0.65) * dt;
-      let fwd = 0;
-      let right = 0;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
-      if (this.keys.has('KeyS') && !this.keys.has('ShiftLeft') && !this.keys.has('ShiftRight')) fwd -= 1;
-      if (this.keys.has('ArrowDown')) fwd -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) right += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) right -= 1;
+    const panSpeed = (0.65 * this.camDist + 16) * dt;
+    const rotSpeed = 1.45 * dt;
+    let moved = false;
 
-      if (this.keys.has('KeyQ')) this.camGoalYaw += 1.35 * dt;
-      if (this.keys.has('KeyE')) this.camGoalYaw -= 1.35 * dt;
-
-      if (fwd !== 0 || right !== 0) {
-        const len = Math.hypot(fwd, right) || 1;
-        fwd /= len;
-        right /= len;
-        const sinY = Math.sin(this.camYaw);
-        const cosY = Math.cos(this.camYaw);
-        // 相机朝向水平向量为 (-sinY, -cosY)
-        const moveX = (-sinY * fwd + cosY * right) * panSpeed;
-        const moveZ = (-cosY * fwd - sinY * right) * panSpeed;
-        const nx = Math.max(-WORLD.half + 8, Math.min(WORLD.half - 8, this.camGoalTarget.x + moveX));
-        const nz = Math.max(-WORLD.half + 8, Math.min(WORLD.half - 8, this.camGoalTarget.z + moveZ));
-        this.camGoalTarget.set(nx, sampleTerrainHeight(nx, nz), nz);
-      }
+    if (this.keysDown.has('KeyQ')) {
+      this.camYaw += rotSpeed;
+      moved = true;
+    }
+    if (this.keysDown.has('KeyE')) {
+      this.camYaw -= rotSpeed;
+      moved = true;
     }
 
-    const damp = 1 - Math.exp(-dt * 8.5);
-    this.updateCameraTransform(damp);
+    let fwd = 0;
+    let right = 0;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) fwd += 1;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) fwd -= 1;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) right += 1;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) right -= 1;
+
+    if (!this.inspectMode && (fwd !== 0 || right !== 0)) {
+      const len = Math.hypot(fwd, right);
+      fwd /= len;
+      right /= len;
+      const forwardX = -Math.sin(this.camYaw);
+      const forwardZ = -Math.cos(this.camYaw);
+      const rightX = Math.cos(this.camYaw);
+      const rightZ = -Math.sin(this.camYaw);
+
+      const nx = Math.max(
+        -162,
+        Math.min(162, this.camTarget.x + (forwardX * fwd + rightX * right) * panSpeed),
+      );
+      const nz = Math.max(
+        -162,
+        Math.min(162, this.camTarget.z + (forwardZ * fwd + rightZ * right) * panSpeed),
+      );
+      this.camTarget.set(nx, sampleTerrainHeight(nx, nz), nz);
+      moved = true;
+    }
+
+    if (moved) {
+      this.updateCameraTransform();
+    }
   }
 
-  private updateCameraTransform(alpha: number): void {
-    this.camTarget.lerp(this.camGoalTarget, alpha);
-    this.camYaw += (this.camGoalYaw - this.camYaw) * alpha;
-    this.camPitch += (this.camGoalPitch - this.camPitch) * alpha;
-    this.camDist += (this.camGoalDist - this.camDist) * alpha;
+  private syncVisuals(state: SimulationState, dt: number, forceHud = false): void {
+    this.env.update(state.timeSec);
+    this.env.applyStageAtmosphere(
+      state.battleStage,
+      state.windSandIntensity,
+      state.nightTorchIntensity,
+      {
+        scene: this.scene,
+        skyMat: this.skyMat,
+        sunLight: this.sunLight,
+        hemiLight: this.hemiLight,
+        rimLight: this.rimLight,
+      },
+    );
 
-    const horiz = Math.cos(this.camPitch) * this.camDist;
-    const vert = Math.sin(this.camPitch) * this.camDist;
-    const cx = this.camTarget.x + Math.sin(this.camYaw) * horiz;
-    const cz = this.camTarget.z + Math.cos(this.camYaw) * horiz;
-    const groundY = sampleTerrainHeight(cx, cz);
-    const cy = Math.max(groundY + 1.2, this.camTarget.y + vert);
+    let hiddenSoldierId: string | null = null;
+    if (this.inspectMode) {
+      let hero = this.inspectRigState
+        ? state.soldiers.find(
+            (s) => s.id === this.inspectRigState?.soldierId && s.alive,
+          ) ?? null
+        : null;
+      if (!hero) {
+        hero = this.pickInspectSoldier(state, this.inspectForcedUnitType);
+      }
+      if (hero) {
+        const rigState = this.ensureInspectHeroRig(hero.unitType, hero.id);
+        updateSoldierRig(rigState.rig, hero, dt);
+        hiddenSoldierId = hero.id;
+        this.camTarget.set(hero.x, hero.y + 1.1, hero.z);
+        this.updateCameraTransform();
+      } else if (this.inspectRigState) {
+        this.inspectRigState.rig.root.visible = false;
+      }
+    } else if (this.inspectRigState) {
+      this.inspectRigState.rig.root.visible = false;
+    }
 
-    this.camera.position.set(cx, cy, cz);
-    this.camera.lookAt(this.camTarget);
-    this.audio.updateListener(this.camTarget.x, this.camTarget.z);
+    this.armyRenderer.update(state.soldiers, hiddenSoldierId);
+    this.vfx.spawnFromEvents(state.events);
+    this.vfx.update(dt, state, this.camera.position);
+
+    this.sound.updateListener(this.camera.position.x, this.camera.position.z);
+    this.sound.setWindIntensity(state.windSandIntensity);
+    this.sound.playEvents(state.events);
+
+    this.hud.update(state, this.camera, { fps: this.fpsAvg, tier: this.tier }, forceHud);
   }
 
-  private updateClickPulse(dt: number): void {
-    if (!this.clickPulseMesh.visible) return;
-    this.clickPulseAge += dt;
-    const dur = 0.65;
-    if (this.clickPulseAge >= dur) {
-      this.clickPulseMesh.visible = false;
+  private refreshHudNow(): void {
+    this.renderDirty = true;
+    this.hud.update(
+      this.sim.getState(),
+      this.camera,
+      { fps: this.fpsAvg, tier: this.tier },
+      true,
+    );
+  }
+
+  private loop = (now: number): void => {
+    this.rafId = window.requestAnimationFrame(this.loop);
+    const rawDt = (now - this.lastFrameTime) / 1000;
+    this.lastFrameTime = now;
+
+    if (rawDt > 0.002 && rawDt < 0.25) {
+      const instFps = 1 / rawDt;
+      this.fpsAvg = this.fpsAvg * 0.9 + instFps * 0.1;
+    }
+
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    this.updateCameraControls(dt);
+    const cur = this.sim.getState();
+    if (cur.paused && !this.renderDirty) {
       return;
     }
-    const t = this.clickPulseAge / dur;
-    this.clickPulseMesh.scale.setScalar(0.5 + t * 2.4);
-    const mat = this.clickPulseMesh.material as THREE.MeshBasicMaterial;
-    mat.opacity = (1 - t) * 0.85;
-  }
 
-  private readonly loop = (now: number): void => {
-    this.rafId = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTs) / 1000));
-    this.lastFrameTs = now;
-
-    // 1. 推演模拟与消费事件
     const state = this.sim.step(dt);
-    if (state.events.length > 0) {
-      this.vfx.spawnFromEvents(state.events);
-      this.audio.playEvents(state.events);
-    }
-
-    // 2. 更新环境风摆、骨骼动画、VFX、相机与 HUD
-    this.env.update(state.timeSec);
-    this.syncSoldiers(state, dt);
-    this.vfx.update(dt, state);
-    this.updateClickPulse(dt);
-    this.updateCameraControls(dt);
-
-    const viewSpan = Math.max(18, Math.min(72, this.camDist * 1.15));
-    this.hud.update(state, {
-      x: this.camTarget.x,
-      z: this.camTarget.z,
-      viewWidth: viewSpan * this.camera.aspect,
-      viewHeight: viewSpan,
-      yaw: this.camYaw,
-    });
-
+    this.syncVisuals(state, dt, false);
     this.renderer.render(this.scene, this.camera);
+    this.renderDirty = false;
   };
 
-  /** 暴露只读与视角验收接口，便于浏览器实机核验三类精细建模与战斗状态 */
-  private exposeDebugHandle(): void {
-    (window as unknown as Record<string, unknown>).__SARHU_DEMO__ = {
+  private installDebugApi(): void {
+    window.__SARHU_DEMO__ = {
       getState: () => this.sim.getState(),
-      getLoadedGlbs: () => this.glbRegistry.getLoadedModelNames(),
+      getFps: () => Math.round(this.fpsAvg * 10) / 10,
+      getTier: () => this.tier,
+      setTier: (tier: PerformanceTier) => this.setTier(tier, true),
+      setCamera: (x: number, z: number, dist?: number, yaw?: number, pitch?: number) => {
+        this.exitInspectIfActive();
+        if (yaw !== undefined) this.camYaw = yaw;
+        if (pitch !== undefined) this.camPitch = Math.max(0.24, Math.min(1.38, pitch));
+        this.focusWorld(x, z, dist);
+      },
       setInspectUnit: (unitType: UnitType | null) => {
-        if (unitType) {
-          this.setInspectMode(true, unitType);
-          this.updateCameraTransform(1);
-        } else {
-          this.setInspectMode(false);
-          this.updateCameraTransform(1);
+        if (unitType === null) {
+          this.exitInspectIfActive();
+          return false;
         }
+        return this.toggleInspectMode(unitType);
       },
-      setCamera: (x: number, z: number, dist = 36, pitch = 0.78, yaw = -0.62) => {
-        this.inspectMode = false;
-        this.hud.setInspectMode(false);
-        this.camGoalTarget.set(x, sampleTerrainHeight(x, z), z);
-        this.camGoalDist = dist;
-        this.camGoalPitch = pitch;
-        this.camGoalYaw = yaw;
-        this.updateCameraTransform(1);
+      selectAllVanguard: () => {
+        this.sim.selectAllMingSquads();
+        this.refreshHudNow();
       },
-      selectSquads: (ids: string[]) => this.sim.selectSquads(ids, false),
-      issueCommand: (cmd: SquadCommand) => this.handleCommand(cmd),
       fastForward: (seconds: number) => {
-        const steps = Math.max(1, Math.round(seconds / 0.05));
+        const wasPaused = this.sim.getState().paused;
+        if (wasPaused) this.sim.setPaused(false);
+        const steps = Math.max(1, Math.round(Math.max(0, seconds) / 0.05));
         let st = this.sim.getState();
         for (let i = 0; i < steps; i++) {
           st = this.sim.step(0.05);
-          if (st.events.length > 0) this.vfx.spawnFromEvents(st.events);
-          this.vfx.update(0.05, st);
+          if (st.outcome !== 'ONGOING') break;
         }
-        this.syncSoldiers(st, 0.05);
+        if (wasPaused) this.sim.setPaused(true);
+        st = this.sim.getState();
+        this.syncVisuals(st, 0.05, true);
         this.renderer.render(this.scene, this.camera);
+        this.renderDirty = false;
         return st;
+      },
+      setPaused: (paused: boolean) => {
+        this.sim.setPaused(paused);
+        this.refreshHudNow();
+      },
+      restart: () => {
+        this.restartBattle();
       },
     };
   }
