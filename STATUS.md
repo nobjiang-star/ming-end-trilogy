@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-11-23 09:53（Asia/Shanghai，UTC+8）
+更新时间：2026-11-23 11:50（Asia/Shanghai，UTC+8）
 
 ## 已核实
 
@@ -20,8 +20,14 @@
 
 - 2026-11-23 02:41–03:12 经用户拍板授权开工首张切片「萨尔浒山留营受攻」3D 可玩交战 Demo（ADR-017），由 4 位专职 Agent 并行完成明史审校文案、高分段 PBR 雕塑建模与 160×160 辽东山营地形、零耦合 RTS 编队/士气/撤离模拟引擎、Web Audio 空间战场音效与原创明代刻本/舆图 HUD，总装于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)。已通过 `tsc --noEmit && vite build`、120s 无头仿真及 1440×900 浏览器两轮实机截图验收（控制台报错 0，已修复首轮火绳枪斜挎带外飘与窄屏 HUD 重叠）。已内置 `.glb` 热替换插槽（`public/models/`）。**正式 Steam 引擎、硬件档位、预算、正式游戏名与约 500 人口径仍保持未定**。
 
-- 2026-11-23 08:25–09:53 按用户正式拍板（ADR-018），已锁定 **Unity 6（`6000.6.10f1`）+ URP 3D** 为 Steam Desktop 正式开发引擎，本机已安装官方 Unity CLI 1.0.1 与 Unity Editor `6000.6.10f1` 并激活免费 Unity Personal 许可；正式工程位于 [unity/SarhuCamp/](./unity/SarhuCamp/)（含正式场景 `Assets/_Project/Scenes/SarhuCampBattle.unity`、URP 视觉基线与 M1「萨尔浒山留营受攻」完整可玩垂直切片）。编译 `0 errors / 0 warnings`，Play Mode 实机验收 `0` Console Errors、4312 个 Renderer 零 `Default-Material` / 零粉红 Shader，六轴视觉评分全项 ≥ 4/5，已完成独立桌面 Player 构建验证。**游戏正式名称、系列三部/五部、具体硬件档位、预算工时、约 500 人口径与实测性能、骑兵/炮兵可玩承诺仍保持未定**。
+- 2026-11-23 08:25–09:53 按用户正式拍板（ADR-018），已锁定 **Unity 6（`6000.6.10f1`）+ URP 3D** 为 Steam Desktop 正式开发引擎，本机已安装官方 Unity CLI 1.0.1 与 Unity Editor `6000.6.10f1` 并激活免费 Unity Personal 许可；正式工程位于 [unity/SarhuCamp/](./unity/SarhuCamp/)（含正式场景 `Assets/_Project/Scenes/SarhuCampBattle.unity`、URP 视觉基线与 M1 垂直切片，编译 `0 errors / 0 warnings`，已完成 macOS 构建验证）。
+- 2026-11-23 10:35–11:50 依用户试玩反馈通过并完成 **ADR-020（M2-Grand）**：
+  1. 已补齐第 4 轮雪寒山河与骑步兵种概念探索图包（`assets/concept/round4-pack/`，**6/6 原图全部落盘入库，含 `contact-sheet.png` 与 `review.md`，分别待审、未达生产条件**）；
+  2. 已将 Unity 6 正式工程（`unity/SarhuCamp/`）全面升级为 **`360×360` 辽东崇山峻岭、雪地与半封冻冰河双渡口大战场**（明确标注【审美复原变体/玩法改编】，不声称三月初一实测全雪或整军踏冰，无现代水库岸线）；
+  3. 已实装 **7 类骑步兵种共 19 支编队（332 人/骑，含 68 匹铰接四足无铠战马）**：明军可指挥 9 队 168 人/骑（3 长枪 + 2 刀牌 + 2 火绳鸟铳 + 2 无马铠辽东游骑，严禁贴「关宁铁骑」）vs 后金三波次 AI 10 队 164 人/骑（4 弓步 + 3 重甲长柄战刀先锋 + 3 无马铠游骑，毛缘盔遮发、弓刀互斥）；
+  4. 已实装右键按住拖拽拉阵型线（`IssueMoveLine`）、世界空间编队旗标、20 路 3D 空间战场/马蹄/冲锋音效、9 队紧凑刻本 HUD 与雪山冰河双渡口动态舆图小地图；
+  5. 已通过 Unity `6000.6.10f1` 编译（`0 errors / 0 warnings`）、120s 无头仿真（`2.161 ms/step`）、Play Mode 1440×900 实拍六轴视觉验收（Fix Pass 后全部 ≥ 4.5/5，6,565 个 Renderer `DefaultMats=0`、`BrokenOrNonURP=0`，Editor Play Mode 332 单位同屏实测 `~21.8 FPS`）及 macOS 独立桌面构建（`Build/SarhuCamp.app` 80.0 MB `Succeeded`）。**游戏正式名称、系列三部/五部、具体硬件档位、预算工时、约 500 人口径与炮兵可玩承诺仍保持未定**。
 
 ## 仍待完成
 
-- 下一步重点（M2 候选）：① 用图生 3D / Blender 雕塑导出 `.fbx`/`.glb` 高模角色与动作放入 `Resources/Models/` 替换程序化兵种；② 安装 `Windows` 构建模块以产出 Steam Windows 试玩包；③ 针对更大兵力规模开展分级实测压测，确认约 500 人口径；④ 推进 Steam 商店页资产、正式定名与明史顾问定装复核。
+- 外部高模 `.fbx`/`.glb` 资产导入热替换、`Windows` 构建模块与约 500 人跨档位性能实测、主菜单/设置壳层、第 4 轮概念图明史顾问复核及 Steam 商店筹备。

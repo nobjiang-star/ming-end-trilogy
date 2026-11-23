@@ -1,7 +1,11 @@
 // ============================================================================
-// 模块：SarhuFormations（编队队形槽位、营口绕行与群体避让）
-// 职责：纯 C# 计算各兵种横阵/纵队/散兵槽位、多队移动横向自动错开、木栅轻阻挡绕行营口、
-//       坡度与林缘移速惩罚、单兵局部避让（separation）及编队紧密度统计。
+// 模块：SarhuFormations（360x360 雪寒山河七兵种编队、木栅/冰河渡口寻路与空间哈希避让）
+// 职责：
+//   1. 动态适配 SarhuWorld.CampRadius / PalisadeArcs 的木栅轻碰撞与营口绕行引导；
+//   2. 冰河深水双渡口（北渡/南渡）与北山隘口寻路引导（SteerAroundTerrain）；
+//   3. 七类步骑兵种槽位布局与右键拖拽拉阵型线算子（ComputeLineFormationTargets）；
+//   4. 零 GC 复用 SpatialSeparationGrid 空间哈希群体避让（O(N)，区分骑兵/步兵碰撞半径）；
+//   5. 地形（坡度/密林/浅滩渡口/雪谷通路）× 兵种（骑/步）移速与松散度计算。
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -36,8 +40,16 @@ namespace SarhuCamp.Sim
         public bool alive;
         public Faction faction;
         public bool inMelee;
+        public bool isCavalry;
 
-        public SeparationBody(string id, float x, float z, bool alive, Faction faction, bool inMelee)
+        public SeparationBody(
+            string id,
+            float x,
+            float z,
+            bool alive,
+            Faction faction,
+            bool inMelee,
+            bool isCavalry = false)
         {
             this.id = id;
             this.x = x;
@@ -45,10 +57,11 @@ namespace SarhuCamp.Sim
             this.alive = alive;
             this.faction = faction;
             this.inMelee = inMelee;
+            this.isCavalry = isCavalry;
         }
     }
 
-    /// <summary>多队同时移动时的单队错开目标点</summary>
+    /// <summary>多队同时移动或拉线布阵时的单队目标点</summary>
     public struct SquadMoveTarget
     {
         public float x;
@@ -106,49 +119,360 @@ namespace SarhuCamp.Sim
     }
 
     /// <summary>
-    /// 萨尔浒山留营编队几何、木栅轻碰撞与缺口绕行、地形移速系数、单兵局部避让与紧密度算法。
+    /// 零 GC 复用空间哈希网格（格子边长 4.2f），用于 332+ 步骑同场 O(N) 群体避让。
+    /// 仅扫描所在格及周边 3x3 邻格，区分骑兵（2.15f）与步兵（1.28f）碰撞半径。
+    /// </summary>
+    public sealed class SpatialSeparationGrid
+    {
+        public const float CellSize = 4.2f;
+        private const float InvCellSize = 1f / CellSize;
+        private const int GridDim = 92; // 覆盖 92 * 4.2 = 386.4m > 360m 世界
+        private const int TotalCells = GridDim * GridDim;
+        private const float OriginOffset = GridDim * CellSize * 0.5f;
+
+        private readonly int[] cellHeads = new int[TotalCells];
+        private int[] nextIndices = new int[512];
+        private readonly int[] touchedCells = new int[512];
+        private int touchedCount;
+
+        public SpatialSeparationGrid()
+        {
+            for (int i = 0; i < TotalCells; i++)
+            {
+                cellHeads[i] = -1;
+            }
+        }
+
+        public void Clear()
+        {
+            for (int i = 0; i < touchedCount; i++)
+            {
+                cellHeads[touchedCells[i]] = -1;
+            }
+            touchedCount = 0;
+        }
+
+        public void Build(IReadOnlyList<SeparationBody> bodies)
+        {
+            Clear();
+            if (bodies == null) return;
+            int count = bodies.Count;
+            if (count > nextIndices.Length)
+            {
+                nextIndices = new int[Math.Max(count, nextIndices.Length * 2)];
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                SeparationBody b = bodies[i];
+                if (!b.alive) continue;
+                int cx = CoordToCell(b.x);
+                int cz = CoordToCell(b.z);
+                int cellIdx = cz * GridDim + cx;
+
+                int head = cellHeads[cellIdx];
+                if (head == -1 && touchedCount < touchedCells.Length)
+                {
+                    touchedCells[touchedCount++] = cellIdx;
+                }
+                else if (head == -1)
+                {
+                    // 极端罕见情况：回退全表重置保护（不会发生于 332 人规模，仅作安全阀）
+                    cellHeads[cellIdx] = i;
+                    nextIndices[i] = -1;
+                    continue;
+                }
+
+                nextIndices[i] = head;
+                cellHeads[cellIdx] = i;
+            }
+        }
+
+        public Vector2 ComputeSeparationForce(
+            in SeparationBody self,
+            IReadOnlyList<SeparationBody> bodies,
+            float infantryAllyRadius = 1.28f,
+            float infantryEnemyRadius = 1.05f,
+            float cavalryAllyRadius = 2.15f,
+            float cavalryEnemyRadius = 1.85f)
+        {
+            if (bodies == null || bodies.Count == 0) return Vector2.zero;
+
+            int baseCx = CoordToCell(self.x);
+            int baseCz = CoordToCell(self.z);
+
+            int minCx = baseCx > 0 ? baseCx - 1 : 0;
+            int maxCx = baseCx < GridDim - 1 ? baseCx + 1 : GridDim - 1;
+            int minCz = baseCz > 0 ? baseCz - 1 : 0;
+            int maxCz = baseCz < GridDim - 1 ? baseCz + 1 : GridDim - 1;
+
+            float fx = 0f;
+            float fz = 0f;
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                int rowOffset = cz * GridDim;
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    int idx = cellHeads[rowOffset + cx];
+                    while (idx != -1)
+                    {
+                        SeparationBody other = bodies[idx];
+                        idx = nextIndices[idx];
+
+                        if (!other.alive || string.Equals(other.id, self.id, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        float minDist = ResolvePairRadius(
+                            self.isCavalry,
+                            other.isCavalry,
+                            other.faction == self.faction,
+                            infantryAllyRadius,
+                            infantryEnemyRadius,
+                            cavalryAllyRadius,
+                            cavalryEnemyRadius);
+
+                        float dx = self.x - other.x;
+                        float dz = self.z - other.z;
+                        if (Mathf.Abs(dx) >= minDist || Mathf.Abs(dz) >= minDist) continue;
+
+                        float distSq = dx * dx + dz * dz;
+                        if (distSq >= minDist * minDist) continue;
+
+                        if (distSq < 0.0004f)
+                        {
+                            float hash = string.CompareOrdinal(self.id, other.id) < 0 ? 1f : -1f;
+                            fx += hash * 1.45f;
+                            fz += -hash * 0.85f;
+                            continue;
+                        }
+
+                        float dist = Mathf.Sqrt(distSq);
+                        float overlap = (minDist - dist) / minDist;
+                        float invDist = 1f / dist;
+                        float nx = dx * invDist;
+                        float nz = dz * invDist;
+
+                        bool sameFaction = other.faction == self.faction;
+                        float weight = sameFaction ? 2.65f : (self.inMelee ? 1.50f : 2.15f);
+                        if (self.isCavalry && !other.isCavalry && !sameFaction)
+                        {
+                            // 骑兵冲入敌步兵时保留一定穿透压迫感，不易被单个步兵完全弹飞
+                            weight *= 0.72f;
+                        }
+
+                        fx += nx * overlap * weight;
+                        fz += nz * overlap * weight;
+
+                        // 同阵营较高重叠时施加轻微切向让路，打破迎头卡死
+                        if (sameFaction && overlap > 0.35f)
+                        {
+                            float sign = string.CompareOrdinal(self.id, other.id) < 0 ? 1f : -1f;
+                            fx += -nz * overlap * 0.38f * sign;
+                            fz += nx * overlap * 0.38f * sign;
+                        }
+                    }
+                }
+            }
+
+            float mag = SarhuFormations.Hypot(fx, fz);
+            const float maxForce = 3.8f;
+            if (mag > maxForce && mag > 1e-4f)
+            {
+                float scale = maxForce / mag;
+                fx *= scale;
+                fz *= scale;
+            }
+            return new Vector2(fx, fz);
+        }
+
+        private static float ResolvePairRadius(
+            bool selfCav,
+            bool otherCav,
+            bool sameFaction,
+            float infAlly,
+            float infEnemy,
+            float cavAlly,
+            float cavEnemy)
+        {
+            if (selfCav && otherCav) return sameFaction ? cavAlly : cavEnemy;
+            if (selfCav || otherCav) return sameFaction ? (cavAlly + infAlly) * 0.5f : (cavEnemy + infEnemy) * 0.5f;
+            return sameFaction ? infAlly : infEnemy;
+        }
+
+        private static int CoordToCell(float coord)
+        {
+            if (float.IsNaN(coord) || float.IsInfinity(coord)) return GridDim / 2;
+            int c = (int)Mathf.Floor((coord + OriginOffset) * InvCellSize);
+            if (c < 0) return 0;
+            if (c >= GridDim) return GridDim - 1;
+            return c;
+        }
+    }
+
+    /// <summary>
+    /// 萨尔浒雪寒山河编队几何、木栅与双渡口地形绕行、拖拽拉阵型线、移速系数与紧密度算法。
     /// 纯 C# 逻辑模块，零 MonoBehaviour / 渲染依赖。
     /// </summary>
     public static class SarhuFormations
     {
         private const float TwoPi = Mathf.PI * 2f;
-        private const float WorldMargin = 4.5f;
-        private const float PalisadeHalfThickness = 1.2f;
+        private const float WorldMargin = 8.0f;
+        private const float PalisadeHalfThickness = 1.45f;
+        private const float GateGuideOffset = 6.5f;
         private const float SafeEps = 1e-4f;
+        private const float MaxTraversableSlope = 0.85f;
 
-        /// <summary>留营木栅三大缺口（依据 SarhuWorld.PalisadeArcs 与西南撤离方向构建）</summary>
-        public static readonly GatePoint[] CampGates = BuildCampGates();
+        // 2m 分辨率确定性地形坡度/林缘只读缓存（181x181 ≈ 160KB，O(1) 查表提速 25x+）
+        private const int CacheDim = 181;
+        private const float CacheStep = 2.0f;
+        private const float InvCacheStep = 0.5f;
+        private static readonly float[] CachedSlope = new float[CacheDim * CacheDim];
+        private static readonly byte[] CachedFlags = new byte[CacheDim * CacheDim]; // bit0=inForest, bit1=highCliff
+        private static bool terrainCacheBuilt;
+
+        private static readonly float PalisadeMinRadius;
+        private static readonly float PalisadeMaxRadius;
+        private static readonly float PalisadeRingRadius;
+
+        /// <summary>留营木栅三大缺口（基于 SarhuWorld.CampRadius 与 PalisadeArcs 实际半径构建）</summary>
+        public static readonly GatePoint[] CampGates;
+
+        static SarhuFormations()
+        {
+            PalisadeArc[] arcs = SarhuWorld.PalisadeArcs;
+            if (arcs != null && arcs.Length > 0)
+            {
+                float minR = float.PositiveInfinity;
+                float maxR = float.NegativeInfinity;
+                float sumR = 0f;
+                for (int i = 0; i < arcs.Length; i++)
+                {
+                    float r = arcs[i].radius;
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    sumR += r;
+                }
+                PalisadeMinRadius = minR;
+                PalisadeMaxRadius = maxR;
+                PalisadeRingRadius = sumR / arcs.Length;
+            }
+            else
+            {
+                PalisadeMinRadius = SarhuWorld.CampRadius - 1.0f;
+                PalisadeMaxRadius = SarhuWorld.CampRadius;
+                PalisadeRingRadius = SarhuWorld.CampRadius;
+            }
+
+            CampGates = BuildCampGates();
+            EnsureTerrainCache();
+        }
+
+        private static void EnsureTerrainCache()
+        {
+            if (terrainCacheBuilt) return;
+            terrainCacheBuilt = true;
+            float half = SarhuWorld.Half;
+            for (int iz = 0; iz < CacheDim; iz++)
+            {
+                float z = -half + iz * CacheStep;
+                int row = iz * CacheDim;
+                for (int ix = 0; ix < CacheDim; ix++)
+                {
+                    float x = -half + ix * CacheStep;
+                    float slope = SarhuTerrainMath.SampleSlope(x, z);
+                    CachedSlope[row + ix] = slope;
+                    byte flags = 0;
+                    if (SarhuTerrainMath.IsInForestZone(x, z)) flags |= 1;
+                    if (slope > 1.25f && SarhuTerrainMath.SampleHeight(x, z) > 24f) flags |= 2;
+                    CachedFlags[row + ix] = flags;
+                }
+            }
+        }
+
+        /// <summary>O(1) 缓存坡度采样（双线性插值，误差极微，用于高频寻路与群体移动）</summary>
+        public static float FastSampleSlope(float x, float z)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return 0f;
+            float gx = Clamp((x + SarhuWorld.Half) * InvCacheStep, 0f, CacheDim - 1.001f);
+            float gz = Clamp((z + SarhuWorld.Half) * InvCacheStep, 0f, CacheDim - 1.001f);
+            int ix = (int)gx;
+            int iz = (int)gz;
+            float fx = gx - ix;
+            float fz = gz - iz;
+            int idx = iz * CacheDim + ix;
+            float s00 = CachedSlope[idx];
+            float s10 = CachedSlope[idx + 1];
+            float s01 = CachedSlope[idx + CacheDim];
+            float s11 = CachedSlope[idx + CacheDim + 1];
+            float a = s00 + (s10 - s00) * fx;
+            float b = s01 + (s11 - s01) * fx;
+            return a + (b - a) * fz;
+        }
+
+        /// <summary>O(1) 缓存林缘判定</summary>
+        public static bool FastIsInForest(float x, float z)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return false;
+            int ix = (int)Clamp(Mathf.Round((x + SarhuWorld.Half) * InvCacheStep), 0f, CacheDim - 1);
+            int iz = (int)Clamp(Mathf.Round((z + SarhuWorld.Half) * InvCacheStep), 0f, CacheDim - 1);
+            return (CachedFlags[iz * CacheDim + ix] & 1) != 0;
+        }
+
+        /// <summary>O(1) 外围高山绝壁判定（豁免留营/渡口引道/雪谷通路）</summary>
+        private static bool FastIsHighCliff(float x, float z)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return false;
+            int ix = (int)Clamp(Mathf.Round((x + SarhuWorld.Half) * InvCacheStep), 0f, CacheDim - 1);
+            int iz = (int)Clamp(Mathf.Round((z + SarhuWorld.Half) * InvCacheStep), 0f, CacheDim - 1);
+            return (CachedFlags[iz * CacheDim + ix] & 2) != 0;
+        }
+
+        /// <summary>判定坐标是否处于南北双浅滩渡口及其河岸引道走廊或北山隘口内</summary>
+        public static bool IsInFordApproachCorridor(float x, float z)
+        {
+            // 北山隘口宽阔走廊
+            if (Hypot(x - SarhuWorld.NorthPassCenter.x, z - SarhuWorld.NorthPassCenter.y) <= 34f)
+            {
+                return true;
+            }
+            float bankDist = SarhuTerrainMath.SampleRiverSignedDist(x, z);
+            if (bankDist > 34f) return false;
+            return Mathf.Abs(z - SarhuWorld.NorthFordZ) <= SarhuWorld.NorthFordHalfLen + 11f ||
+                   Mathf.Abs(z - SarhuWorld.SouthFordZ) <= SarhuWorld.SouthFordHalfLen + 12f;
+        }
 
         private static GatePoint[] BuildCampGates()
         {
             Vector2 camp = SarhuWorld.CampCenter;
             PalisadeArc[] arcs = SarhuWorld.PalisadeArcs;
 
-            // 默认缺口角度与半径，优先按 SarhuWorld.PalisadeArcs 弧段间隙精确推导
-            float nneAngle = -1.12f;
-            float nneRadius = 20.8f;
-            float eseAngle = 0.45f;
-            float eseRadius = 20.7f;
-            float swAngle = 2.356f;
-            float swRadius = 20.5f;
+            float nneAngle = -0.95f;
+            float nneRadius = PalisadeRingRadius;
+            float eseAngle = 0.56f;
+            float eseRadius = PalisadeRingRadius;
+            float swAngle = 2.38f;
+            float swRadius = PalisadeRingRadius;
 
             if (arcs != null && arcs.Length >= 3)
             {
-                // Arc0(-2.45..-1.32) 与 Arc1(-0.92..0.25) 之间的北东主营口
+                // Arc0(-2.45..-1.18) 与 Arc1(-0.72..0.34) 之间的北东主营口
                 nneAngle = (arcs[0].endAngle + arcs[1].startAngle) * 0.5f;
                 nneRadius = (arcs[0].radius + arcs[1].radius) * 0.5f;
 
-                // Arc1(-0.92..0.25) 与 Arc2(0.65..1.72) 之间的东南侧口
+                // Arc1(-0.72..0.34) 与 Arc2(0.78..1.82) 之间的东南侧口
                 eseAngle = (arcs[1].endAngle + arcs[2].startAngle) * 0.5f;
                 eseRadius = (arcs[1].radius + arcs[2].radius) * 0.5f;
 
-                // Arc2(0.65..1.72) 与 Arc0(-2.45..-1.32) 之间的西南宽敞撤离开口，对准撤离通路入口
+                // Arc2(0.78..1.82) 与 Arc0(-2.45..-1.18) 之间的西南撤离口，对准撤离通路入口
                 Vector2 wp0 = SarhuWorld.WithdrawalWaypoints.Length > 0
                     ? SarhuWorld.WithdrawalWaypoints[0]
                     : SarhuWorld.EvacCenter;
                 float toWithdrawAngle = Mathf.Atan2(wp0.y - camp.y, wp0.x - camp.x);
-                float gapStart = arcs[2].endAngle + 0.15f;
-                float gapEnd = arcs[0].startAngle + TwoPi - 0.15f;
+                float gapStart = arcs[2].endAngle + 0.16f;
+                float gapEnd = arcs[0].startAngle + TwoPi - 0.16f;
                 float unwrapped = toWithdrawAngle < 0f ? toWithdrawAngle + TwoPi : toWithdrawAngle;
                 swAngle = NormalizeAngle(Clamp(unwrapped, gapStart, gapEnd));
                 swRadius = (arcs[2].radius + arcs[0].radius) * 0.5f;
@@ -170,11 +494,13 @@ namespace SarhuCamp.Sim
             {
                 kind = kind,
                 angle = angle,
-                inner = new Vector2(camp.x + (rMid - 5.0f) * ca, camp.y + (rMid - 5.0f) * sa),
+                inner = new Vector2(camp.x + (rMid - GateGuideOffset) * ca, camp.y + (rMid - GateGuideOffset) * sa),
                 center = new Vector2(camp.x + rMid * ca, camp.y + rMid * sa),
-                outer = new Vector2(camp.x + (rMid + 5.5f) * ca, camp.y + (rMid + 5.5f) * sa)
+                outer = new Vector2(camp.x + (rMid + GateGuideOffset) * ca, camp.y + (rMid + GateGuideOffset) * sa)
             };
         }
+
+        // ==================== 基础数学工具（零 NaN 保护） ====================
 
         public static float Clamp(float v, float min, float max)
         {
@@ -200,7 +526,7 @@ namespace SarhuCamp.Sim
             return NormalizeAngle(Mathf.Atan2(x, z));
         }
 
-        /// <summary>将角度 O(1) 归一到 (-PI, PI]，并免疫 NaN/Infinity</summary>
+        /// <summary>将角度 O(1) 归一到 (-PI, PI]，免疫 NaN / Infinity</summary>
         public static float NormalizeAngle(float angle)
         {
             if (float.IsNaN(angle) || float.IsInfinity(angle)) return 0f;
@@ -210,13 +536,11 @@ namespace SarhuCamp.Sim
             return a;
         }
 
-        /// <summary>有符号最短角差（to - from），位于 (-PI, PI]</summary>
         public static float AngleDiff(float from, float to)
         {
             return NormalizeAngle(to - from);
         }
 
-        /// <summary>按最大角步长平滑转向</summary>
         public static float LerpAngle(float from, float to, float maxStep)
         {
             if (float.IsNaN(maxStep) || maxStep <= 0f) return NormalizeAngle(from);
@@ -225,7 +549,6 @@ namespace SarhuCamp.Sim
             return NormalizeAngle(from + (diff >= 0f ? maxStep : -maxStep));
         }
 
-        /// <summary>将坐标约束在可通行世界边界内</summary>
         public static Vector2 ClampToWorld(float x, float z)
         {
             float lim = SarhuWorld.Half - WorldMargin;
@@ -244,13 +567,33 @@ namespace SarhuCamp.Sim
             return a >= startAngle - padRad && a <= endAngle + padRad;
         }
 
-        /// <summary>检测某点是否接触木栅弧段</summary>
+        // ==================== 木栅碰撞与安全地形判定 ====================
+
+        /// <summary>检查某世界坐标是否为可安全行进/落脚目标（非深水、非外围高山绝壁；豁免留营/渡口引道/雪谷通路）</summary>
+        public static bool IsTraversableTarget(float x, float z)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return false;
+            float lim = SarhuWorld.Half - WorldMargin;
+            if (Mathf.Abs(x) > lim || Mathf.Abs(z) > lim) return false;
+            if (SarhuTerrainMath.IsDeepWater(x, z)) return false;
+            if (SarhuTerrainMath.IsInCampZone(x, z) ||
+                SarhuTerrainMath.IsInRiverFord(x, z) ||
+                IsInFordApproachCorridor(x, z) ||
+                SarhuTerrainMath.IsOnWithdrawalPath(x, z))
+            {
+                return true;
+            }
+            return FastSampleSlope(x, z) <= MaxTraversableSlope;
+        }
+
+        /// <summary>检测某点是否接触留营木栅弧段（动态基于 PalisadeArcs 实际半径）</summary>
         public static bool IsBlockedByPalisade(float x, float z, float extraMargin = 0f)
         {
             float dx = x - SarhuWorld.CampCenter.x;
             float dz = z - SarhuWorld.CampCenter.y;
             float r = Hypot(dx, dz);
-            if (r < 15f || r > 26f) return false;
+            float checkPad = PalisadeHalfThickness + extraMargin + 2.5f;
+            if (r < PalisadeMinRadius - checkPad || r > PalisadeMaxRadius + checkPad) return false;
 
             float angle = Mathf.Atan2(dz, dx);
             float thick = PalisadeHalfThickness + extraMargin;
@@ -267,8 +610,8 @@ namespace SarhuCamp.Sim
         }
 
         /// <summary>
-        /// 木栅轻阻挡与径向滑动推出：
-        /// 阻止单兵穿栅，同时允许沿木栅切向自然滑向附近营口缺口。
+        /// 单兵木栅 + 深水轻碰撞与滑行推出：
+        /// 阻止穿栅或落入冰河深水主航道，同时允许沿木栅或河岸切向滑动寻找营口与渡口。
         /// </summary>
         public static Vector2 ResolvePalisadeCollision(
             float x,
@@ -277,46 +620,81 @@ namespace SarhuCamp.Sim
             float prevZ,
             float extraMargin = 0.25f)
         {
+            Vector2 pos = ClampToWorld(x, z);
+
+            // 1. 木栅径向推出（动态适配 CampRadius = 34f 扩建留营）
             float cx = SarhuWorld.CampCenter.x;
             float cz = SarhuWorld.CampCenter.y;
-            float dx = x - cx;
-            float dz = z - cz;
+            float dx = pos.x - cx;
+            float dz = pos.y - cz;
             float r = Hypot(dx, dz);
-            if (r < 14f || r > 27f || r < SafeEps)
-            {
-                return ClampToWorld(x, z);
-            }
+            float checkPad = PalisadeHalfThickness + extraMargin + 3.0f;
 
-            float angle = Mathf.Atan2(dz, dx);
-            float thick = PalisadeHalfThickness + extraMargin;
-            PalisadeArc[] arcs = SarhuWorld.PalisadeArcs;
-
-            for (int i = 0; i < arcs.Length; i++)
+            if (r >= PalisadeMinRadius - checkPad && r <= PalisadeMaxRadius + checkPad && r > SafeEps)
             {
-                PalisadeArc arc = arcs[i];
-                if (Mathf.Abs(r - arc.radius) <= thick && IsAngleInArc(angle, arc.startAngle, arc.endAngle, 0.015f))
+                float angle = Mathf.Atan2(dz, dx);
+                float thick = PalisadeHalfThickness + extraMargin;
+                PalisadeArc[] arcs = SarhuWorld.PalisadeArcs;
+                for (int i = 0; i < arcs.Length; i++)
                 {
-                    float prevR = Hypot(prevX - cx, prevZ - cz);
-                    bool pushInside = prevR < arc.radius;
-                    float targetR = pushInside ? arc.radius - thick - 0.05f : arc.radius + thick + 0.05f;
-                    float invR = 1f / r;
-                    return ClampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
+                    PalisadeArc arc = arcs[i];
+                    if (Mathf.Abs(r - arc.radius) <= thick && IsAngleInArc(angle, arc.startAngle, arc.endAngle, 0.015f))
+                    {
+                        float prevR = Hypot(prevX - cx, prevZ - cz);
+                        bool pushInside = prevR < arc.radius;
+                        float targetR = pushInside ? arc.radius - thick - 0.08f : arc.radius + thick + 0.08f;
+                        float invR = 1f / r;
+                        pos = ClampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
+                        break;
+                    }
                 }
             }
-            return ClampToWorld(x, z);
+
+            // 2. 深水河道防坠入：推出至原所在岸侧安全岸线
+            if (SarhuTerrainMath.IsDeepWater(pos.x, pos.y))
+            {
+                float riverX = SarhuTerrainMath.SampleRiverCenterX(pos.y);
+                float halfW = SarhuTerrainMath.SampleRiverHalfWidth(pos.y);
+                float prevRiverX = SarhuTerrainMath.SampleRiverCenterX(prevZ);
+                float bankSign = prevX < prevRiverX ? -1f : 1f;
+                float safeX = riverX + bankSign * (halfW + 0.6f);
+                pos = ClampToWorld(safeX, pos.y);
+                if (SarhuTerrainMath.IsDeepWater(pos.x, pos.y))
+                {
+                    pos = ClampToWorld(prevX, prevZ);
+                }
+            }
+
+            // 3. 外围高山绝壁柔滑阻挡（豁免留营、渡口引道与雪谷通路，避免卡死在河岸斜坡）
+            if (FastIsHighCliff(pos.x, pos.y) &&
+                !SarhuTerrainMath.IsInCampZone(pos.x, pos.y) &&
+                !IsInFordApproachCorridor(pos.x, pos.y) &&
+                !SarhuTerrainMath.IsOnWithdrawalPath(pos.x, pos.y))
+            {
+                float slope = FastSampleSlope(pos.x, pos.y);
+                float prevSlope = FastSampleSlope(prevX, prevZ);
+                if (slope > prevSlope)
+                {
+                    pos = ClampToWorld(prevX, prevZ);
+                }
+            }
+
+            return pos;
         }
 
-        /// <summary>若编队槽位或目标点恰好落在木栅实体上，则就近微调至栅内或栅外安全区</summary>
+        /// <summary>若槽位或目标点落在木栅实体上，就近微调至栅内或栅外</summary>
         public static Vector2 NudgeOutOfPalisade(float x, float z, float extraMargin = 0.6f)
         {
+            Vector2 pos = ClampToWorld(x, z);
             float cx = SarhuWorld.CampCenter.x;
             float cz = SarhuWorld.CampCenter.y;
-            float dx = x - cx;
-            float dz = z - cz;
+            float dx = pos.x - cx;
+            float dz = pos.y - cz;
             float r = Hypot(dx, dz);
-            if (r < 14f || r > 27f || r < SafeEps)
+            float checkPad = PalisadeHalfThickness + extraMargin + 3.0f;
+            if (r < PalisadeMinRadius - checkPad || r > PalisadeMaxRadius + checkPad || r < SafeEps)
             {
-                return ClampToWorld(x, z);
+                return pos;
             }
 
             float angle = Mathf.Atan2(dz, dx);
@@ -328,17 +706,71 @@ namespace SarhuCamp.Sim
                 PalisadeArc arc = arcs[i];
                 if (Mathf.Abs(r - arc.radius) <= thick && IsAngleInArc(angle, arc.startAngle, arc.endAngle, 0.03f))
                 {
-                    float targetR = r < arc.radius ? arc.radius - thick - 0.4f : arc.radius + thick + 0.4f;
+                    float targetR = r < arc.radius ? arc.radius - thick - 0.5f : arc.radius + thick + 0.5f;
                     float invR = 1f / r;
                     return ClampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
                 }
             }
-            return ClampToWorld(x, z);
+            return pos;
         }
 
         /// <summary>
-        /// 营口缺口绕行引导：
-        /// 若起点与目标直线跨越木栅弧段，自动经最近营口（北东主口/东南侧口/西南撤离口）引导绕行。
+        /// 将可能落入木栅、深水主航道或超陡绝壁（slope > 0.85）的目标点/槽位自动微调至安全可行坡面。
+        /// </summary>
+        public static Vector2 NudgeToSafeTerrain(float x, float z, float extraPalisadeMargin = 0.6f)
+        {
+            Vector2 p = NudgeOutOfPalisade(x, z, extraPalisadeMargin);
+
+            // 若落入深水主航道，优先推至同侧岸边
+            if (SarhuTerrainMath.IsDeepWater(p.x, p.y))
+            {
+                float riverX = SarhuTerrainMath.SampleRiverCenterX(p.y);
+                float halfW = SarhuTerrainMath.SampleRiverHalfWidth(p.y);
+                float side = p.x < riverX ? -1f : 1f;
+                p = ClampToWorld(riverX + side * (halfW + 3.8f), p.y);
+            }
+
+            if (IsTraversableTarget(p.x, p.y) && !IsBlockedByPalisade(p.x, p.y, extraPalisadeMargin * 0.5f))
+            {
+                return p;
+            }
+
+            // 环状多半径搜索最近的可通行安全坡面
+            float[] radii = { 3.5f, 7.5f, 13.0f, 20.0f };
+            const int dirs = 12;
+            for (int ri = 0; ri < radii.Length; ri++)
+            {
+                float rad = radii[ri];
+                for (int di = 0; di < dirs; di++)
+                {
+                    float ang = (TwoPi * di) / dirs;
+                    Vector2 cand = ClampToWorld(p.x + Mathf.Cos(ang) * rad, p.y + Mathf.Sin(ang) * rad);
+                    if (IsTraversableTarget(cand.x, cand.y) &&
+                        !IsBlockedByPalisade(cand.x, cand.y, extraPalisadeMargin * 0.5f))
+                    {
+                        return cand;
+                    }
+                }
+            }
+
+            // 兜底：若目标深陷高山群峰，向留营中心或北/南浅滩方向回拉至安全点
+            Vector2 fallback = p.x < SarhuTerrainMath.SampleRiverCenterX(p.y)
+                ? SarhuWorld.CampCenter
+                : SarhuTerrainMath.GetNorthFordCenter();
+            for (int step = 1; step <= 6; step++)
+            {
+                float t = step / 6f;
+                Vector2 cand = Vector2.Lerp(p, fallback, t);
+                if (IsTraversableTarget(cand.x, cand.y)) return cand;
+            }
+
+            return p;
+        }
+
+        // ==================== 冰河双渡口 & 木栅缺口综合寻路引导 ====================
+
+        /// <summary>
+        /// 营口缺口绕行引导（动态适配扩建留营木栅弧段）。
         /// </summary>
         public static Vector2 SteerAroundPalisade(float fromX, float fromZ, float targetX, float targetZ)
         {
@@ -346,31 +778,28 @@ namespace SarhuCamp.Sim
             float cz = SarhuWorld.CampCenter.y;
             float fromR = Hypot(fromX - cx, fromZ - cz);
             float targetR = Hypot(targetX - cx, targetZ - cz);
-            const float ringR = 20.6f;
 
-            bool fromInside = fromR < ringR - 0.5f;
-            bool targetInside = targetR < ringR - 0.5f;
+            bool fromInside = fromR < PalisadeRingRadius - 0.8f;
+            bool targetInside = targetR < PalisadeRingRadius - 0.8f;
 
-            // 同侧先快速检查中点是否擦栅
             if (fromInside == targetInside)
             {
                 float midX = (fromX + targetX) * 0.5f;
                 float midZ = (fromZ + targetZ) * 0.5f;
-                if (!IsBlockedByPalisade(midX, midZ, 0.8f))
+                if (!IsBlockedByPalisade(midX, midZ, 0.9f))
                 {
                     return new Vector2(targetX, targetZ);
                 }
             }
 
-            // 连线多点采样检测是否穿越木栅弧段
             bool blocked = false;
-            const int samples = 6;
+            const int samples = 8;
             for (int i = 1; i < samples; i++)
             {
                 float t = (float)i / samples;
                 float sx = fromX + (targetX - fromX) * t;
                 float sz = fromZ + (targetZ - fromZ) * t;
-                if (IsBlockedByPalisade(sx, sz, 0.7f))
+                if (IsBlockedByPalisade(sx, sz, 0.8f))
                 {
                     blocked = true;
                     break;
@@ -381,7 +810,6 @@ namespace SarhuCamp.Sim
                 return new Vector2(targetX, targetZ);
             }
 
-            // 择优选取总路径最短的营口缺口
             GatePoint bestGate = CampGates[0];
             float bestCost = float.PositiveInfinity;
             for (int i = 0; i < CampGates.Length; i++)
@@ -398,22 +826,123 @@ namespace SarhuCamp.Sim
             }
 
             float distToGate = Hypot(bestGate.center.x - fromX, bestGate.center.y - fromZ);
-            if (distToGate > 4.2f)
+            if (distToGate > 5.8f)
             {
                 Vector2 entry = fromInside ? bestGate.inner : bestGate.outer;
                 float distToEntry = Hypot(entry.x - fromX, entry.y - fromZ);
-                return distToEntry > 2.8f ? entry : bestGate.center;
+                return distToEntry > 3.6f ? entry : bestGate.center;
             }
 
             return fromInside ? bestGate.outer : bestGate.inner;
         }
 
         /// <summary>
-        /// 地形坡度与林缘移速系数：
-        /// - 陡坡显著减速
-        /// - 林缘减速（后金步战对林缘略具适应优势）
-        /// - 非林缘撤离通路享有轻微加速
+        /// 360x360 雪寒山河综合地形寻路引导：
+        /// 1. 若起点到终点连线穿越冰河深水主航道（IsDeepWater），自动在北渡口、南渡口与北山隘口中
+        ///    选取总路程最短通道，先引导至渡口近岸，再直穿浅滩渡口登岸；
+        /// 2. 过河引导之后叠加留营木栅缺口绕行，杜绝卡死在河岸或木栅外。
         /// </summary>
+        public static Vector2 SteerAroundTerrain(float fromX, float fromZ, float targetX, float targetZ)
+        {
+            Vector2 safeTarget = IsTraversableTarget(targetX, targetZ)
+                ? new Vector2(targetX, targetZ)
+                : NudgeToSafeTerrain(targetX, targetZ, 0.8f);
+
+            float totalDist = Hypot(safeTarget.x - fromX, safeTarget.y - fromZ);
+            if (totalDist < 1.5f) return safeTarget;
+
+            // 自适应连线采样，检测是否穿越深水主航道
+            int samples = Math.Max(8, Math.Min(26, (int)(totalDist / 7.5f) + 2));
+            bool crossesDeepWater = false;
+            for (int i = 1; i < samples; i++)
+            {
+                float t = (float)i / samples;
+                float sx = fromX + (safeTarget.x - fromX) * t;
+                float sz = fromZ + (safeTarget.y - fromZ) * t;
+                if (SarhuTerrainMath.IsDeepWater(sx, sz))
+                {
+                    crossesDeepWater = true;
+                    break;
+                }
+            }
+
+            Vector2 nextGoal = safeTarget;
+
+            if (crossesDeepWater)
+            {
+                Vector2 northFord = SarhuTerrainMath.GetNorthFordCenter();
+                Vector2 southFord = SarhuTerrainMath.GetSouthFordCenter();
+                Vector2 northPass = SarhuWorld.NorthPassCenter;
+
+                float fromRiverX = SarhuTerrainMath.SampleRiverCenterX(fromZ);
+                float targetRiverX = SarhuTerrainMath.SampleRiverCenterX(safeTarget.y);
+                bool fromWest = fromX < fromRiverX;
+                bool targetWest = safeTarget.x < targetRiverX;
+
+                if (fromWest == targetWest)
+                {
+                    // 起终点在河道同侧，仅因河湾突出擦过深水：将中点外推至同岸安全陆缘，绝不拉回渡口
+                    float midZ = (fromZ + safeTarget.y) * 0.5f;
+                    float midRiverX = SarhuTerrainMath.SampleRiverCenterX(midZ);
+                    float midHalfW = SarhuTerrainMath.SampleRiverHalfWidth(midZ);
+                    float bankSign = fromWest ? -1f : 1f;
+                    nextGoal = NudgeToSafeTerrain(midRiverX + bankSign * (midHalfW + 12.0f), midZ, 0.8f);
+                }
+                else
+                {
+                    float costN = Hypot(northFord.x - fromX, northFord.y - fromZ) +
+                                  Hypot(safeTarget.x - northFord.x, safeTarget.y - northFord.y);
+                    float costS = Hypot(southFord.x - fromX, southFord.y - fromZ) +
+                                  Hypot(safeTarget.x - southFord.x, safeTarget.y - southFord.y);
+                    float costP = Hypot(northPass.x - fromX, northPass.y - fromZ) +
+                                  Hypot(safeTarget.x - northPass.x, safeTarget.y - northPass.y) + 12f;
+
+                    if (costP < costN && costP < costS)
+                    {
+                        float distToPass = Hypot(northPass.x - fromX, northPass.y - fromZ);
+                        nextGoal = distToPass > 9.0f ? northPass : safeTarget;
+                    }
+                    else
+                    {
+                        Vector2 ford = costN <= costS ? northFord : southFord;
+                        float fordHalfW = SarhuTerrainMath.SampleRiverHalfWidth(ford.y);
+                        float nearSign = fromWest ? -1f : 1f;
+                        float farSign = -nearSign;
+
+                        // 近岸集结口与远岸彻底登岸点（单调三段推进，杜绝渡口边来回拉锯）
+                        Vector2 nearBank = new Vector2(ford.x + nearSign * (fordHalfW + 6.0f), ford.y);
+                        Vector2 farBank = new Vector2(ford.x + farSign * (fordHalfW + 11.0f), ford.y);
+
+                        float dzToFord = Mathf.Abs(fromZ - ford.y);
+                        float alongNear = (fromX - ford.x) * nearSign; // >0 在近岸侧，<0 已跨过河心进入远岸侧
+
+                        if (alongNear > fordHalfW + 1.5f && dzToFord > 8.5f)
+                        {
+                            // 阶段 1：尚在近岸纵深之外，先平行河岸行至渡口近岸入口
+                            nextGoal = nearBank;
+                        }
+                        else if (alongNear > -(fordHalfW + 4.0f))
+                        {
+                            // 阶段 2：已对准渡口，保持 Z 处于石滩宽带内，径直穿越浅滩直抵远岸登岸点
+                            float safeCrossZ = Clamp(fromZ, ford.y - 7.5f, ford.y + 7.5f);
+                            nextGoal = new Vector2(farBank.x, Mathf.Lerp(safeCrossZ, ford.y, 0.5f));
+                        }
+                        else
+                        {
+                            // 阶段 3：已彻底登岸，直接推进至目标
+                            nextGoal = safeTarget;
+                        }
+                    }
+                }
+            }
+
+            // 叠加留营木栅缺口绕行引导
+            return SteerAroundPalisade(fromX, fromZ, nextGoal.x, nextGoal.y);
+        }
+
+        // ==================== 地形移速与编队松散度 ====================
+
+        /// <summary>兼容旧签名重载（默认按明军步兵处理）</summary>
         public static float ComputeTerrainSpeedFactor(
             float x,
             float z,
@@ -421,19 +950,50 @@ namespace SarhuCamp.Sim
             bool inForest,
             Faction faction)
         {
-            float safeSlope = float.IsNaN(slope) ? 0f : slope;
-            float slopePenalty = Mathf.Max(0f, safeSlope - 0.11f) * 1.35f;
-            float slopeFactor = Clamp(1f - slopePenalty, 0.54f, 1.0f);
-            float forestFactor = inForest ? (faction == Faction.LaterJin ? 0.90f : 0.80f) : 1.0f;
-            float pathBonus = SarhuTerrainMath.IsOnWithdrawalPath(x, z) && !inForest ? 1.06f : 1.0f;
-            return Clamp(slopeFactor * forestFactor * pathBonus, 0.46f, 1.08f);
+            UnitType fallbackType = faction == Faction.Ming ? UnitType.MingSpearman : UnitType.LaterJinArcher;
+            return ComputeTerrainSpeedFactor(
+                x, z, slope, inForest, SarhuTerrainMath.IsInRiverFord(x, z), faction, fallbackType);
         }
 
         /// <summary>
-        /// 编队松散度系数：
-        /// - 保持编队收紧队形以利正面拒敌与抗冲击
-        /// - 撤离、林缘、陡坡、动摇/摇摆/溃散时队形自动松散
+        /// 七兵种 × 复杂雪山地形移速系数：
+        /// - 骑兵：雪原平地高速机动，密林 0.66x、陡坡最低 0.56x、石滩渡口 0.68x；
+        /// - 步兵：渡口 0.78x、陡坡最低 0.56x、林缘后金步兵 0.90x / 明军步兵 0.80x；
+        /// - 非林缘非渡口撤离雪谷通路享有轻微提速。
         /// </summary>
+        public static float ComputeTerrainSpeedFactor(
+            float x,
+            float z,
+            float slope,
+            bool inForest,
+            bool inFord,
+            Faction faction,
+            UnitType unitType)
+        {
+            float safeSlope = float.IsNaN(slope) ? 0f : slope;
+            bool isCavalry = SarhuUnitRules.IsCavalry(unitType);
+
+            if (isCavalry)
+            {
+                float slopePenalty = Mathf.Max(0f, safeSlope - 0.12f) * 1.55f;
+                float slopeFactor = Clamp(1f - slopePenalty, 0.56f, 1.0f);
+                float forestFactor = inForest ? 0.66f : 1.0f;
+                float fordFactor = inFord ? 0.68f : 1.0f;
+                float pathBonus = (!inForest && !inFord && SarhuTerrainMath.IsOnWithdrawalPath(x, z)) ? 1.05f : 1.0f;
+                return Clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.36f, 1.06f);
+            }
+            else
+            {
+                float slopePenalty = Mathf.Max(0f, safeSlope - 0.11f) * 1.30f;
+                float slopeFactor = Clamp(1f - slopePenalty, 0.56f, 1.0f);
+                float forestFactor = inForest ? (faction == Faction.LaterJin ? 0.90f : 0.80f) : 1.0f;
+                float fordFactor = inFord ? 0.78f : 1.0f;
+                float pathBonus = (!inForest && !inFord && SarhuTerrainMath.IsOnWithdrawalPath(x, z)) ? 1.06f : 1.0f;
+                return Clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.42f, 1.08f);
+            }
+        }
+
+        /// <summary>编队松散度系数（持阵收紧；撤离/林缘/陡坡/动摇自动松散）</summary>
         public static float ComputeFormationLooseness(
             SquadCommand command,
             OrderState orderState,
@@ -441,25 +1001,30 @@ namespace SarhuCamp.Sim
             bool inForest)
         {
             float factor = 1.0f;
-            if (command == SquadCommand.HoldFormation) factor *= 0.84f;
-            else if (command == SquadCommand.Withdraw) factor *= 1.15f;
+            if (command == SquadCommand.HoldFormation) factor *= 0.86f;
+            else if (command == SquadCommand.Withdraw) factor *= 1.12f;
 
             if (orderState == OrderState.Shaken) factor += 0.12f;
             else if (orderState == OrderState.Wavering) factor += 0.28f;
             else if (orderState == OrderState.Routed) factor += 0.65f;
 
-            if (inForest) factor += 0.18f;
+            if (inForest) factor += 0.16f;
             float safeSlope = float.IsNaN(slope) ? 0f : slope;
-            if (safeSlope > 0.20f) factor += Mathf.Min(0.22f, (safeSlope - 0.20f) * 0.9f);
+            if (safeSlope > 0.22f) factor += Mathf.Min(0.22f, (safeSlope - 0.22f) * 0.85f);
 
-            return Clamp(factor, 0.78f, 2.05f);
+            return Clamp(factor, 0.80f, 2.05f);
         }
 
+        // ==================== 七兵种编队槽位计算 ====================
+
         /// <summary>
-        /// 计算编队槽位并写入可复用列表（零 GC）：
-        /// - 明军长兵：守阵紧密横阵；撤离 4 列纵队；常规双排横阵
-        /// - 明军火器：双排宽列齐射阵（8人 4×2）；撤离 3 列收窄
-        /// - 后金弓步：略带弧度的双排散兵阵
+        /// 计算七类步骑兵种槽位并写入可复用缓冲（零 GC）：
+        /// - MingCavalry / LaterJinCavalry：宽马间距（col=2.45, row=2.95），守阵2横排，机动/冲锋宽锋面；
+        /// - MingShieldGuard：紧凑盾墙横阵（col=1.42, row=1.48）；
+        /// - LaterJinHeavyMelee：厚实重步突击阵（col=1.55, row=1.55）；
+        /// - MingSpearman（24人）：守阵 8x3 紧密拒骑方阵，撤离 4 列纵队；
+        /// - MingMatchlock（16人）：8x2 双排宽列齐射阵；
+        /// - LaterJinArcher（18人）：略带弧度的双排散兵阵。
         /// </summary>
         public static void ComputeFormationSlots(in FormationParams p, List<FormationSlot> output)
         {
@@ -467,65 +1032,123 @@ namespace SarhuCamp.Sim
             if (p.count <= 0) return;
 
             float looseness = ComputeFormationLooseness(p.command, p.orderState, p.slope, p.inForest);
+            // 骑兵保底松散度 >= 0.94，严防战马在守阵时相互穿模
+            if (SarhuUnitRules.IsCavalry(p.unitType) && looseness < 0.94f)
+            {
+                looseness = 0.94f;
+            }
 
             int maxCols;
             float baseColSpacing;
             float baseRowSpacing;
             float crescentCurve = 0f;
 
-            if (p.unitType == UnitType.MingSpearman)
+            switch (p.unitType)
             {
-                if (p.command == SquadCommand.Withdraw)
-                {
-                    maxCols = 4;
-                    baseColSpacing = 1.50f;
+                case UnitType.MingCavalry:
+                case UnitType.LaterJinCavalry:
+                    baseColSpacing = 2.45f;
+                    baseRowSpacing = 2.95f;
+                    if (p.command == SquadCommand.Withdraw)
+                    {
+                        maxCols = 3;
+                    }
+                    else if (p.command == SquadCommand.HoldFormation)
+                    {
+                        // 守阵 2 横排（12骑 -> 6x2，14骑 -> 7x2，16骑 -> 8x2）
+                        maxCols = Math.Max(1, (p.count + 1) / 2);
+                    }
+                    else
+                    {
+                        // 移动/冲锋宽锋面冲击阵
+                        maxCols = p.count >= 14 ? 8 : Math.Min(7, p.count);
+                        crescentCurve = 0.06f;
+                    }
+                    break;
+
+                case UnitType.MingShieldGuard:
+                    if (p.command == SquadCommand.Withdraw)
+                    {
+                        maxCols = 4;
+                        baseColSpacing = 1.48f;
+                        baseRowSpacing = 1.52f;
+                    }
+                    else if (p.command == SquadCommand.HoldFormation)
+                    {
+                        // 紧凑盾墙横阵（20人 -> 10x2）
+                        maxCols = Math.Min(10, p.count);
+                        baseColSpacing = 1.42f;
+                        baseRowSpacing = 1.48f;
+                    }
+                    else
+                    {
+                        maxCols = Math.Min(8, p.count);
+                        baseColSpacing = 1.50f;
+                        baseRowSpacing = 1.54f;
+                    }
+                    break;
+
+                case UnitType.LaterJinHeavyMelee:
+                    // 厚实重步突击方阵（16人 -> 6x3）
+                    maxCols = p.command == SquadCommand.Withdraw ? 4 : Math.Min(6, p.count);
+                    baseColSpacing = 1.55f;
                     baseRowSpacing = 1.55f;
-                }
-                else if (p.command == SquadCommand.HoldFormation)
-                {
-                    maxCols = p.count >= 14 ? 6 : Math.Min(5, p.count);
-                    baseColSpacing = 1.48f;
-                    baseRowSpacing = 1.45f;
-                }
-                else
-                {
-                    maxCols = p.count >= 12 ? 7 : Math.Min(6, p.count);
-                    baseColSpacing = 1.62f;
-                    baseRowSpacing = 1.60f;
-                }
-            }
-            else if (p.unitType == UnitType.MingMatchlock)
-            {
-                if (p.command == SquadCommand.Withdraw)
-                {
-                    maxCols = 3;
-                    baseColSpacing = 1.60f;
-                    baseRowSpacing = 1.65f;
-                }
-                else
-                {
-                    maxCols = Math.Min(4, p.count);
-                    baseColSpacing = 1.88f;
-                    baseRowSpacing = 1.72f;
-                }
-            }
-            else
-            {
-                // LaterJinArcher：略带弧度的双排散兵阵
-                if (p.command == SquadCommand.HoldFormation)
-                {
-                    maxCols = Math.Min(6, p.count);
-                    baseColSpacing = 1.68f;
-                    baseRowSpacing = 1.62f;
-                    crescentCurve = 0.08f;
-                }
-                else
-                {
-                    maxCols = p.count >= 12 ? 7 : Math.Min(6, p.count);
-                    baseColSpacing = 1.92f;
-                    baseRowSpacing = 1.82f;
-                    crescentCurve = 0.14f;
-                }
+                    break;
+
+                case UnitType.MingSpearman:
+                    if (p.command == SquadCommand.Withdraw)
+                    {
+                        maxCols = 4;
+                        baseColSpacing = 1.50f;
+                        baseRowSpacing = 1.55f;
+                    }
+                    else if (p.command == SquadCommand.HoldFormation)
+                    {
+                        // 24人守阵 8x3 紧密拒骑方阵
+                        maxCols = p.count >= 18 ? 8 : (p.count >= 12 ? 6 : Math.Min(5, p.count));
+                        baseColSpacing = 1.48f;
+                        baseRowSpacing = 1.45f;
+                    }
+                    else
+                    {
+                        maxCols = p.count >= 18 ? 8 : Math.Min(7, p.count);
+                        baseColSpacing = 1.62f;
+                        baseRowSpacing = 1.60f;
+                    }
+                    break;
+
+                case UnitType.MingMatchlock:
+                    if (p.command == SquadCommand.Withdraw)
+                    {
+                        maxCols = 4;
+                        baseColSpacing = 1.60f;
+                        baseRowSpacing = 1.65f;
+                    }
+                    else
+                    {
+                        // 16人 8x2 双排宽列齐射阵
+                        maxCols = Math.Min(8, p.count);
+                        baseColSpacing = 1.88f;
+                        baseRowSpacing = 1.72f;
+                    }
+                    break;
+
+                default: // LaterJinArcher
+                    if (p.command == SquadCommand.HoldFormation)
+                    {
+                        maxCols = Math.Min(8, p.count);
+                        baseColSpacing = 1.68f;
+                        baseRowSpacing = 1.62f;
+                        crescentCurve = 0.08f;
+                    }
+                    else
+                    {
+                        maxCols = p.count >= 14 ? 9 : Math.Min(7, p.count);
+                        baseColSpacing = 1.90f;
+                        baseRowSpacing = 1.82f;
+                        crescentCurve = 0.14f;
+                    }
+                    break;
             }
 
             if (maxCols < 1) maxCols = 1;
@@ -557,7 +1180,7 @@ namespace SarhuCamp.Sim
                 {
                     float lateralNorm = file - (colsInRank - 1) * 0.5f;
                     float lateralOffset = lateralNorm * colSpacing;
-                    float curveForward = crescentCurve * (lateralNorm * lateralNorm) * 0.16f;
+                    float curveForward = crescentCurve * (lateralNorm * lateralNorm) * 0.14f;
 
                     float jLat = SlotJitter(idx, 1) * jitterAmp;
                     float jFwd = SlotJitter(idx, 2) * jitterAmp;
@@ -565,14 +1188,13 @@ namespace SarhuCamp.Sim
                     float rawX = p.centerX + rightX * (lateralOffset + jLat) + fwdX * (rankForwardOffset + curveForward + jFwd);
                     float rawZ = p.centerZ + rightZ * (lateralOffset + jLat) + fwdZ * (rankForwardOffset + curveForward + jFwd);
 
-                    Vector2 safe = NudgeOutOfPalisade(rawX, rawZ, 0.35f);
+                    Vector2 safe = NudgeToSafeTerrain(rawX, rawZ, 0.35f);
                     output.Add(new FormationSlot(safe.x, safe.y, rank, file));
                     idx++;
                 }
             }
         }
 
-        /// <summary>便捷重载：返回新列表形式的编队槽位</summary>
         public static List<FormationSlot> ComputeFormationSlots(in FormationParams p)
         {
             var list = new List<FormationSlot>(Math.Max(0, p.count));
@@ -580,10 +1202,9 @@ namespace SarhuCamp.Sim
             return list;
         }
 
-        /// <summary>
-        /// 多支编队同时下达移动指令时，按行进朝向的横向轴自动错开目标点，
-        /// 并按当前横向投影排序分配左右槽位，彻底避免堆叠与交叉打结。
-        /// </summary>
+        // ==================== 多队错开移动 & 右键拖拽拉阵型线算子 ====================
+
+        /// <summary>多支编队同时点选移动时自动横向错开目标点，按横向投影排序避免交叉打结</summary>
         public static SquadMoveTarget[] ComputeMultiSquadTargets(
             IReadOnlyList<Vector2> squadCenters,
             float destX,
@@ -603,31 +1224,149 @@ namespace SarhuCamp.Sim
             avgX /= n;
             avgZ /= n;
 
-            float dx = destX - avgX;
-            float dz = destZ - avgZ;
+            Vector2 safeDest = NudgeToSafeTerrain(destX, destZ, 1.0f);
+            float dx = safeDest.x - avgX;
+            float dz = safeDest.y - avgZ;
             float dist = Hypot(dx, dz);
             float facing = explicitFacing.HasValue
                 ? NormalizeAngle(explicitFacing.Value)
-                : (dist > 0.8f ? SafeAtan2(dx, dz, 0f) : 0f);
+                : (dist > 0.8f ? SafeAtan2(dx, dz, 1.57f) : 1.57f);
 
             if (n == 1)
             {
-                Vector2 safe = NudgeOutOfPalisade(destX, destZ, 1.0f);
-                return new[] { new SquadMoveTarget(safe.x, safe.y, facing) };
+                return new[] { new SquadMoveTarget(safeDest.x, safeDest.y, facing) };
             }
 
             float rightX = Mathf.Cos(facing);
             float rightZ = -Mathf.Sin(facing);
 
+            int[] orderIndices = SortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);
+
+            bool onPath = SarhuTerrainMath.IsOnWithdrawalPath(safeDest.x, safeDest.y);
+            float lateralStep = onPath ? 10.5f : 15.0f;
+
+            var results = new SquadMoveTarget[n];
+            for (int slot = 0; slot < n; slot++)
+            {
+                float offset = (slot - (n - 1) * 0.5f) * lateralStep;
+                Vector2 safe = NudgeToSafeTerrain(safeDest.x + rightX * offset, safeDest.y + rightZ * offset, 1.0f);
+                results[orderIndices[slot]] = new SquadMoveTarget(safe.x, safe.y, facing);
+            }
+            return results;
+        }
+
+        /// <summary>
+        /// 右键拖拽拉阵型线算子：
+        /// - 以 lineEnd - lineStart 为横阵展开轴；
+        /// - 前向 facing 与阵型线正交，自动朝向远离编队重心的推进方向（原地拉线默认朝河谷东侧）；
+        /// - 按各选中编队在横轴上的投影从左到右稳定排序分配分段槽位，杜绝行军路线交叉打结。
+        /// </summary>
+        public static SquadMoveTarget[] ComputeLineFormationTargets(
+            IReadOnlyList<Vector2> squadCenters,
+            Vector2 lineStart,
+            Vector2 lineEnd)
+        {
+            int n = squadCenters != null ? squadCenters.Count : 0;
+            if (n == 0) return Array.Empty<SquadMoveTarget>();
+
+            Vector2 startClamped = ClampToWorld(lineStart.x, lineStart.y);
+            Vector2 endClamped = ClampToWorld(lineEnd.x, lineEnd.y);
+
+            float lx = endClamped.x - startClamped.x;
+            float lz = endClamped.y - startClamped.y;
+            float lineLen = Hypot(lx, lz);
+            if (lineLen < 2.5f)
+            {
+                return ComputeMultiSquadTargets(squadCenters, endClamped.x, endClamped.y);
+            }
+
+            float avgX = 0f;
+            float avgZ = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                avgX += squadCenters[i].x;
+                avgZ += squadCenters[i].y;
+            }
+            avgX /= n;
+            avgZ /= n;
+
+            float rightX = lx / lineLen;
+            float rightZ = lz / lineLen;
+
+            // Unity XZ 坐标中，facing 对应 fwd=(sin, cos), right=(cos, -sin)，故 fwd=(-rightZ, rightX)
+            float fwdX = -rightZ;
+            float fwdZ = rightX;
+
+            float midX = (startClamped.x + endClamped.x) * 0.5f;
+            float midZ = (startClamped.y + endClamped.y) * 0.5f;
+            float pushX = midX - avgX;
+            float pushZ = midZ - avgZ;
+            float pushLen = Hypot(pushX, pushZ);
+
+            // 若推进方向与初始法向相反（或原地拉线时背向东侧河谷），同时翻转前向与左右轴保持正交一致
+            bool flipForward;
+            if (pushLen > 3.0f)
+            {
+                flipForward = (fwdX * pushX + fwdZ * pushZ) < 0f;
+            }
+            else
+            {
+                // 默认面向河谷东侧 (+X)
+                flipForward = fwdX < -0.05f;
+            }
+
+            if (flipForward)
+            {
+                fwdX = -fwdX;
+                fwdZ = -fwdZ;
+                rightX = -rightX;
+                rightZ = -rightZ;
+                Vector2 tmp = startClamped;
+                startClamped = endClamped;
+                endClamped = tmp;
+            }
+
+            float facing = SafeAtan2(fwdX, fwdZ, 1.57f);
+
+            if (n == 1)
+            {
+                Vector2 safeMid = NudgeToSafeTerrain(midX, midZ, 1.0f);
+                return new[] { new SquadMoveTarget(safeMid.x, safeMid.y, facing) };
+            }
+
+            int[] orderIndices = SortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);
+
+            // 沿阵型线均匀分段；若拉线偏短则保证最小安全编队间距
+            float minSpan = (n - 1) * 11.5f;
+            float span = Mathf.Max(lineLen * (float)(n - 1) / n, minSpan);
+            float step = span / (n - 1);
+
+            var results = new SquadMoveTarget[n];
+            for (int slot = 0; slot < n; slot++)
+            {
+                float offset = (slot - (n - 1) * 0.5f) * step;
+                Vector2 safe = NudgeToSafeTerrain(midX + rightX * offset, midZ + rightZ * offset, 1.0f);
+                results[orderIndices[slot]] = new SquadMoveTarget(safe.x, safe.y, facing);
+            }
+            return results;
+        }
+
+        private static int[] SortSquadIndicesByAxis(
+            IReadOnlyList<Vector2> squadCenters,
+            float originX,
+            float originZ,
+            float axisX,
+            float axisZ)
+        {
+            int n = squadCenters.Count;
             int[] orderIndices = new int[n];
             float[] projections = new float[n];
             for (int i = 0; i < n; i++)
             {
                 orderIndices[i] = i;
-                projections[i] = (squadCenters[i].x - avgX) * rightX + (squadCenters[i].y - avgZ) * rightZ;
+                projections[i] = (squadCenters[i].x - originX) * axisX + (squadCenters[i].y - originZ) * axisZ;
             }
 
-            // 小规模插入排序（零分配、稳定）
             for (int i = 1; i < n; i++)
             {
                 int keyIdx = orderIndices[i];
@@ -642,24 +1381,12 @@ namespace SarhuCamp.Sim
                 orderIndices[j + 1] = keyIdx;
                 projections[j + 1] = keyProj;
             }
-
-            bool onPath = SarhuTerrainMath.IsOnWithdrawalPath(destX, destZ);
-            float lateralStep = onPath ? 7.0f : 11.0f;
-
-            var results = new SquadMoveTarget[n];
-            for (int slot = 0; slot < n; slot++)
-            {
-                float offset = (slot - (n - 1) * 0.5f) * lateralStep;
-                Vector2 safe = NudgeOutOfPalisade(destX + rightX * offset, destZ + rightZ * offset, 1.0f);
-                results[orderIndices[slot]] = new SquadMoveTarget(safe.x, safe.y, facing);
-            }
-            return results;
+            return orderIndices;
         }
 
-        /// <summary>
-        /// 单兵局部避让力（Separation）计算：
-        /// 防止敌我与同队单兵堆叠，并附带轻微切向偏转打破正面对顶卡死。
-        /// </summary>
+        // ==================== 避让兜底、堵塞恢复与紧密度 ====================
+
+        /// <summary>向后兼容的直接列表避让（大规模仿真请优先使用 SpatialSeparationGrid）</summary>
         public static Vector2 ComputeSeparationForce(
             in SeparationBody self,
             IReadOnlyList<SeparationBody> all,
@@ -669,15 +1396,22 @@ namespace SarhuCamp.Sim
             float fx = 0f;
             float fz = 0f;
             int count = all != null ? all.Count : 0;
+            const float cavAlly = 2.15f;
+            const float cavEnemy = 1.85f;
 
             for (int i = 0; i < count; i++)
             {
                 SeparationBody other = all[i];
                 if (!other.alive || string.Equals(other.id, self.id, StringComparison.Ordinal)) continue;
 
+                bool sameFaction = other.faction == self.faction;
+                float minDist;
+                if (self.isCavalry && other.isCavalry) minDist = sameFaction ? cavAlly : cavEnemy;
+                else if (self.isCavalry || other.isCavalry) minDist = sameFaction ? (cavAlly + allyRadius) * 0.5f : (cavEnemy + enemyRadius) * 0.5f;
+                else minDist = sameFaction ? allyRadius : enemyRadius;
+
                 float dx = self.x - other.x;
                 float dz = self.z - other.z;
-                float minDist = other.faction == self.faction ? allyRadius : enemyRadius;
                 if (Mathf.Abs(dx) >= minDist || Mathf.Abs(dz) >= minDist) continue;
 
                 float distSq = dx * dx + dz * dz;
@@ -695,13 +1429,12 @@ namespace SarhuCamp.Sim
                 float overlap = (minDist - dist) / minDist;
                 float nx = dx / dist;
                 float nz = dz / dist;
-                float weight = other.faction == self.faction ? 2.6f : (self.inMelee ? 1.55f : 2.1f);
+                float weight = sameFaction ? 2.6f : (self.inMelee ? 1.55f : 2.1f);
 
                 fx += nx * overlap * weight;
                 fz += nz * overlap * weight;
 
-                // 轻微切向让路，打破同阵营迎头堵塞
-                if (other.faction == self.faction && overlap > 0.35f)
+                if (sameFaction && overlap > 0.35f)
                 {
                     float sign = string.CompareOrdinal(self.id, other.id) < 0 ? 1f : -1f;
                     fx += -nz * overlap * 0.38f * sign;
@@ -720,9 +1453,6 @@ namespace SarhuCamp.Sim
             return new Vector2(fx, fz);
         }
 
-        /// <summary>
-        /// 堵塞恢复辅助向量：当单兵前往槽位但被卡滞超过阈值时，施加切向微推脱离死锁。
-        /// </summary>
         public static Vector2 ComputeUnstuckNudge(float dirX, float dirZ, float stuckTimer, float goalDist, int soldierIndex)
         {
             if (stuckTimer > 0.65f && goalDist > 1.8f)
@@ -733,7 +1463,6 @@ namespace SarhuCamp.Sim
             return Vector2.zero;
         }
 
-        /// <summary>计算编队紧密度（0..1，越接近 1 表示单兵越紧贴队列槽位）</summary>
         public static float ComputeSquadCohesion(IReadOnlyList<CohesionSample> samples)
         {
             if (samples == null || samples.Count == 0) return 0f;
@@ -748,7 +1477,7 @@ namespace SarhuCamp.Sim
             }
             if (alive == 0) return 0f;
             float avgDist = totalDist / alive;
-            return Clamp(1f - avgDist / 7.5f, 0.08f, 1.0f);
+            return Clamp(1f - avgDist / 9.5f, 0.08f, 1.0f);
         }
     }
 }

@@ -1,0 +1,9 @@
+槽位/文件ID: G02_ice_river_ford_cavalry_battle
+生成时间: 2026-11-23 10:36（Asia/Shanghai，UTC+8）
+生成途径: Antigravity 内置 image-generator（经 ADR-020 授权）
+调用子任务ID: a48c6d1e-dbe8-4a53-add2-a167f0ad9af0
+底层图像模型说明: 工具运行于 Antigravity 内置图像生成后端，不等同于浏览器 Gemini 网页生成。
+原图文件: G02_ice_river_ford_cavalry_battle_original.jpg（1376x768 JPEG）
+提示词文件: G02_ice_river_ford_cavalry_battle_prompt.txt
+人工分类标签: C-复原概念 · 【审美复原变体/合理复原】
+资产性质: 预制作概念探索，已交付、待审、未达生产条件。

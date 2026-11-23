@@ -10,5 +10,6 @@
 | C 通用地形对照板 | [gemini-C-terrain-modules/](./gemini-C-terrain-modules/) | 第一轮探索，仍予保留。「100m」不是真实比例；雪地仅为变体 |
 | 扩展概念包 8 张 | [expanded-pack/](./expanded-pack/) | **已交付，分别待审，未达生产条件。** 含骑兵、炮兵功能、步兵分板修正与环境。骑兵/炮兵只扩大概念，不扩大可玩原型。总览见该目录 contact-sheet.png |
 | 第 3 轮补图包（round3-pack，16 张） | [round3-pack/](./round3-pack/) | **16/16 已全部入库，分别待审，未达生产条件（ADR-014/015/016）：** 含目标画面帧、宣传主视觉方向、3 张混战图、3 套步兵三视图、原创 HUD 及史顾后置槽位（H01/A02/A04/A05/E02/E04/E06）。7 张由 Antigravity 内置出图，9 张经用户授权由本机 ChatGPT 图像脚本补齐（来源如实区分）。总览见该目录 contact-sheet.png，缺陷见 review.md |
+| 第 4 轮雪寒山河与骑步兵种包（round4-pack，6 张） | [round4-pack/](./round4-pack/) | **6/6 已全部入库，分别待审，未达生产条件（ADR-020）：** 含雪寒崇山冰河全景（标【审美复原变体】）、冰河浅渡骑步交战关键帧、明/金无马铠骑兵三视图（不标关宁铁骑/遮发盔无清辫）、明军刀牌步兵及后金重甲先锋三视图。总览见该目录 contact-sheet.png，审校见 review.md |
 
 人物审校见 [../../docs/history/sarhu-character-art-review-v1.md](../../docs/history/sarhu-character-art-review-v1.md)。扩展约束见 [../../docs/history/sarhu-expanded-asset-constraints-v1.md](../../docs/history/sarhu-expanded-asset-constraints-v1.md)。视觉规范见 [../../docs/design/视觉规范与Gemini需求.md](../../docs/design/视觉规范与Gemini需求.md)。

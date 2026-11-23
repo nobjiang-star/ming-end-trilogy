@@ -1,8 +1,8 @@
 // ============================================================================
-// 模块：SarhuHudController（原创明代刻本 / 舆图风 uGUI HUD）
-// 职责：以 ScreenSpaceCamera uGUI + 动态 OS 中文字体（零乱码方块、绝无 OnGUI）绘制
-//       顶栏态势、左侧快捷编队卡、左下三段秩序详情卡、底部四联指令栏、吉林崖宣纸战报卷轴、
-//       右下实时动态舆图小地图点击跳转及【玩法改编】结算遮罩。
+// 模块：SarhuHudController（M2-Grand 360x360 雪寒山河 · 9 队原创刻本与 200x200 舆图 HUD）
+// 职责：ScreenSpaceCamera Canvas（planeDistance=0.85）、OS 动态中文字体栈（零方块）、
+//       非 HDR 宣纸刻本色板、顶部冰河渡口快跳与兵力波次栏、左侧 9 队紧凑编队卡、
+//       左下 7 兵种详情卡（多选拉横阵提示）、底部命令条、右上战报卷轴与 200x200 雪山冰河小地图。
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -25,12 +25,13 @@ namespace SarhuCamp.UI
         public Action onToggleMute;
         public Action onToggleInspectMode;
         public Action onFocusCamp;
+        public Action onFocusFords;
         public Action onFocusWithdraw;
     }
 
     /// <summary>
-    /// 1619 萨尔浒山留营受攻 —— 原创明代刻本 / 舆图风 uGUI HUD 控制器。
-    /// 严格采用 ScreenSpaceCamera Canvas、OS 动态中文字体（零方块）、InputSystemUIInputModule 与非 HDR 宣纸色板。
+    /// 1619 萨尔浒雪寒山河大战场 —— 原创明代刻本 / 舆图风 uGUI HUD 控制器（ADR-020）。
+    /// 严格采用 ScreenSpaceCamera Canvas、OS 动态中文字体（零方块）、InputSystemUIInputModule 与 SDR 宣纸色板。
     /// </summary>
     public class SarhuHudController : MonoBehaviour
     {
@@ -50,10 +51,12 @@ namespace SarhuCamp.UI
         private static readonly Color ColSteady = new Color(0.227f, 0.412f, 0.267f, 1.0f);        // 松绿·稳
         private static readonly Color ColShaken = new Color(0.718f, 0.510f, 0.157f, 1.0f);        // 枯黄·摇
         private static readonly Color ColWavering = new Color(0.722f, 0.306f, 0.141f, 1.0f);      // 焦赭·危
-        private static readonly Color ColEvac = new Color(0.263f, 0.431f, 0.416f, 1.0f);          // 青灰·已撤
+        private static readonly Color ColRouted = new Color(0.455f, 0.322f, 0.435f, 1.0f);        // 紫灰·溃
+        private static readonly Color ColEvac = new Color(0.263f, 0.431f, 0.416f, 1.0f);          // 青灰·撤
         private static readonly Color ColTrackBg = new Color(0.765f, 0.710f, 0.616f, 0.95f);
 
-        private const int MinimapRes = 180;
+        private const int MinimapRes = 200;
+        private const int MaxMingCards = 9;
 
         private UnityEngine.Camera uiCamera;
         private HudCallbacks callbacks;
@@ -75,13 +78,11 @@ namespace SarhuCamp.UI
         private Text topStatsText;
         private Button inspectBtn;
         private Text inspectBtnText;
-        private Button muteBtn;
         private Text muteBtnText;
-        private Button pauseBtn;
         private Text pauseBtnText;
 
-        // 左侧 4 支明军编队快捷卡
-        private readonly List<SquadCardWidgets> squadCards = new List<SquadCardWidgets>(4);
+        // 左侧 9 支明军编队紧凑快捷卡
+        private readonly List<SquadCardWidgets> squadCards = new List<SquadCardWidgets>(MaxMingCards);
 
         // 左下选中编队详情卡
         private GameObject detailPanel;
@@ -90,7 +91,7 @@ namespace SarhuCamp.UI
         private Text detailLayerText;
         private Text detailRoleText;
         private Text detailOrderLabelText;
-        private Image[] detailOrderSegs = new Image[3];
+        private readonly Image[] detailOrderSegs = new Image[3];
         private Text detailCmdTerrainText;
         private GameObject reloadBarRoot;
         private Image reloadBarFill;
@@ -107,7 +108,7 @@ namespace SarhuCamp.UI
         private bool dispatchCollapsed;
         private int lastReportCount = -1;
 
-        // 右下动态舆图小地图
+        // 右下 200x200 动态雪寒山河舆图
         private RawImage minimapRaw;
         private Texture2D minimapTex;
         private Color32[] minimapBasePixels;
@@ -127,21 +128,21 @@ namespace SarhuCamp.UI
         private Text outcomeHistoryText;
         private BattleOutcome lastShownOutcome = BattleOutcome.Ongoing;
 
-        private class SquadCardWidgets
+        private sealed class SquadCardWidgets
         {
             public string squadId;
             public GameObject root;
             public Image bgImage;
             public Image accentBar;
-            public Button button;
+            public Image typeBadgeBg;
+            public Text typeBadgeText;
             public Text nameText;
             public Text countText;
-            public Text cmdText;
             public Image orderBadgeBg;
             public Text orderBadgeText;
         }
 
-        private class MinimapPointerCatcher : MonoBehaviour, IPointerDownHandler, IDragHandler
+        private sealed class MinimapPointerCatcher : MonoBehaviour, IPointerDownHandler, IDragHandler
         {
             public RectTransform targetRect;
             public UnityEngine.Camera uiCam;
@@ -150,34 +151,25 @@ namespace SarhuCamp.UI
             public void OnPointerDown(PointerEventData eventData)
             {
                 if (eventData.button == PointerEventData.InputButton.Left)
-                {
                     DispatchPointer(eventData);
-                }
             }
 
             public void OnDrag(PointerEventData eventData)
             {
                 if (eventData.button == PointerEventData.InputButton.Left)
-                {
                     DispatchPointer(eventData);
-                }
             }
 
             private void DispatchPointer(PointerEventData eventData)
             {
                 if (targetRect == null || onNavigate == null) return;
                 if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(targetRect, eventData.position, uiCam, out Vector2 local))
-                {
                     return;
-                }
 
                 Rect r = targetRect.rect;
                 float u = Mathf.Clamp01((local.x - r.xMin) / Mathf.Max(1f, r.width));
                 float v = Mathf.Clamp01((local.y - r.yMin) / Mathf.Max(1f, r.height));
 
-                // 舆图标准方位：上北(-Z? 注意主地形中 Camp(-16,14) 在西南侧, Evac(-55,51) 在更西南, 后金从东北(+X,-Z)攻来)
-                // 为保证方向直观且与雷达一致：u -> worldX (-Half..+Half), v -> worldZ (+Half..-Half) 或 (-Half..+Half)
-                // 对齐世界坐标系：X 向东(+X在右)，Z 向南(+Z在下、-Z在上)，则东北来敌位于右上方，西南撤离通路位于左下方！
                 float worldX = Mathf.Lerp(-SarhuWorld.Half, SarhuWorld.Half, u);
                 float worldZ = Mathf.Lerp(SarhuWorld.Half, -SarhuWorld.Half, v);
                 onNavigate.Invoke(worldX, worldZ);
@@ -236,7 +228,7 @@ namespace SarhuCamp.UI
         }
 
         // =====================================================================
-        // 初始化：EventSystem、中文字体与刻本切片贴图
+        // 初始化：EventSystem、OS 动态中文字体与刻本切片贴图
         // =====================================================================
 
         private void EnsureEventSystem()
@@ -248,14 +240,11 @@ namespace SarhuCamp.UI
                 es = esGo.AddComponent<EventSystem>();
                 esGo.AddComponent<InputSystemUIInputModule>();
             }
-            else
+            else if (es.GetComponent<InputSystemUIInputModule>() == null)
             {
-                if (es.GetComponent<InputSystemUIInputModule>() == null)
-                {
-                    var legacy = es.GetComponent<StandaloneInputModule>();
-                    if (legacy != null) Destroy(legacy);
-                    es.gameObject.AddComponent<InputSystemUIInputModule>();
-                }
+                var legacy = es.GetComponent<StandaloneInputModule>();
+                if (legacy != null) Destroy(legacy);
+                es.gameObject.AddComponent<InputSystemUIInputModule>();
             }
         }
 
@@ -283,7 +272,6 @@ namespace SarhuCamp.UI
 
         private void BuildProceduralSprites()
         {
-            // 1. 宣纸刻本双线旧铜框（64x64 九宫格）
             const int s = 64;
             panelTex = new Texture2D(s, s, TextureFormat.RGBA32, false)
             {
@@ -291,7 +279,7 @@ namespace SarhuCamp.UI
                 wrapMode = TextureWrapMode.Clamp
             };
             Color32[] px = new Color32[s * s];
-            Color32 fill = new Color32(255, 255, 255, 255); // 白底配合 Image.color 染色
+            Color32 fill = new Color32(255, 255, 255, 255);
             Color32 bronze = new Color32(140, 107, 63, 255);
             Color32 inkLine = new Color32(62, 52, 42, 220);
 
@@ -317,7 +305,6 @@ namespace SarhuCamp.UI
             panelTex.Apply(false, false);
             panelSprite = Sprite.Create(panelTex, new Rect(0, 0, s, s), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(10, 10, 10, 10));
 
-            // 2. 朱印小章边框（32x32 九宫格）
             const int ss = 32;
             sealTex = new Texture2D(ss, ss, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
             Color32[] spx = new Color32[ss * ss];
@@ -336,7 +323,6 @@ namespace SarhuCamp.UI
             sealTex.Apply(false, false);
             sealSprite = Sprite.Create(sealTex, new Rect(0, 0, ss, ss), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(4, 4, 4, 4));
 
-            // 3. 淡金拖拽框选虚线/细边框（32x32 九宫格）
             dragTex = new Texture2D(ss, ss, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
             Color32[] dpx = new Color32[ss * ss];
             Color32 dFill = new Color32(217, 167, 74, 42);
@@ -377,7 +363,7 @@ namespace SarhuCamp.UI
         }
 
         // =====================================================================
-        // 1. 顶部极简标题与控制条
+        // 1. 顶部极简标题与控制条（含冰河渡口快跳与骑步兵力波次统计）
         // =====================================================================
 
         private void BuildTopBar()
@@ -390,81 +376,90 @@ namespace SarhuCamp.UI
             rt.anchoredPosition = new Vector2(0f, -8f);
             rt.sizeDelta = new Vector2(-24f, 46f);
 
-            // 左侧：刻本标题 + 朱印小章
-            var titleText = CreateText("TitleText", rt, "1619 萨尔浒山留营受攻", 19, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
-            SetRect(titleText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(220f, 0f));
+            // 左侧：标题徽印（304px）
+            var titleText = CreateText("TitleText", rt, "1619 萨尔浒 · 雪寒山河", 17, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            SetRect(titleText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(12f, 0f), new Vector2(204f, 0f));
 
-            var sealBg = CreateSealBadge("PlayBadge", rt, ColMingRed, "玩法改编 · 预制作原型", 11);
-            SetRect(sealBg.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(236f, 0f), new Vector2(138f, 24f));
+            var sealBg = CreateSealBadge("PlayBadge", rt, ColMingRed, "审美变体 · 玩法改编", 11);
+            SetRect(sealBg.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(218f, 0f), new Vector2(118f, 24f));
 
-            // 中段：双方兵力与战时计时
-            topStatsText = CreateText("TopStatsText", rt, "明军 48/48  ·  已撤 0  ·  后金 36  ·  00:00", 14, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
-            SetRect(topStatsText.rectTransform, new Vector2(0.5f, 0f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(-62f, 0f), new Vector2(390f, 0f));
+            // 中段：我军(含骑兵)/初始、已撤、敌军、波次与时间
+            topStatsText = CreateText("TopStatsText", rt, "明 168/168(骑28) · 已撤 0 · 金 164 · 第1波 · 00:00", 13, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
+            SetRect(topStatsText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(342f, 0f), new Vector2(510f, 0f));
 
-            // 右侧：6 个克制刻本功能按钮
+            // 右侧：7 个克制刻本功能按钮
             var btnGroup = new GameObject("TopButtons").AddComponent<RectTransform>();
             btnGroup.SetParent(rt, false);
-            SetRect(btnGroup, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-10f, 0f), new Vector2(494f, 30f));
+            SetRect(btnGroup, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-10f, 0f), new Vector2(548f, 30f));
 
             var hlg = btnGroup.gameObject.AddComponent<HorizontalLayoutGroup>();
-            hlg.spacing = 6f;
+            hlg.spacing = 4f;
             hlg.childControlWidth = true;
             hlg.childControlHeight = true;
             hlg.childForceExpandWidth = true;
             hlg.childForceExpandHeight = true;
 
-            (inspectBtn, inspectBtnText) = CreateActionButton("BtnInspect", btnGroup, "审模特写[V]", 12, ColPaperDim, ColInk, () => callbacks.onToggleInspectMode?.Invoke());
+            CreateActionButton("BtnFocusFords", btnGroup, "冰河渡口", 12, new Color(0.84f, 0.87f, 0.89f, 0.96f), ColJinIndigo, () => callbacks.onFocusFords?.Invoke());
             CreateActionButton("BtnFocusCamp", btnGroup, "留营[F]", 12, ColPaperDim, ColInk, () => callbacks.onFocusCamp?.Invoke());
-            CreateActionButton("BtnFocusWithdraw", btnGroup, "撤离路", 12, ColPaperDim, ColInk, () => callbacks.onFocusWithdraw?.Invoke());
-            (muteBtn, muteBtnText) = CreateActionButton("BtnMute", btnGroup, "音效:开", 12, ColPaperDim, ColInk, () => callbacks.onToggleMute?.Invoke());
-            (pauseBtn, pauseBtnText) = CreateActionButton("BtnPause", btnGroup, "暂停", 12, ColPaperDim, ColInk, () => callbacks.onTogglePause?.Invoke());
-            CreateActionButton("BtnReset", btnGroup, "重开", 12, new Color(0.87f, 0.78f, 0.72f, 0.96f), ColMingRed, () => callbacks.onReset?.Invoke());
+            CreateActionButton("BtnFocusWithdraw", btnGroup, "撤离", 12, ColPaperDim, ColInk, () => callbacks.onFocusWithdraw?.Invoke());
+            (inspectBtn, inspectBtnText) = CreateActionButton("BtnInspect", btnGroup, "审模[V]", 12, ColPaperDim, ColInk, () => callbacks.onToggleInspectMode?.Invoke());
+            (_, muteBtnText) = CreateActionButton("BtnMute", btnGroup, "音效:开", 12, ColPaperDim, ColInk, () => callbacks.onToggleMute?.Invoke());
+            (_, pauseBtnText) = CreateActionButton("BtnPause", btnGroup, "暂停", 12, ColPaperDim, ColInk, () => callbacks.onTogglePause?.Invoke());
+            CreateActionButton("BtnReset", btnGroup, "重来", 12, new Color(0.87f, 0.78f, 0.72f, 0.96f), ColMingRed, () => callbacks.onReset?.Invoke());
         }
 
         // =====================================================================
-        // 2. 左侧 4 支明军编队快捷卡
+        // 2. 左侧 9 支明军编队紧凑快捷卡栏（34px 高 × 9 + 3px 间距 = 330px，绝不撞左下详情卡）
         // =====================================================================
 
         private void BuildSquadQuickList()
         {
             var container = new GameObject("SquadQuickList").AddComponent<RectTransform>();
             container.SetParent(canvasRect, false);
-            SetRect(container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -64f), new Vector2(218f, 210f));
+            SetRect(container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -62f), new Vector2(216f, 334f));
 
             var vlg = container.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 6f;
+            vlg.spacing = 3f;
             vlg.childControlWidth = true;
             vlg.childControlHeight = false;
             vlg.childForceExpandWidth = true;
             vlg.childForceExpandHeight = false;
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < MaxMingCards; i++)
             {
                 var cardImg = CreatePanel($"SquadCard_{i + 1}", container, ColPaperCard);
-                cardImg.rectTransform.sizeDelta = new Vector2(218f, 46f);
+                cardImg.rectTransform.sizeDelta = new Vector2(216f, 34f);
                 var btn = cardImg.gameObject.AddComponent<Button>();
                 btn.targetGraphic = cardImg;
                 SetupButtonColors(btn);
 
-                // 左侧队色/选中竖条
+                // 左侧选中竖条
                 var accent = CreateSolidImage("Accent", cardImg.rectTransform, ColMingRed);
-                SetRect(accent.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(5f, 0f), new Vector2(4f, -10f));
+                SetRect(accent.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(3f, -8f));
 
-                var nameTxt = CreateText("Name", cardImg.rectTransform, $"[{i + 1}] 明军编队", 13, ColInk, TextAnchor.UpperLeft, FontStyle.Bold);
-                SetRect(nameTxt.rectTransform, new Vector2(0f, 0.5f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(14f, -4f), new Vector2(-68f, -4f));
+                // 兵种单字小标（枪/盾/铳/骑）
+                var typeBg = CreateSolidImage("TypeBadge", cardImg.rectTransform, ColMingRed);
+                typeBg.sprite = sealSprite;
+                typeBg.type = Image.Type.Sliced;
+                SetRect(typeBg.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(10f, 0f), new Vector2(20f, 20f));
+                var typeTxt = CreateText("TypeText", typeBg.rectTransform, "枪", 11, ColPaperSolid, TextAnchor.MiddleCenter, FontStyle.Bold);
+                StretchFill(typeTxt.rectTransform, 0f);
 
-                var cmdTxt = CreateText("Cmd", cardImg.rectTransform, "保持编队", 11, ColInkMuted, TextAnchor.LowerLeft, FontStyle.Normal);
-                SetRect(cmdTxt.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0.5f), new Vector2(0f, 0f), new Vector2(14f, 5f), new Vector2(-94f, -2f));
+                // [1..9] + 队名
+                var nameTxt = CreateText("Name", cardImg.rectTransform, $"[{i + 1}] 明军编队", 11, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+                SetRect(nameTxt.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(33f, 0f), new Vector2(-106f, 0f));
 
-                var countTxt = CreateText("Count", cardImg.rectTransform, "14/14", 12, ColInk, TextAnchor.LowerRight, FontStyle.Bold);
-                SetRect(countTxt.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 0.5f), new Vector2(1f, 0f), new Vector2(-42f, 5f), new Vector2(56f, -2f));
+                // 人数（24/24）
+                var countTxt = CreateText("Count", cardImg.rectTransform, "24/24", 11, ColInkMuted, TextAnchor.MiddleRight, FontStyle.Bold);
+                SetRect(countTxt.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(-34f, 0f), new Vector2(42f, 0f));
 
+                // 单字秩序色标（稳/摇/危/溃/撤）
                 var badgeImg = CreateSolidImage("OrderBadge", cardImg.rectTransform, ColSteady);
                 badgeImg.sprite = sealSprite;
                 badgeImg.type = Image.Type.Sliced;
-                SetRect(badgeImg.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(28f, 26f));
+                SetRect(badgeImg.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-6f, 0f), new Vector2(22f, 22f));
 
-                var badgeTxt = CreateText("OrderText", badgeImg.rectTransform, "稳", 12, ColPaperSolid, TextAnchor.MiddleCenter, FontStyle.Bold);
+                var badgeTxt = CreateText("OrderText", badgeImg.rectTransform, "稳", 11, ColPaperSolid, TextAnchor.MiddleCenter, FontStyle.Bold);
                 StretchFill(badgeTxt.rectTransform, 0f);
 
                 var widgets = new SquadCardWidgets
@@ -472,10 +467,10 @@ namespace SarhuCamp.UI
                     root = cardImg.gameObject,
                     bgImage = cardImg,
                     accentBar = accent,
-                    button = btn,
+                    typeBadgeBg = typeBg,
+                    typeBadgeText = typeTxt,
                     nameText = nameTxt,
                     countText = countTxt,
-                    cmdText = cmdTxt,
                     orderBadgeBg = badgeImg,
                     orderBadgeText = badgeTxt
                 };
@@ -496,7 +491,7 @@ namespace SarhuCamp.UI
         }
 
         // =====================================================================
-        // 3. 左下选中编队详情卡
+        // 3. 左下选中编队详情卡（全 7 兵种考据标注 + 多选拉横阵提示）
         // =====================================================================
 
         private void BuildSelectedSquadDetailCard()
@@ -504,36 +499,33 @@ namespace SarhuCamp.UI
             var panel = CreatePanel("SelectedSquadDetail", canvasRect, ColPaper);
             detailPanel = panel.gameObject;
             var rt = panel.rectTransform;
-            SetRect(rt, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(12f, 12f), new Vector2(332f, 198f));
+            SetRect(rt, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(12f, 12f), new Vector2(336f, 196f));
 
-            // 顶行：编队名 + 人数
-            detailTitleText = CreateText("DetailTitle", rt, "明军长兵一队", 17, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
-            SetRect(detailTitleText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(14f, -10f), new Vector2(-104f, 24f));
+            detailTitleText = CreateText("DetailTitle", rt, "明军长兵一队", 15, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            SetRect(detailTitleText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(12f, -10f), new Vector2(-94f, 24f));
 
-            detailCountText = CreateText("DetailCount", rt, "14 / 14 人", 14, ColMingRed, TextAnchor.MiddleRight, FontStyle.Bold);
-            SetRect(detailCountText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-14f, -10f), new Vector2(92f, 24f));
+            detailCountText = CreateText("DetailCount", rt, "24 / 24", 13, ColMingRed, TextAnchor.MiddleRight, FontStyle.Bold);
+            SetRect(detailCountText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -10f), new Vector2(82f, 24f));
 
-            // 细分隔线
             var sep = CreateSolidImage("Sep1", rt, new Color(ColBronze.r, ColBronze.g, ColBronze.b, 0.55f));
-            SetRect(sep.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -38f), new Vector2(-24f, 1.5f));
+            SetRect(sep.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -37f), new Vector2(-24f, 1.5f));
 
-            // 兵种【合理复原】分层标注与角色简介
-            detailLayerText = CreateText("DetailLayer", rt, "【合理复原】占位 · 明军长兵近战", 12, ColMingRed, TextAnchor.MiddleLeft, FontStyle.Bold);
-            SetRect(detailLayerText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(14f, -43f), new Vector2(-28f, 18f));
+            detailLayerText = CreateText("DetailLayer", rt, "【合理复原】占位 · 明军长兵（无盾拒骑）", 12, ColMingRed, TextAnchor.MiddleLeft, FontStyle.Bold);
+            SetRect(detailLayerText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(12f, -42f), new Vector2(-24f, 18f));
 
-            detailRoleText = CreateText("DetailRole", rt, "无盾窄尖长枪阵列，稳住正面与掩护撤离通路。", 11, ColInkMuted, TextAnchor.UpperLeft, FontStyle.Normal);
-            SetRect(detailRoleText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(14f, -63f), new Vector2(-28f, 30f));
+            detailRoleText = CreateText("DetailRole", rt, "", 11, ColInkMuted, TextAnchor.UpperLeft, FontStyle.Normal);
+            detailRoleText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            SetRect(detailRoleText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(12f, -62f), new Vector2(-24f, 30f));
 
-            // 三段可视化秩序/士气色条（不堆数字公式）
             var ordHeader = CreateText("OrderHeader", rt, "阵线秩序", 12, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
-            SetRect(ordHeader.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -97f), new Vector2(72f, 18f));
+            SetRect(ordHeader.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -96f), new Vector2(72f, 18f));
 
             detailOrderLabelText = CreateText("OrderLabel", rt, "秩序稳定", 12, ColSteady, TextAnchor.MiddleRight, FontStyle.Bold);
-            SetRect(detailOrderLabelText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-14f, -97f), new Vector2(120f, 18f));
+            SetRect(detailOrderLabelText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -96f), new Vector2(120f, 18f));
 
             var segRow = new GameObject("OrderSegments").AddComponent<RectTransform>();
             segRow.SetParent(rt, false);
-            SetRect(segRow, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -118f), new Vector2(-28f, 14f));
+            SetRect(segRow, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -116f), new Vector2(-24f, 14f));
             var segHlg = segRow.gameObject.AddComponent<HorizontalLayoutGroup>();
             segHlg.spacing = 6f;
             segHlg.childControlWidth = true;
@@ -542,19 +534,15 @@ namespace SarhuCamp.UI
             segHlg.childForceExpandHeight = true;
 
             for (int i = 0; i < 3; i++)
-            {
                 detailOrderSegs[i] = CreateSolidImage($"Seg_{i}", segRow, ColSteady);
-            }
 
-            // 当前指令与地形状态
             detailCmdTerrainText = CreateText("CmdTerrain", rt, "指令：保持编队 · 守阵  |  留营高地内", 12, ColInk, TextAnchor.MiddleLeft, FontStyle.Normal);
-            SetRect(detailCmdTerrainText.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), new Vector2(14f, 40f), new Vector2(-28f, 20f));
+            SetRect(detailCmdTerrainText.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), new Vector2(12f, 40f), new Vector2(-24f, 20f));
 
-            // 火绳鸟铳装填进度条（非火器队自动隐藏）
             reloadBarRoot = new GameObject("ReloadBarRoot");
             var rrt = reloadBarRoot.AddComponent<RectTransform>();
             rrt.SetParent(rt, false);
-            SetRect(rrt, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(-28f, 22f));
+            SetRect(rrt, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(-24f, 22f));
 
             var track = CreateSolidImage("ReloadTrack", rrt, ColTrackBg);
             StretchFill(track.rectTransform, 0f);
@@ -566,20 +554,20 @@ namespace SarhuCamp.UI
             reloadBarFill.rectTransform.offsetMin = new Vector2(2f, 2f);
             reloadBarFill.rectTransform.offsetMax = new Vector2(-2f, -2f);
 
-            reloadBarLabel = CreateText("ReloadLabel", rrt, "火绳鸟铳装填：齐射就绪", 11, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
+            reloadBarLabel = CreateText("ReloadLabel", rrt, "火绳鸟铳：齐射就绪", 11, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
             StretchFill(reloadBarLabel.rectTransform, 0f);
             reloadBarRoot.SetActive(false);
         }
 
         // =====================================================================
-        // 4. 底部中栏 4 联命令区 + 简明操作提示
+        // 4. 底部中栏 4 联命令区 + 升级操作提示
         // =====================================================================
 
         private void BuildBottomCommandBar()
         {
             var panel = CreatePanel("BottomCommandBar", canvasRect, ColPaper);
             var rt = panel.rectTransform;
-            SetRect(rt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(468f, 94f));
+            SetRect(rt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(536f, 94f));
 
             var btnRow = new GameObject("CmdBtnRow").AddComponent<RectTransform>();
             btnRow.SetParent(rt, false);
@@ -592,7 +580,7 @@ namespace SarhuCamp.UI
             hlg.childForceExpandWidth = true;
             hlg.childForceExpandHeight = true;
 
-            AddCommandButton(btnRow, SquadCommand.Move, "移动\n(右键)", ColPaperDim, ColInk);
+            AddCommandButton(btnRow, SquadCommand.Move, "移动 / 拉横阵\n(右键点击或拖拽)", ColPaperDim, ColInk);
             AddCommandButton(btnRow, SquadCommand.Stop, "停止\n(Shift+S)", ColPaperDim, ColInk);
             AddCommandButton(btnRow, SquadCommand.HoldFormation, "保持编队\n(H)", ColPaperDim, ColInk);
             AddCommandButton(btnRow, SquadCommand.Withdraw, "沿通路撤离\n(R)", new Color(0.902f, 0.800f, 0.576f, 0.96f), ColInk);
@@ -600,18 +588,18 @@ namespace SarhuCamp.UI
             var hintText = CreateText(
                 "ControlHint",
                 rt,
-                "左键点选/框选 · 右键行军 · 1-4编队 · WASD平移 · Q/E中键旋转 · 滚轮缩放 · V审模",
+                "左键框选 · 右键移/拖拉阵线 · 1-9编队 · 0全选 · 滚轮/WASD/QE · V审模(Tab切7兵种)",
                 11,
                 ColInkMuted,
                 TextAnchor.MiddleCenter,
                 FontStyle.Normal
             );
-            SetRect(hintText.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 8f), new Vector2(-18f, 20f));
+            SetRect(hintText.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 8f), new Vector2(-16f, 20f));
         }
 
         private void AddCommandButton(RectTransform parent, SquadCommand cmd, string label, Color baseCol, Color textCol)
         {
-            var (btn, _) = CreateActionButton("Cmd_" + cmd, parent, label, 13, baseCol, textCol, () => callbacks.onCommand?.Invoke(cmd));
+            var (btn, _) = CreateActionButton("Cmd_" + cmd, parent, label, 12, baseCol, textCol, () => callbacks.onCommand?.Invoke(cmd));
             cmdButtonBgs[cmd] = btn.GetComponent<Image>();
         }
 
@@ -623,24 +611,20 @@ namespace SarhuCamp.UI
         {
             var panel = CreatePanel("DispatchScrollPanel", canvasRect, ColPaper);
             dispatchPanelRect = panel.rectTransform;
-            SetRect(dispatchPanelRect, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -64f), new Vector2(332f, 264f));
+            SetRect(dispatchPanelRect, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -62f), new Vector2(368f, 256f));
 
-            // 卷轴头
             var header = CreateSolidImage("DispatchHeader", dispatchPanelRect, new Color(ColPaperDim.r, ColPaperDim.g, ColPaperDim.b, 0.95f));
             SetRect(header.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -6f), new Vector2(-12f, 28f));
 
-            var headerTitle = CreateText("DispatchTitle", header.rectTransform, "军情卷轴 · 吉林崖仅作战报呈现", 12, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
-            SetRect(headerTitle.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(8f, 0f), new Vector2(-62f, 0f));
+            var headerTitle = CreateText("DispatchTitle", header.rectTransform, "军情卷轴 · 雪寒冰河属【审美复原变体】 · 吉林崖仅作战报", 11, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            SetRect(headerTitle.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(6f, 0f), new Vector2(-56f, 0f));
 
             var (_, toggleTxt) = CreateActionButton("BtnToggleDispatch", header.rectTransform, "收卷", 11, ColPaper, ColBronze, ToggleDispatchCollapse);
             dispatchToggleText = toggleTxt;
             var btnRt = toggleTxt.transform.parent as RectTransform;
             if (btnRt != null)
-            {
-                SetRect(btnRt, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-4f, 0f), new Vector2(46f, 22f));
-            }
+                SetRect(btnRt, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-4f, 0f), new Vector2(44f, 22f));
 
-            // 滚动视口
             dispatchScrollRoot = new GameObject("DispatchScrollView");
             var scrollRt = dispatchScrollRoot.AddComponent<RectTransform>();
             scrollRt.SetParent(dispatchPanelRect, false);
@@ -669,7 +653,7 @@ namespace SarhuCamp.UI
             dispatchContentRect.anchorMax = new Vector2(1f, 1f);
             dispatchContentRect.pivot = new Vector2(0.5f, 1f);
             dispatchContentRect.anchoredPosition = Vector2.zero;
-            dispatchContentRect.sizeDelta = new Vector2(0f, 0f);
+            dispatchContentRect.sizeDelta = Vector2.zero;
 
             var vlg = dispatchContentRect.gameObject.AddComponent<VerticalLayoutGroup>();
             vlg.spacing = 6f;
@@ -691,30 +675,26 @@ namespace SarhuCamp.UI
             dispatchCollapsed = !dispatchCollapsed;
             if (dispatchScrollRoot != null) dispatchScrollRoot.SetActive(!dispatchCollapsed);
             if (dispatchPanelRect != null)
-            {
-                dispatchPanelRect.sizeDelta = new Vector2(332f, dispatchCollapsed ? 40f : 264f);
-            }
+                dispatchPanelRect.sizeDelta = new Vector2(368f, dispatchCollapsed ? 40f : 256f);
             if (dispatchToggleText != null)
-            {
                 dispatchToggleText.text = dispatchCollapsed ? "展卷" : "收卷";
-            }
         }
 
         // =====================================================================
-        // 6. 右下动态舆图小地图（180×180 RawImage + 程序化 Texture2D）
+        // 6. 右下 200×200 雪寒山河动态舆图小地图
         // =====================================================================
 
         private void BuildMinimapPanel()
         {
             var panel = CreatePanel("MinimapPanel", canvasRect, ColPaper);
             var rt = panel.rectTransform;
-            SetRect(rt, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-12f, 12f), new Vector2(204f, 222f));
+            SetRect(rt, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-12f, 12f), new Vector2(224f, 244f));
 
-            var header = CreateText("MinimapTitle", rt, "辽东舆图 · 点击跳转", 12, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            var header = CreateText("MinimapTitle", rt, "雪寒山河舆图", 12, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
             SetRect(header.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(12f, -6f), new Vector2(-24f, 20f));
 
-            var legend = CreateText("MinimapLegend", rt, "<color=#9D2B22>■明</color> <color=#284666>▲金</color>", 11, ColInk, TextAnchor.MiddleRight, FontStyle.Bold);
-            SetRect(legend.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -6f), new Vector2(74f, 20f));
+            var legend = CreateText("MinimapLegend", rt, "<color=#9D2B22>■◆明</color> <color=#284666>▲◆金</color>", 11, ColInk, TextAnchor.MiddleRight, FontStyle.Bold);
+            SetRect(legend.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -6f), new Vector2(100f, 20f));
 
             var mapGo = new GameObject("MinimapImage");
             var mapRt = mapGo.AddComponent<RectTransform>();
@@ -743,13 +723,17 @@ namespace SarhuCamp.UI
             minimapBasePixels = new Color32[MinimapRes * MinimapRes];
             minimapWorkPixels = new Color32[MinimapRes * MinimapRes];
 
-            Color paperLow = new Color(0.816f, 0.757f, 0.651f, 1f);
-            Color paperHigh = new Color(0.922f, 0.878f, 0.788f, 1f);
-            Color forestWash = new Color(0.678f, 0.718f, 0.620f, 1f);
-            Color contourInk = new Color(0.455f, 0.396f, 0.318f, 1f);
+            Color frostEarth = new Color(0.755f, 0.718f, 0.642f, 1f);
+            Color snowHigh = new Color(0.902f, 0.914f, 0.922f, 1f);
+            Color rockRidge = new Color(0.355f, 0.415f, 0.455f, 1f);
+            Color contourInk = new Color(0.320f, 0.360f, 0.395f, 1f);
+            Color iceRiverDeep = new Color(0.455f, 0.625f, 0.745f, 1f);
+            Color iceRiverEdge = new Color(0.745f, 0.835f, 0.895f, 1f);
+            Color fordGravel = new Color(0.810f, 0.748f, 0.615f, 1f);
+            Color pineForest = new Color(0.505f, 0.568f, 0.525f, 1f);
             Color pathGold = new Color(0.851f, 0.655f, 0.290f, 1f);
-            Color woodBrown = new Color(0.396f, 0.267f, 0.149f, 1f);
-            Color campInk = new Color(0.320f, 0.255f, 0.195f, 1f);
+            Color woodBrown = new Color(0.420f, 0.275f, 0.145f, 1f);
+            Color campInk = new Color(0.305f, 0.245f, 0.190f, 1f);
 
             for (int py = 0; py < MinimapRes; py++)
             {
@@ -762,68 +746,88 @@ namespace SarhuCamp.UI
                     float wx = Mathf.Lerp(-SarhuWorld.Half, SarhuWorld.Half, u);
 
                     float h = SarhuTerrainMath.SampleHeight(wx, wz);
-                    float elevT = Mathf.Clamp01((h + 4.5f) / 14.5f);
-                    Color col = Color.Lerp(paperLow, paperHigh, elevT);
+                    float slope = SarhuTerrainMath.SampleSlope(wx, wz);
+                    float snow = SarhuTerrainMath.SampleSnowWeight(wx, wz);
+                    float riverDist = SarhuTerrainMath.SampleRiverSignedDist(wx, wz);
 
-                    // 林缘淡松墨晕染
+                    // 1. 雪原白灰高地与裸露青灰岩脊
+                    float elevT = Mathf.Clamp01((h + 4f) / 48f);
+                    Color col = Color.Lerp(frostEarth, snowHigh, Mathf.Clamp01(snow * 0.85f + elevT * 0.20f));
+
+                    float rockMask = Mathf.Clamp01((slope - 0.34f) / 0.35f);
+                    col = Color.Lerp(col, rockRidge, rockMask * 0.82f);
+
+                    // 2. 雪松林墨晕
                     if (SarhuTerrainMath.IsInForestZone(wx, wz))
                     {
-                        col = Color.Lerp(col, forestWash, 0.52f);
+                        col = Color.Lerp(col, pineForest, 0.56f);
                     }
 
-                    // 墨线等高线（每 1.55m 一道细墨线）
-                    float mod = Mathf.Abs(h % 1.55f);
-                    if (mod < 0.085f)
+                    // 3. 山脊等高线（每 4.6m 一道清冷深青墨线）
+                    if (riverDist > 2f)
                     {
-                        col = Color.Lerp(col, contourInk, 0.38f);
+                        float mod = Mathf.Abs(h % 4.6f);
+                        if (mod < 0.22f)
+                        {
+                            col = Color.Lerp(col, contourInk, 0.36f);
+                        }
                     }
 
-                    // 淡金撤离通路
+                    // 4. 半封冻蜿蜒冰河与南北砂砾浅渡口
+                    if (riverDist < 2.2f)
+                    {
+                        bool inFord = SarhuTerrainMath.IsInRiverFord(wx, wz);
+                        if (inFord)
+                        {
+                            col = Color.Lerp(iceRiverEdge, fordGravel, 0.68f);
+                        }
+                        else if (SarhuTerrainMath.IsDeepWater(wx, wz))
+                        {
+                            col = iceRiverDeep;
+                        }
+                        else
+                        {
+                            col = Color.Lerp(iceRiverDeep, iceRiverEdge, 0.65f);
+                        }
+                    }
+
+                    // 5. 西南淡金撤离峡谷与撤离出口圈
                     float dPath = SarhuTerrainMath.DistToPath(wx, wz, SarhuWorld.WithdrawalWaypoints);
-                    if (dPath < 4.5f)
+                    if (dPath < 10.5f)
                     {
-                        float t = 1f - dPath / 4.5f;
-                        col = Color.Lerp(col, pathGold, 0.58f * t);
+                        float t = 1f - dPath / 10.5f;
+                        col = Color.Lerp(col, pathGold, 0.55f * t);
                     }
 
-                    // 西南撤离出口圆圈
                     float dEvac = Vector2.Distance(new Vector2(wx, wz), SarhuWorld.EvacCenter);
                     if (dEvac <= SarhuWorld.EvacRadius)
                     {
-                        float rim = Mathf.Abs(dEvac - SarhuWorld.EvacRadius) < 1.35f ? 0.85f : 0.28f;
+                        float rim = Mathf.Abs(dEvac - SarhuWorld.EvacRadius) < 2.4f ? 0.88f : 0.30f;
                         col = Color.Lerp(col, pathGold, rim);
                     }
 
-                    // 留营营界虚线环
+                    // 6. 扩建留营营界与木栅弧段
                     float dCamp = Vector2.Distance(new Vector2(wx, wz), SarhuWorld.CampCenter);
-                    if (Mathf.Abs(dCamp - SarhuWorld.CampRadius) < 1.05f)
+                    if (Mathf.Abs(dCamp - SarhuWorld.CampRadius) < 1.9f)
                     {
                         float ang = Mathf.Atan2(wz - SarhuWorld.CampCenter.y, wx - SarhuWorld.CampCenter.x);
                         if (Mathf.Sin(ang * 18f) > -0.15f)
-                        {
                             col = Color.Lerp(col, campInk, 0.72f);
-                        }
                     }
 
-                    // 留营木栅弧段
                     for (int a = 0; a < SarhuWorld.PalisadeArcs.Length; a++)
                     {
                         PalisadeArc arc = SarhuWorld.PalisadeArcs[a];
-                        if (Mathf.Abs(dCamp - arc.radius) < 1.35f)
+                        if (Mathf.Abs(dCamp - arc.radius) < 2.4f)
                         {
                             float ang = Mathf.Atan2(wz - SarhuWorld.CampCenter.y, wx - SarhuWorld.CampCenter.x);
                             if (ang >= arc.startAngle && ang <= arc.endAngle)
-                            {
                                 col = woodBrown;
-                            }
                         }
                     }
 
-                    // 舆图四边细墨框
                     if (px == 0 || py == 0 || px == MinimapRes - 1 || py == MinimapRes - 1)
-                    {
                         col = ColBronze;
-                    }
 
                     minimapBasePixels[py * MinimapRes + px] = (Color32)col;
                 }
@@ -865,34 +869,33 @@ namespace SarhuCamp.UI
             backdrop.color = new Color(0.08f, 0.07f, 0.06f, 0.72f);
 
             var card = CreatePanel("OutcomeCard", overlayRt, ColPaperSolid);
-            SetRect(card.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(620f, 388f));
+            SetRect(card.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(640f, 396f));
 
             var badgeImg = CreateSealBadge("OutcomeBadge", card.rectTransform, ColMingRed, "【玩法改编】局部脱离达成", 13);
-            SetRect(badgeImg.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -22f), new Vector2(260f, 30f));
+            SetRect(badgeImg.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -22f), new Vector2(268f, 30f));
             outcomeBadgeText = badgeImg.GetComponentInChildren<Text>();
 
-            outcomeTitleText = CreateText("OutcomeTitle", card.rectTransform, "局部编队已沿预设通路撤出", 24, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
+            outcomeTitleText = CreateText("OutcomeTitle", card.rectTransform, "山河局部编队已沿西南雪谷撤出", 23, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
             SetRect(outcomeTitleText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -62f), new Vector2(-48f, 34f));
 
             outcomeBodyText = CreateText("OutcomeBody", card.rectTransform, "", 14, ColInk, TextAnchor.UpperLeft, FontStyle.Normal);
+            outcomeBodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
             SetRect(outcomeBodyText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -104f), new Vector2(-56f, 76f));
 
             outcomeStatsText = CreateText("OutcomeStats", card.rectTransform, "", 14, ColMingRed, TextAnchor.MiddleCenter, FontStyle.Bold);
             SetRect(outcomeStatsText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -188f), new Vector2(-56f, 26f));
 
-            // 史实边界声明框
             var histBox = CreateSolidImage("HistoricalNoteBox", card.rectTransform, new Color(ColPaperDim.r, ColPaperDim.g, ColPaperDim.b, 0.96f));
-            SetRect(histBox.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 74f), new Vector2(-52f, 88f));
+            SetRect(histBox.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 74f), new Vector2(-52f, 92f));
 
             outcomeHistoryText = CreateText("HistoricalNoteText", histBox.rectTransform, "", 12, ColInkMuted, TextAnchor.MiddleLeft, FontStyle.Normal);
+            outcomeHistoryText.horizontalOverflow = HorizontalWrapMode.Wrap;
             StretchFill(outcomeHistoryText.rectTransform, 10f);
 
             var (_, resetTxt) = CreateActionButton("BtnOutcomeReset", card.rectTransform, "重整留营 · 再战一次", 15, ColMingRed, ColPaperSolid, () => callbacks.onReset?.Invoke());
             var resetRt = resetTxt.transform.parent as RectTransform;
             if (resetRt != null)
-            {
-                SetRect(resetRt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(210f, 40f));
-            }
+                SetRect(resetRt, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(214f, 40f));
 
             outcomeOverlay.SetActive(false);
         }
@@ -903,14 +906,24 @@ namespace SarhuCamp.UI
 
         private void UpdateTopBar(SimulationSnapshot state, bool inspectMode, bool muted)
         {
+            int mingCavAlive = 0;
+            for (int i = 0; i < state.squads.Count; i++)
+            {
+                SquadSnapshot sq = state.squads[i];
+                if (sq.faction == Faction.Ming && !sq.evacuated && sq.isCavalry)
+                    mingCavAlive += sq.aliveCount;
+            }
+
             int mins = Mathf.FloorToInt(state.timeSec / 60f);
             int secs = Mathf.FloorToInt(state.timeSec % 60f);
-            topStatsText.text =
-                $"<color=#9D2B22>明军 {state.mingAlive}/{state.mingInitial}</color>  ·  " +
-                $"<color=#8C6B3F>已撤 {state.evacuatedSoldiers}</color>  ·  " +
-                $"<color=#284666>后金 {state.jinAlive}</color>  ·  {mins:00}:{secs:00}";
+            int wave = Mathf.Max(1, state.waveIndex);
 
-            inspectBtnText.text = inspectMode ? "退出审模[V]" : "审模特写[V]";
+            topStatsText.text =
+                $"<color=#9D2B22>明 {state.mingAlive}/{state.mingInitial}(骑{mingCavAlive})</color> · " +
+                $"<color=#8C6B3F>已撤 {state.evacuatedSoldiers}</color> · " +
+                $"<color=#284666>金 {state.jinAlive}</color> · 第{wave}波 · {mins:00}:{secs:00}";
+
+            inspectBtnText.text = inspectMode ? "退出审模" : "审模[V]";
             inspectBtn.GetComponent<Image>().color = inspectMode ? new Color(0.89f, 0.77f, 0.54f, 0.96f) : ColPaperDim;
 
             muteBtnText.text = muted ? "音效:关" : "音效:开";
@@ -928,9 +941,10 @@ namespace SarhuCamp.UI
                 SquadCardWidgets w = squadCards[cardIdx];
                 w.squadId = sq.id;
                 w.root.SetActive(true);
+                w.typeBadgeText.text = GetUnitShortGlyph(sq.unitType);
+                w.typeBadgeBg.color = sq.isCavalry ? ColBronze : ColMingRed;
                 w.nameText.text = $"[{cardIdx + 1}] {sq.name}";
-                w.countText.text = sq.evacuated ? "已撤出" : $"{sq.aliveCount}/{sq.initialCount}";
-                w.cmdText.text = sq.evacuated ? "局部保全脱离" : GetShortCommandLabel(sq.command);
+                w.countText.text = sq.evacuated ? "已撤" : $"{sq.aliveCount}/{sq.initialCount}";
 
                 if (sq.evacuated)
                 {
@@ -958,6 +972,7 @@ namespace SarhuCamp.UI
         {
             SquadSnapshot? primary = null;
             int selectedCount = 0;
+            int selectedTotalAlive = 0;
 
             for (int i = 0; i < state.squads.Count; i++)
             {
@@ -966,12 +981,12 @@ namespace SarhuCamp.UI
                 {
                     if (!primary.HasValue) primary = sq;
                     selectedCount++;
+                    selectedTotalAlive += sq.aliveCount;
                 }
             }
 
             if (!primary.HasValue)
             {
-                // 无选中时展示首支尚存明军编队并提示
                 for (int i = 0; i < state.squads.Count; i++)
                 {
                     if (state.squads[i].faction == Faction.Ming && !state.squads[i].evacuated && state.squads[i].aliveCount > 0)
@@ -992,12 +1007,20 @@ namespace SarhuCamp.UI
             SquadSnapshot s = primary.Value;
             UnitLoreLabel lore = SarhuDispatches.GetUnitLore(s.unitType);
 
-            detailTitleText.text = selectedCount > 1 ? $"{s.name} 等 {selectedCount} 队" : s.name;
-            detailCountText.text = $"{s.aliveCount} / {s.initialCount} 人";
+            if (selectedCount > 1)
+            {
+                detailTitleText.text = $"已选 {selectedCount} 队 · 可右键拖拽拉横阵";
+                detailCountText.text = $"共 {selectedTotalAlive} 众";
+            }
+            else
+            {
+                detailTitleText.text = s.name;
+                detailCountText.text = s.isCavalry ? $"{s.aliveCount}/{s.initialCount} 骑" : $"{s.aliveCount}/{s.initialCount} 人";
+            }
+
             detailLayerText.text = $"{lore.evidenceTag} · {lore.name}";
             detailRoleText.text = lore.role;
 
-            // 三段可视化秩序条（稳=3格绿, 摇=2格黄, 危=1格焦赭, 溃=全红暗警）
             Color ordCol = GetOrderColor(s.orderState);
             detailOrderLabelText.text = GetOrderFullLabel(s.orderState);
             detailOrderLabelText.color = ordCol;
@@ -1009,21 +1032,17 @@ namespace SarhuCamp.UI
             for (int i = 0; i < 3; i++)
             {
                 if (s.orderState == OrderState.Routed)
-                {
-                    detailOrderSegs[i].color = new Color(ColMingRed.r, ColMingRed.g, ColMingRed.b, 0.35f);
-                }
+                    detailOrderSegs[i].color = new Color(ColRouted.r, ColRouted.g, ColRouted.b, 0.45f);
                 else
-                {
                     detailOrderSegs[i].color = i < litSegs ? ordCol : ColTrackBg;
-                }
             }
 
-            string terrainTag = s.onWithdrawalPath ? "撤离通路"
+            string terrainTag = s.inFord ? "冰河浅渡"
+                              : s.onWithdrawalPath ? "西南撤离谷"
                               : s.inCamp ? "留营高地内"
-                              : s.inForest ? "疏林缘地" : "山坡接战区";
+                              : s.inForest ? "雪松林缘" : "雪寒山坡";
             detailCmdTerrainText.text = $"指令：{GetFullCommandLabel(s.command)}  |  {terrainTag}";
 
-            // 火绳鸟铳装填条
             if (s.unitType == UnitType.MingMatchlock)
             {
                 reloadBarRoot.SetActive(true);
@@ -1037,7 +1056,6 @@ namespace SarhuCamp.UI
                 reloadBarRoot.SetActive(false);
             }
 
-            // 高亮当前选中编队指令按钮
             foreach (var kv in cmdButtonBgs)
             {
                 bool active = selectedCount > 0 && s.command == kv.Key;
@@ -1060,11 +1078,8 @@ namespace SarhuCamp.UI
             lastReportCount = state.reports.Count;
 
             for (int i = dispatchContentRect.childCount - 1; i >= 0; i--)
-            {
                 Destroy(dispatchContentRect.GetChild(i).gameObject);
-            }
 
-            // 最新战报置顶，立即可见
             for (int i = state.reports.Count - 1; i >= 0; i--)
             {
                 DispatchReport rep = state.reports[i];
@@ -1115,7 +1130,6 @@ namespace SarhuCamp.UI
             Color32 cGold = (Color32)ColPaleGold;
             Color32 cCam = (Color32)ColInk;
 
-            // 绘制双方在场编队（明军暗朱红方点、后金靛青三角点）
             for (int i = 0; i < state.squads.Count; i++)
             {
                 SquadSnapshot sq = state.squads[i];
@@ -1124,22 +1138,29 @@ namespace SarhuCamp.UI
                 WorldToMinimap(sq.center.x, sq.center.z, out int mx, out int my);
                 if (sq.faction == Faction.Ming)
                 {
-                    if (sq.selected)
+                    if (sq.isCavalry)
                     {
-                        DrawSquare(mx, my, 4, cGold);
+                        if (sq.selected) DrawDiamond(mx, my, 5, cGold);
+                        DrawDiamond(mx, my, 4, cMing);
                     }
-                    DrawSquare(mx, my, 3, cMing);
+                    else
+                    {
+                        if (sq.selected) DrawSquare(mx, my, 4, cGold);
+                        DrawSquare(mx, my, 3, cMing);
+                    }
                 }
                 else
                 {
-                    DrawTriangle(mx, my, 3, cJin);
+                    if (sq.isCavalry)
+                        DrawDiamond(mx, my, 4, cJin);
+                    else
+                        DrawTriangle(mx, my, 3, cJin);
                 }
             }
 
-            // 绘制相机视框
             WorldToMinimap(camTarget.x, camTarget.z, out int cx, out int cy);
-            int halfW = Mathf.Clamp(Mathf.RoundToInt(camDist * 0.55f), 8, 44);
-            int halfH = Mathf.Clamp(Mathf.RoundToInt(camDist * 0.36f), 6, 30);
+            int halfW = Mathf.Clamp(Mathf.RoundToInt(camDist * 0.30f), 7, 48);
+            int halfH = Mathf.Clamp(Mathf.RoundToInt(camDist * 0.20f), 5, 34);
             DrawRectOutline(cx - halfW, cy - halfH, cx + halfW, cy + halfH, cCam);
 
             minimapTex.SetPixels32(minimapWorkPixels);
@@ -1188,14 +1209,14 @@ namespace SarhuCamp.UI
                 outcomeBodyText.text = copy.body;
                 int mins = Mathf.FloorToInt(state.timeSec / 60f);
                 int secs = Mathf.FloorToInt(state.timeSec % 60f);
-                outcomeStatsText.text = $"撤出兵力：{state.evacuatedSoldiers} 人（{state.evacuatedSquads} 队）  ·  尚在营内：{state.mingAlive} 人  ·  历时 {mins:00}:{secs:00}";
+                outcomeStatsText.text = $"撤出兵力：{state.evacuatedSoldiers} 人/骑（{state.evacuatedSquads} 队）  ·  尚在战场：{state.mingAlive}  ·  历时 {mins:00}:{secs:00}";
                 outcomeHistoryText.text = copy.historicalNote;
                 outcomeOverlay.SetActive(true);
             }
         }
 
         // =====================================================================
-        // 小地图像素绘制工具
+        // 小地图像素绘制工具（步兵方/三角 vs 骑兵菱形）
         // =====================================================================
 
         private static void WorldToMinimap(float wx, float wz, out int px, out int py)
@@ -1209,19 +1230,23 @@ namespace SarhuCamp.UI
         private void SetMinimapPixel(int x, int y, Color32 c)
         {
             if (x >= 1 && x < MinimapRes - 1 && y >= 1 && y < MinimapRes - 1)
-            {
                 minimapWorkPixels[y * MinimapRes + x] = c;
-            }
         }
 
         private void DrawSquare(int cx, int cy, int r, Color32 c)
         {
             for (int dy = -r; dy <= r; dy++)
-            {
                 for (int dx = -r; dx <= r; dx++)
-                {
                     SetMinimapPixel(cx + dx, cy + dy, c);
-                }
+        }
+
+        private void DrawDiamond(int cx, int cy, int r, Color32 c)
+        {
+            for (int dy = -r; dy <= r; dy++)
+            {
+                int span = r - Mathf.Abs(dy);
+                for (int dx = -span; dx <= span; dx++)
+                    SetMinimapPixel(cx + dx, cy + dy, c);
             }
         }
 
@@ -1231,9 +1256,7 @@ namespace SarhuCamp.UI
             {
                 int half = Mathf.RoundToInt((r - dy) * 0.6f);
                 for (int dx = -half; dx <= half; dx++)
-                {
                     SetMinimapPixel(cx + dx, cy + dy, c);
-                }
             }
         }
 
@@ -1318,12 +1341,10 @@ namespace SarhuCamp.UI
             btn.targetGraphic = img;
             SetupButtonColors(btn);
             if (onClick != null)
-            {
                 btn.onClick.AddListener(() => onClick());
-            }
 
             var txt = CreateText("Label", img.rectTransform, label, fontSize, textCol, TextAnchor.MiddleCenter, FontStyle.Bold);
-            StretchFill(txt.rectTransform, 4f);
+            StretchFill(txt.rectTransform, 3f);
             return (btn, txt);
         }
 
@@ -1359,6 +1380,20 @@ namespace SarhuCamp.UI
         // 中文状态文案映射
         // =====================================================================
 
+        private static string GetUnitShortGlyph(UnitType unitType)
+        {
+            switch (unitType)
+            {
+                case UnitType.MingSpearman: return "枪";
+                case UnitType.MingShieldGuard: return "盾";
+                case UnitType.MingMatchlock: return "铳";
+                case UnitType.MingCavalry: return "骑";
+                case UnitType.LaterJinHeavyMelee: return "重";
+                case UnitType.LaterJinCavalry: return "骑";
+                default: return "弓";
+            }
+        }
+
         private static Color GetOrderColor(OrderState order)
         {
             switch (order)
@@ -1366,7 +1401,7 @@ namespace SarhuCamp.UI
                 case OrderState.Steady: return ColSteady;
                 case OrderState.Shaken: return ColShaken;
                 case OrderState.Wavering: return ColWavering;
-                default: return ColMingRed;
+                default: return ColRouted;
             }
         }
 
@@ -1389,18 +1424,6 @@ namespace SarhuCamp.UI
                 case OrderState.Shaken: return "阵脚动摇";
                 case OrderState.Wavering: return "濒临溃散";
                 default: return "队形溃散";
-            }
-        }
-
-        private static string GetShortCommandLabel(SquadCommand cmd)
-        {
-            switch (cmd)
-            {
-                case SquadCommand.HoldFormation: return "守阵";
-                case SquadCommand.Move: return "行进";
-                case SquadCommand.Stop: return "驻止";
-                case SquadCommand.Withdraw: return "撤离";
-                default: return "待命";
             }
         }
 

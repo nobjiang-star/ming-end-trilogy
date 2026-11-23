@@ -1,8 +1,8 @@
 // ============================================================================
-// 模块：SarhuContracts（共享数据契约与世界常量）
-// 职责：定义三类步兵枚举（明军长兵/明军火器/后金弓步）、士气秩序四态、编队指令、
-//       留营与西南撤离通路空间常量，以及仿真与渲染解耦的只读快照与事件结构。
-// 红线：仅含首张切片三类步兵占位；不含骑兵、炮兵或英雄技能。
+// 模块：SarhuContracts（共享数据契约与 360x360 雪寒山河世界常量）
+// 职责：定义七类步骑兵种枚举、士气秩序四态、编队指令、骑兵冲锋与涉渡快照字段、
+//       辽东崇山雪原/半封冻冰河/南北双渡口/扩建留营/西南峡谷撤离通路空间常量。
+// 依据：ADR-020（M2-Grand）；雪寒冰河属【审美复原变体/玩法改编】，非现代水库，炮兵暂未入场。
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -17,13 +17,34 @@ namespace SarhuCamp.Core
     }
 
     /// <summary>
-    /// 首张切片严格限定三类步兵占位（ADR-009 / ADR-017 / ADR-018）
+    /// M2-Grand 萨尔浒大战场七类步骑占位兵种（ADR-020 审校约束内）
     /// </summary>
     public enum UnitType
     {
         MingSpearman,
+        MingShieldGuard,
         MingMatchlock,
-        LaterJinArcher
+        MingCavalry,
+        LaterJinArcher,
+        LaterJinHeavyMelee,
+        LaterJinCavalry
+    }
+
+    /// <summary>兵种属性辅助判定</summary>
+    public static class SarhuUnitRules
+    {
+        public static bool IsCavalry(UnitType unitType)
+        {
+            return unitType == UnitType.MingCavalry || unitType == UnitType.LaterJinCavalry;
+        }
+
+        public static bool IsMing(UnitType unitType)
+        {
+            return unitType == UnitType.MingSpearman ||
+                   unitType == UnitType.MingShieldGuard ||
+                   unitType == UnitType.MingMatchlock ||
+                   unitType == UnitType.MingCavalry;
+        }
     }
 
     public enum OrderState
@@ -51,6 +72,7 @@ namespace SarhuCamp.Core
         Aim,
         Fire,
         Reload,
+        Charge,
         Rout,
         Dead
     }
@@ -67,6 +89,7 @@ namespace SarhuCamp.Core
         MatchlockVolley,
         ArrowVolley,
         MeleeClash,
+        CavalryCharge,
         SoldierDown,
         OrderChanged,
         CommandIssued,
@@ -91,29 +114,39 @@ namespace SarhuCamp.Core
 
     public static class SarhuWorld
     {
-        public const float Size = 140f;
-        public const float Half = 70f;
-        public static readonly Vector2 CampCenter = new Vector2(-16f, 14f);
-        public const float CampRadius = 21f;
-        public static readonly Vector2 EvacCenter = new Vector2(-55f, 51f);
-        public const float EvacRadius = 11.5f;
+        public const float Size = 360f;
+        public const float Half = 180f;
+        public const float WaterLevel = -3.8f;
+
+        public static readonly Vector2 CampCenter = new Vector2(-58f, 12f);
+        public const float CampRadius = 34f;
+
+        public static readonly Vector2 OutpostCenter = new Vector2(-14f, -40f);
+        public static readonly Vector2 EvacCenter = new Vector2(-142f, 132f);
+        public const float EvacRadius = 18f;
+
+        public const float NorthFordZ = -55f;
+        public const float NorthFordHalfLen = 13.5f;
+        public const float SouthFordZ = 52f;
+        public const float SouthFordHalfLen = 14.5f;
+        public static readonly Vector2 NorthPassCenter = new Vector2(-10f, -138f);
 
         public static readonly Vector2[] WithdrawalWaypoints =
         {
-            new Vector2(-24f, 22f),
-            new Vector2(-34f, 32f),
-            new Vector2(-45f, 42f),
-            new Vector2(-55f, 51f),
+            new Vector2(-82f, 34f),
+            new Vector2(-102f, 62f),
+            new Vector2(-122f, 96f),
+            new Vector2(-142f, 132f),
         };
 
         /// <summary>
-        /// 留营木栅弧段与缺口（不规整排布，无望楼）
+        /// 扩建留营木栅弧段与三大营口缺口（不规整原木排布，无望楼）
         /// </summary>
         public static readonly PalisadeArc[] PalisadeArcs =
         {
-            new PalisadeArc(-2.45f, -1.32f, 20.5f),
-            new PalisadeArc(-0.92f, 0.25f, 21.2f),
-            new PalisadeArc(0.65f, 1.72f, 20.2f),
+            new PalisadeArc(-2.45f, -1.18f, 33.2f),
+            new PalisadeArc(-0.72f, 0.34f, 34.0f),
+            new PalisadeArc(0.78f, 1.82f, 33.0f),
         };
     }
 
@@ -133,6 +166,8 @@ namespace SarhuCamp.Core
         public bool inMelee;
         public float slope;
         public bool inForest;
+        public bool inFord;
+        public float speedRatio; // 0..1+ 实测移速占基准速度比，用于驱动马蹄步频与扬雪强度
     }
 
     [Serializable]
@@ -142,6 +177,7 @@ namespace SarhuCamp.Core
         public string name;
         public Faction faction;
         public UnitType unitType;
+        public bool isCavalry;
         public SquadCommand command;
         public OrderState orderState;
         public float morale;
@@ -155,6 +191,7 @@ namespace SarhuCamp.Core
         public bool evacuated;
         public bool inCamp;
         public bool inForest;
+        public bool inFord;
         public bool onWithdrawalPath;
         public float volleyReady; // 0..1
     }
@@ -196,9 +233,9 @@ namespace SarhuCamp.Core
         public int jinAlive;
         public int jinInitial;
         public int waveIndex;
-        public readonly List<SquadSnapshot> squads = new List<SquadSnapshot>(12);
-        public readonly List<SoldierSnapshot> soldiers = new List<SoldierSnapshot>(128);
-        public readonly List<DispatchReport> reports = new List<DispatchReport>(8);
-        public readonly List<BattleEvent> events = new List<BattleEvent>(64);
+        public readonly List<SquadSnapshot> squads = new List<SquadSnapshot>(24);
+        public readonly List<SoldierSnapshot> soldiers = new List<SoldierSnapshot>(384);
+        public readonly List<DispatchReport> reports = new List<DispatchReport>(12);
+        public readonly List<BattleEvent> events = new List<BattleEvent>(128);
     }
 }

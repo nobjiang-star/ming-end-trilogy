@@ -1,8 +1,8 @@
 // ============================================================================
-// 模块：SarhuBootstrap（M1 正式场景主引导器）
-// 职责：挂载于 SarhuCampBattle.unity，负责启动并串联地形环境、精细三步兵模型、
-//       纯 C# RTS 仿真引擎、战场特效、3D 空间音效、New Input System 相机与原创刻本 HUD。
-// 依据：ADR-018（Unity 6000.6.10f1 + URP 3D，Steam Desktop M1 垂直切片）
+// 模块：SarhuBootstrap（M2-Grand 360x360 雪寒山河大战场正式场景主引导器）
+// 职责：挂载于 SarhuCampBattle.unity，串联 360x360 雪山冰河地形环境、7 类步骑单位模型、
+//       纯 C# RTS 仿真引擎、大军团特效与世界旗标、20 路 3D 空间音效、拖拽布阵相机与 9 队刻本 HUD。
+// 依据：ADR-020（Unity 6000.6.10f1 + URP 3D，Steam Desktop M2-Grand 垂直切片）
 // ============================================================================
 using System.Collections.Generic;
 using UnityEngine;
@@ -19,8 +19,7 @@ using SarhuCamp.Vfx;
 namespace SarhuCamp
 {
     /// <summary>
-    /// 1619 萨尔浒山留营受攻 · Unity 6 M1 正式垂直切片主引导器（ADR-018）。
-    /// 负责在运行时装配地形环境、精细三步兵单位、RTS 仿真、VFX、空间音效、相机与原创刻本 HUD。
+    /// 1619 萨尔浒雪寒山河大战场 · Unity 6 M2-Grand 正式垂直切片主引导器（ADR-020）。
     /// </summary>
     public class SarhuBootstrap : MonoBehaviour
     {
@@ -32,17 +31,20 @@ namespace SarhuCamp
         public SarhuEnvironmentController EnvironmentController { get; private set; }
 
         private Transform unitsRoot;
-        private readonly Dictionary<string, SarhuSoldierRig> soldierRigs = new Dictionary<string, SarhuSoldierRig>(128);
+        private readonly Dictionary<string, SarhuSoldierRig> soldierRigs = new Dictionary<string, SarhuSoldierRig>(384);
         private readonly HashSet<string> activeIdsBuffer = new HashSet<string>();
-        private readonly List<string> removeIdsBuffer = new List<string>(32);
+        private readonly List<string> removeIdsBuffer = new List<string>(64);
 
         private GameObject clickPulseGo;
+        private Mesh clickPulseMesh;
         private Material clickPulseMat;
         private float clickPulseAge = 99f;
 
         private void Awake()
         {
             Application.targetFrameRate = 60;
+            SarhuTextureFactory.ClearCache();
+            SarhuUnitBuilder.ClearCache();
 
             var mainCam = UnityEngine.Camera.main;
             if (mainCam == null)
@@ -58,46 +60,48 @@ namespace SarhuCamp
             }
 
             mainCam.allowHDR = true;
+            mainCam.farClipPlane = Mathf.Max(mainCam.farClipPlane, 950f);
             var camData = mainCam.GetComponent<UniversalAdditionalCameraData>();
             if (camData == null) camData = mainCam.gameObject.AddComponent<UniversalAdditionalCameraData>();
             camData.renderPostProcessing = true;
 
-            // 1. 辽东早春萨尔浒山留营环境与 150x150 高精地形
+            // 1. 360x360 辽东雪寒崇山冰河大战场环境
             var envRoot = new GameObject("BattlefieldEnvironment");
             envRoot.transform.SetParent(transform, false);
             EnvironmentController = SarhuEnvironmentBuilder.Build(envRoot.transform);
 
-            // 2. 兵员父节点
+            // 2. 步骑兵员父节点
             var unitsGo = new GameObject("BattleUnits");
             unitsGo.transform.SetParent(transform, false);
             unitsRoot = unitsGo.transform;
 
-            // 3. 战场特效管理器
+            // 3. 大军团特效、冬山飘雪、篝火炊烟、世界旗标与拉阵预览控制器
             var vfxGo = new GameObject("BattleVfx");
             vfxGo.transform.SetParent(transform, false);
             VfxController = vfxGo.AddComponent<SarhuVfxController>();
             VfxController.Initialize();
 
-            // 4. 3D 空间战场音效引擎
+            // 4. 20 路 3D 空间战场音效引擎
             var audioGo = new GameObject("BattleAudio");
             audioGo.transform.SetParent(transform, false);
             AudioManager = audioGo.AddComponent<SarhuAudioManager>();
             AudioManager.EnsureInitialized();
 
-            // 5. 纯 C# 编队制 RTS 模拟引擎
+            // 5. 纯 C# 步骑编队制 RTS 模拟引擎
             Simulation = new SarhuSimulation();
 
             // 6. 地面移动点击脉冲环
             BuildClickPulseRing();
 
-            // 7. RTS 相机与 New Input System 控制器
+            // 7. RTS 相机与 New Input System 拖拽布阵控制器
             var camRigGo = new GameObject("RtsCameraController");
             camRigGo.transform.SetParent(transform, false);
             CameraController = camRigGo.AddComponent<SarhuRtsCameraController>();
             CameraController.Initialize(mainCam, Simulation, TriggerMovePulse);
             CameraController.onToggleMuteRequested = ToggleMute;
+            CameraController.onFormationPreview = VfxController.SetFormationPreview;
 
-            // 8. 原创明代刻本 / 舆图 uGUI HUD
+            // 8. 9 队原创明代刻本 / 200x200 雪寒山河舆图 uGUI HUD
             var hudGo = new GameObject("OriginalHud");
             hudGo.transform.SetParent(transform, false);
             HudController = hudGo.AddComponent<SarhuHudController>();
@@ -111,10 +115,11 @@ namespace SarhuCamp
                 onToggleMute = ToggleMute,
                 onToggleInspectMode = () => CameraController.SetInspectMode(!CameraController.IsInspectMode),
                 onFocusCamp = () => CameraController.FocusCamp(),
+                onFocusFords = () => CameraController.FocusFords(),
                 onFocusWithdraw = () => CameraController.FocusWithdraw(),
             });
 
-            // 同步首帧士兵姿态与 HUD
+            // 同步首帧大军姿态、特效旗标与 HUD
             var initial = Simulation.GetSnapshot();
             SyncSoldiers(initial, 0.016f);
             VfxController.UpdateOverlays(initial, 0.016f);
@@ -125,6 +130,12 @@ namespace SarhuCamp
                 CameraController.IsInspectMode,
                 AudioManager.IsMuted,
                 CameraController.ActiveSelectionScreenRect);
+        }
+
+        private void OnDestroy()
+        {
+            if (clickPulseMesh != null) Destroy(clickPulseMesh);
+            if (clickPulseMat != null) Destroy(clickPulseMat);
         }
 
         private void Update()
@@ -159,12 +170,24 @@ namespace SarhuCamp
             }
             soldierRigs.Clear();
 
+            if (VfxController != null)
+            {
+                VfxController.SetFormationPreview(false, Vector2.zero, Vector2.zero, 0f);
+            }
+
             Simulation.Reset();
-            CameraController.SetInspectMode(false);
-            CameraController.FocusCamp();
+            CameraController.ResetToOpeningOverview(instant: false);
 
             var snap = Simulation.GetSnapshot();
             SyncSoldiers(snap, 0.016f);
+            VfxController.UpdateOverlays(snap, 0.016f);
+            HudController.UpdateHud(
+                snap,
+                CameraController.TargetPosition,
+                CameraController.CurrentDist,
+                CameraController.IsInspectMode,
+                AudioManager.IsMuted,
+                CameraController.ActiveSelectionScreenRect);
         }
 
         private void ToggleMute()
@@ -235,8 +258,8 @@ namespace SarhuCamp
             mr.receiveShadows = false;
 
             const int segs = 32;
-            const float rIn = 0.55f;
-            const float rOut = 0.82f;
+            const float rIn = 0.65f;
+            const float rOut = 0.98f;
             var verts = new Vector3[segs * 2];
             var tris = new int[segs * 6];
             for (int i = 0; i < segs; i++)
@@ -256,11 +279,11 @@ namespace SarhuCamp
                 tris[t + 4] = next * 2;
                 tris[t + 5] = next * 2 + 1;
             }
-            var mesh = new Mesh { name = "ClickPulseRingMesh" };
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mf.sharedMesh = mesh;
+            clickPulseMesh = new Mesh { name = "ClickPulseRingMesh" };
+            clickPulseMesh.vertices = verts;
+            clickPulseMesh.triangles = tris;
+            clickPulseMesh.RecalculateNormals();
+            mf.sharedMesh = clickPulseMesh;
 
             var shader = Shader.Find("Universal Render Pipeline/Unlit");
             if (shader == null && GraphicsSettings.currentRenderPipeline != null)
@@ -279,8 +302,8 @@ namespace SarhuCamp
         private void TriggerMovePulse(Vector3 pos)
         {
             if (clickPulseGo == null) return;
-            clickPulseGo.transform.position = new Vector3(pos.x, SarhuTerrainMath.SampleHeight(pos.x, pos.z) + 0.14f, pos.z);
-            clickPulseGo.transform.localScale = Vector3.one * 0.55f;
+            clickPulseGo.transform.position = new Vector3(pos.x, SarhuTerrainMath.SampleHeight(pos.x, pos.z) + 0.18f, pos.z);
+            clickPulseGo.transform.localScale = Vector3.one * 0.65f;
             clickPulseGo.SetActive(true);
             clickPulseAge = 0f;
         }
@@ -296,7 +319,7 @@ namespace SarhuCamp
                 return;
             }
             float t = clickPulseAge / dur;
-            clickPulseGo.transform.localScale = Vector3.one * (0.55f + t * 2.2f);
+            clickPulseGo.transform.localScale = Vector3.one * (0.65f + t * 2.8f);
             clickPulseMat.SetColor("_BaseColor", new Color(0.90f, 0.75f, 0.42f, (1f - t) * 0.85f));
         }
 

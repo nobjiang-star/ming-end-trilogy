@@ -1,7 +1,11 @@
 // ============================================================================
-// 模块：SarhuLaterJinAI（后金非对称分层战术 AI）
-// 职责：驱动初始 3 支 + 38s/72s 2 支林缘包抄增援（共 5 支后金弓步编队）：
-//       先于林缘中距弓箭齐射消耗秩序，察觉动摇或逼近后拔刀突击，并在玩家撤离时分兵截击。
+// 模块：SarhuLaterJinAI（ADR-020 10 支后金多兵种波次与步骑协同非对称战术 AI）
+// 职责：
+//   1. 管理 6 支初始河东编队（96 人/骑）与 45s / 85s 两波增援（共 10 支 = 164 人/骑）；
+//   2. 重步先锋（LaterJinHeavyMelee）：扛矢跨渡口强攻营口与前哨；
+//   3. 游骑甲兵（LaterJinCavalry）：绕翼猎杀火器、动摇侧背与撤离纵队，遇坚守长枪主动侧切绕后；
+//   4. 弓步甲兵（LaterJinArcher）：林缘/河岸齐射消耗秩序，趁动摇/近距拔刀突击；
+//   5. 撤离追击截断与断后接战响应；所有输出点经地形安全校验远离深水主航道。
 // ============================================================================
 using System;
 using System.Collections.Generic;
@@ -27,6 +31,7 @@ namespace SarhuCamp.Sim
         AdvanceSkirmish,
         VolleyPressure,
         MeleeCharge,
+        FlankManeuver,
         PursuitCutoff
     }
 
@@ -43,18 +48,21 @@ namespace SarhuCamp.Sim
         public int initialCount;
         public float centerX;
         public float centerZ;
+        public float facing;
         public bool evacuated;
         public bool inCamp;
         public bool inForest;
+        public bool inFord;
         public bool onWithdrawalPath;
-        public float meleeRatio; // 处于近战接敌状态的单兵占比 0..1
+        public float meleeRatio;
     }
 
-    /// <summary>后金编队生成规格（初始部署与定时林缘增援共用）</summary>
+    /// <summary>后金编队生成规格（初始部署与定时增援共用，支持多兵种）</summary>
     public struct JinSquadSpawnSpec
     {
         public string id;
         public string name;
+        public UnitType unitType;
         public int count;
         public float spawnX;
         public float spawnZ;
@@ -82,15 +90,11 @@ namespace SarhuCamp.Sim
     {
         public readonly List<JinSquadSpawnSpec> NewSpawns = new List<JinSquadSpawnSpec>(4);
         public int WaveIndex = 1;
-        public readonly Dictionary<string, AiSquadDirective> Directives = new Dictionary<string, AiSquadDirective>(8);
+        public readonly Dictionary<string, AiSquadDirective> Directives = new Dictionary<string, AiSquadDirective>(16);
     }
 
     /// <summary>
-    /// 后金非对称步战战术 AI 控制器：
-    /// - 初始部署 3 支弓箭兼近战编队（42 人），并于 38s / 72s 从东北与北侧林缘增援 2 支侧翼包抄编队（共 5 支）
-    /// - 林缘/中距弓箭齐射持续削弱明军秩序
-    /// - 察觉明军动摇、近距、火器暴露或数轮齐射后拔刀近战突击
-    /// - 侦测明军执行撤离令时分兵追击截断西南撤离通路；遇明军长兵断后则被迫接战
+    /// 后金多兵种协同战术 AI 控制器（ADR-020 / M2-Grand，10 支编队合计 164 人/骑）。
     /// </summary>
     public sealed class SarhuLaterJinAI
     {
@@ -102,105 +106,188 @@ namespace SarhuCamp.Sim
             public int volleysFired;
             public float chargeCommitTimer;
             public string targetSquadId;
-            public float rethinkCooldown;
             public float flankSign; // -1 或 +1，侧翼包抄偏向
         }
 
-        private struct ScheduledWave
+        private struct ScheduledReinforcement
         {
             public float triggerTimeSec;
             public int waveIndex;
             public JinSquadSpawnSpec spec;
         }
 
-        /// <summary>开局部署的 3 支后金弓箭兼近战编队（共 42 人，分波施压）</summary>
+        /// <summary>
+        /// 开局部署于河东的 6 支后金多兵种编队（18+16+14+18+16+14 = 96 人/骑，分波压向北南双渡口）。
+        /// </summary>
         public static readonly JinSquadSpawnSpec[] InitialJinSquads =
         {
             new JinSquadSpawnSpec
             {
-                id = "jin-van-1",
-                name = "后金前锋甲队",
-                count = 14,
-                spawnX = 21f,
-                spawnZ = -24f,
-                facing = -0.96f,
+                id = "jin-arch-1",
+                name = "后金左翼弓步甲队",
+                unitType = UnitType.LaterJinArcher,
+                count = 18,
+                spawnX = 44f,
+                spawnZ = -58f,
+                facing = -1.45f,
                 role = JinTacticalRole.FrontHarass,
                 activationDelaySec = 0f,
                 waveIndex = 1
             },
             new JinSquadSpawnSpec
             {
-                id = "jin-van-2",
-                name = "后金北坡乙队",
-                count = 14,
-                spawnX = -6f,
-                spawnZ = -35f,
-                facing = 0.14f,
+                id = "jin-heavy-1",
+                name = "后金北渡重甲先锋",
+                unitType = UnitType.LaterJinHeavyMelee,
+                count = 16,
+                spawnX = 34f,
+                spawnZ = -52f,
+                facing = -1.50f,
                 role = JinTacticalRole.NorthPressure,
-                activationDelaySec = 6.5f,
+                activationDelaySec = 2f,
                 waveIndex = 1
             },
             new JinSquadSpawnSpec
             {
-                id = "jin-flank-3",
-                name = "后金东翼丙队",
+                id = "jin-cav-1",
+                name = "后金北翼游骑甲队",
+                unitType = UnitType.LaterJinCavalry,
                 count = 14,
-                spawnX = 31f,
-                spawnZ = -7f,
-                facing = -1.18f,
+                spawnX = 58f,
+                spawnZ = -88f,
+                facing = -1.25f,
+                role = JinTacticalRole.FlankEnvelop,
+                activationDelaySec = 5f,
+                waveIndex = 1
+            },
+            new JinSquadSpawnSpec
+            {
+                id = "jin-arch-2",
+                name = "后金中路林缘弓队",
+                unitType = UnitType.LaterJinArcher,
+                count = 18,
+                spawnX = 76f,
+                spawnZ = -6f,
+                facing = -1.55f,
+                role = JinTacticalRole.FrontHarass,
+                activationDelaySec = 8f,
+                waveIndex = 1
+            },
+            new JinSquadSpawnSpec
+            {
+                id = "jin-heavy-2",
+                name = "后金南渡重甲先锋",
+                unitType = UnitType.LaterJinHeavyMelee,
+                count = 16,
+                spawnX = 82f,
+                spawnZ = 46f,
+                facing = -1.60f,
                 role = JinTacticalRole.EastFlank,
-                activationDelaySec = 14.0f,
+                activationDelaySec = 12f,
+                waveIndex = 1
+            },
+            new JinSquadSpawnSpec
+            {
+                id = "jin-cav-2",
+                name = "后金南翼游骑甲队",
+                unitType = UnitType.LaterJinCavalry,
+                count = 14,
+                spawnX = 92f,
+                spawnZ = 74f,
+                facing = -1.80f,
+                role = JinTacticalRole.FlankEnvelop,
+                activationDelaySec = 15f,
                 waveIndex = 1
             }
         };
 
-        /// <summary>38s 与 72s 从东北/北侧林缘增援的 2 支侧翼包抄编队（与初始 3 支合计 5 支）</summary>
-        private static readonly ScheduledWave[] ReinforcementWaves =
+        /// <summary>
+        /// 第 2 波（45s，+34 人）与第 3 波（85s，+34 人/骑，含北山口奇袭骑队），总计 10 支 = 164 人/骑。
+        /// </summary>
+        private static readonly ScheduledReinforcement[] ReinforcementWaves =
         {
-            new ScheduledWave
+            new ScheduledReinforcement
             {
-                triggerTimeSec = 38f,
+                triggerTimeSec = 45f,
                 waveIndex = 2,
                 spec = new JinSquadSpawnSpec
                 {
-                    id = "jin-reinf-4",
-                    name = "后金林缘援队·丁",
-                    count = 12,
-                    spawnX = 35f,
-                    spawnZ = -35f,
-                    facing = -0.88f,
-                    role = JinTacticalRole.FlankEnvelop,
+                    id = "jin-arch-3",
+                    name = "后金河东增援弓队",
+                    unitType = UnitType.LaterJinArcher,
+                    count = 18,
+                    spawnX = 108f,
+                    spawnZ = -72f,
+                    facing = -1.45f,
+                    role = JinTacticalRole.NorthPressure,
                     activationDelaySec = 0f,
                     waveIndex = 2
                 }
             },
-            new ScheduledWave
+            new ScheduledReinforcement
             {
-                triggerTimeSec = 72f,
+                triggerTimeSec = 45f,
+                waveIndex = 2,
+                spec = new JinSquadSpawnSpec
+                {
+                    id = "jin-heavy-3",
+                    name = "后金中渡攻坚重步",
+                    unitType = UnitType.LaterJinHeavyMelee,
+                    count = 16,
+                    spawnX = 114f,
+                    spawnZ = 14f,
+                    facing = -1.58f,
+                    role = JinTacticalRole.EastFlank,
+                    activationDelaySec = 0f,
+                    waveIndex = 2
+                }
+            },
+            new ScheduledReinforcement
+            {
+                triggerTimeSec = 85f,
                 waveIndex = 3,
                 spec = new JinSquadSpawnSpec
                 {
-                    id = "jin-reinf-5",
-                    name = "后金北岭援队·戊",
-                    count = 12,
-                    spawnX = -25f,
-                    spawnZ = -39f,
-                    facing = 0.25f,
+                    id = "jin-cav-3",
+                    name = "后金北山口奇袭骑队",
+                    unitType = UnitType.LaterJinCavalry,
+                    count = 16,
+                    spawnX = -18f,
+                    spawnZ = -138f,
+                    facing = 3.00f,
                     role = JinTacticalRole.PursuitCutoff,
+                    activationDelaySec = 0f,
+                    waveIndex = 3
+                }
+            },
+            new ScheduledReinforcement
+            {
+                triggerTimeSec = 85f,
+                waveIndex = 3,
+                spec = new JinSquadSpawnSpec
+                {
+                    id = "jin-arch-4",
+                    name = "后金南林截击弓步",
+                    unitType = UnitType.LaterJinArcher,
+                    count = 18,
+                    spawnX = 105f,
+                    spawnZ = 86f,
+                    facing = -1.85f,
+                    role = JinTacticalRole.FlankEnvelop,
                     activationDelaySec = 0f,
                     waveIndex = 3
                 }
             }
         };
 
-        private readonly Dictionary<string, JinSquadMemory> memories = new Dictionary<string, JinSquadMemory>(8);
-        private readonly HashSet<int> spawnedWaves = new HashSet<int>();
+        private readonly Dictionary<string, JinSquadMemory> memories = new Dictionary<string, JinSquadMemory>(16);
+        private readonly HashSet<string> spawnedReinforcementIds = new HashSet<string>();
         private readonly AiUpdateResult reusableResult = new AiUpdateResult();
 
-        private readonly List<AiSquadView> mingActiveBuffer = new List<AiSquadView>(8);
-        private readonly List<AiSquadView> jinActiveBuffer = new List<AiSquadView>(8);
-        private readonly List<AiSquadView> withdrawingMingBuffer = new List<AiSquadView>(8);
-        private readonly List<AiSquadView> pursuitCandidatesBuffer = new List<AiSquadView>(8);
+        private readonly List<AiSquadView> mingActiveBuffer = new List<AiSquadView>(12);
+        private readonly List<AiSquadView> jinActiveBuffer = new List<AiSquadView>(12);
+        private readonly List<AiSquadView> withdrawingMingBuffer = new List<AiSquadView>(12);
+        private readonly List<AiSquadView> pursuitCandidatesBuffer = new List<AiSquadView>(12);
         private readonly HashSet<string> pursuerIdsBuffer = new HashSet<string>();
 
         private int currentWaveIndex = 1;
@@ -210,7 +297,7 @@ namespace SarhuCamp.Sim
         public void Reset()
         {
             memories.Clear();
-            spawnedWaves.Clear();
+            spawnedReinforcementIds.Clear();
             currentWaveIndex = 1;
             for (int i = 0; i < InitialJinSquads.Length; i++)
             {
@@ -220,9 +307,7 @@ namespace SarhuCamp.Sim
 
         public void RegisterSquad(in JinSquadSpawnSpec spec, float nowSec)
         {
-            float flankSign = (spec.role == JinTacticalRole.EastFlank || spec.role == JinTacticalRole.FlankEnvelop)
-                ? 1f
-                : -1f;
+            float flankSign = (spec.spawnZ >= 0f || spec.role == JinTacticalRole.EastFlank) ? 1f : -1f;
             memories[spec.id] = new JinSquadMemory
             {
                 role = spec.role,
@@ -231,12 +316,11 @@ namespace SarhuCamp.Sim
                 volleysFired = 0,
                 chargeCommitTimer = 0f,
                 targetSquadId = null,
-                rethinkCooldown = 0f,
                 flankSign = flankSign
             };
         }
 
-        /// <summary>由模拟器在后金编队完成一次箭雨齐射时回调，推动「先射后冲」节奏</summary>
+        /// <summary>由模拟器在后金弓步/游骑完成齐射时回调，推动「先射后冲」节奏</summary>
         public void NotifyVolleyFired(string squadId)
         {
             if (squadId != null && memories.TryGetValue(squadId, out JinSquadMemory mem))
@@ -250,13 +334,13 @@ namespace SarhuCamp.Sim
             reusableResult.NewSpawns.Clear();
             reusableResult.Directives.Clear();
 
-            // 1. 定时检查东北/北侧林缘增援波次（38s、72s）
+            // 1. 定时触发第 2 波（45s）与第 3 波（85s）共 4 支增援编队
             for (int i = 0; i < ReinforcementWaves.Length; i++)
             {
-                ScheduledWave wave = ReinforcementWaves[i];
-                if (timeSec >= wave.triggerTimeSec && !spawnedWaves.Contains(wave.waveIndex))
+                ScheduledReinforcement wave = ReinforcementWaves[i];
+                if (timeSec >= wave.triggerTimeSec && !spawnedReinforcementIds.Contains(wave.spec.id))
                 {
-                    spawnedWaves.Add(wave.waveIndex);
+                    spawnedReinforcementIds.Add(wave.spec.id);
                     if (wave.waveIndex > currentWaveIndex)
                     {
                         currentWaveIndex = wave.waveIndex;
@@ -286,19 +370,19 @@ namespace SarhuCamp.Sim
                 return reusableResult;
             }
 
-            // 2. 侦测明军是否下达撤离令或正沿西南撤离通路转移
+            // 2. 侦测明军是否沿西南雪谷撤离通路脱离
             withdrawingMingBuffer.Clear();
             for (int i = 0; i < mingActiveBuffer.Count; i++)
             {
                 AiSquadView m = mingActiveBuffer[i];
                 if (m.command == SquadCommand.Withdraw ||
-                    (m.onWithdrawalPath && m.centerX < -24f && m.centerZ > 22f))
+                    (m.onWithdrawalPath && m.centerX < -78f && m.centerZ > 30f))
                 {
                     withdrawingMingBuffer.Add(m);
                 }
             }
 
-            // 挑选 1~2 支未陷入肉搏的机动后金编队分兵追击截断西南通路
+            // 选派 1~3 支机动编队（优先游骑与截击角色）奔赴西南峡谷截断撤离纵队
             pursuerIdsBuffer.Clear();
             if (withdrawingMingBuffer.Count > 0)
             {
@@ -313,7 +397,6 @@ namespace SarhuCamp.Sim
                 }
 
                 AiSquadView primaryWithdrawer = withdrawingMingBuffer[0];
-                // 按追击适配度升序排序（小规模插入排序，零 GC）
                 for (int i = 1; i < pursuitCandidatesBuffer.Count; i++)
                 {
                     AiSquadView key = pursuitCandidatesBuffer[i];
@@ -329,7 +412,7 @@ namespace SarhuCamp.Sim
                     pursuitCandidatesBuffer[idx + 1] = key;
                 }
 
-                int maxPursuers = (withdrawingMingBuffer.Count >= 2 || jinActiveBuffer.Count >= 4) ? 2 : 1;
+                int maxPursuers = withdrawingMingBuffer.Count >= 3 ? 3 : (withdrawingMingBuffer.Count >= 2 ? 2 : 1);
                 int limit = Math.Min(maxPursuers, pursuitCandidatesBuffer.Count);
                 for (int i = 0; i < limit; i++)
                 {
@@ -337,7 +420,7 @@ namespace SarhuCamp.Sim
                 }
             }
 
-            // 3. 逐队生成战术指令
+            // 3. 分兵种逐队生成协同指令
             for (int i = 0; i < jinActiveBuffer.Count; i++)
             {
                 AiSquadView jin = jinActiveBuffer[i];
@@ -351,7 +434,6 @@ namespace SarhuCamp.Sim
                         volleysFired = 0,
                         chargeCommitTimer = 0f,
                         targetSquadId = null,
-                        rethinkCooldown = 0f,
                         flankSign = 1f
                     };
                     memories[jin.id] = mem;
@@ -361,19 +443,15 @@ namespace SarhuCamp.Sim
                 {
                     mem.chargeCommitTimer = Mathf.Max(0f, mem.chargeCommitTimer - dt);
                 }
-                if (mem.rethinkCooldown > 0f)
-                {
-                    mem.rethinkCooldown = Mathf.Max(0f, mem.rethinkCooldown - dt);
-                }
 
-                // 溃散态交给模拟器脱战逃逸逻辑
+                // 溃散编队由仿真器负责脱战逃逸与重整
                 if (jin.orderState == OrderState.Routed)
                 {
                     mem.chargeCommitTimer = 0f;
                     continue;
                 }
 
-                // 初始分波林缘潜伏待机
+                // 初始分波待机
                 if (timeSec < mem.activationTimeSec)
                 {
                     mem.mode = JinAiMode.HoldInForest;
@@ -381,7 +459,7 @@ namespace SarhuCamp.Sim
                     float holdFacing = SarhuFormations.SafeAtan2(
                         nearestMing.centerX - jin.centerX,
                         nearestMing.centerZ - jin.centerZ,
-                        0f);
+                        jin.facing);
                     reusableResult.Directives[jin.id] = new AiSquadDirective
                     {
                         squadId = jin.id,
@@ -396,152 +474,299 @@ namespace SarhuCamp.Sim
                     continue;
                 }
 
-                // 3a. 分兵追击截断西南撤离通路
+                // 3a. 追击撤离通路
                 if (pursuerIdsBuffer.Contains(jin.id) && withdrawingMingBuffer.Count > 0)
                 {
-                    AiSquadDirective pursuitDir = PlanPursuit(in jin, mem, withdrawingMingBuffer, mingActiveBuffer);
-                    reusableResult.Directives[jin.id] = pursuitDir;
+                    reusableResult.Directives[jin.id] = PlanPursuit(in jin, mem, withdrawingMingBuffer, mingActiveBuffer);
                     continue;
                 }
 
-                // 3b. 选取目标明军编队（带轻微粘性防止目标频繁抖动）
-                AiSquadView target = SelectTarget(in jin, mem, mingActiveBuffer);
-                mem.targetSquadId = target.id;
-
-                float dx = target.centerX - jin.centerX;
-                float dz = target.centerZ - jin.centerZ;
-                float dist = SarhuFormations.Hypot(dx, dz);
-                float facing = SarhuFormations.SafeAtan2(dx, dz, 0f);
-
-                // 3c. 判定是否由弓箭消耗转为「拔刀近战突击」
-                if (ShouldCommitMeleeCharge(in jin, mem, in target, dist))
+                // 3b. 按兵种分工执行差异化战术树
+                if (jin.unitType == UnitType.LaterJinHeavyMelee)
                 {
-                    mem.mode = JinAiMode.MeleeCharge;
-                    if (mem.chargeCommitTimer <= 0f)
-                    {
-                        mem.chargeCommitTimer = 7.5f;
-                    }
-
-                    // 冲锋时略向明军长兵侧翼切入，强化侧背压力
-                    float sideOffset = (dist > 7.5f &&
-                                        target.unitType == UnitType.MingSpearman &&
-                                        target.command == SquadCommand.HoldFormation)
-                        ? 3.8f * mem.flankSign
-                        : 0f;
-
-                    float perpX = dist > 0.1f ? -dz / dist : 0f;
-                    float perpZ = dist > 0.1f ? dx / dist : 0f;
-                    Vector2 safe = SarhuFormations.NudgeOutOfPalisade(
-                        target.centerX + perpX * sideOffset,
-                        target.centerZ + perpZ * sideOffset,
-                        0.9f);
-
-                    reusableResult.Directives[jin.id] = new AiSquadDirective
-                    {
-                        squadId = jin.id,
-                        mode = JinAiMode.MeleeCharge,
-                        command = SquadCommand.Move,
-                        targetX = safe.x,
-                        targetZ = safe.y,
-                        facing = facing,
-                        preferMelee = true,
-                        targetSquadId = target.id
-                    };
-                    continue;
+                    reusableResult.Directives[jin.id] = PlanHeavyMeleeAssault(in jin, mem, mingActiveBuffer);
                 }
-
-                // 3d. 林缘/中距弓箭齐射压制阶段
-                float preferredDist = GetPreferredSkirmishDistance(mem.role, in target);
-                if (dist <= preferredDist + 4.0f && dist >= 11.5f)
+                else if (jin.unitType == UnitType.LaterJinCavalry)
                 {
-                    mem.mode = JinAiMode.VolleyPressure;
-                    float holdX = jin.centerX;
-                    float holdZ = jin.centerZ;
-                    bool shouldStepBack = false;
-
-                    if (dist < 14.5f &&
-                        target.unitType == UnitType.MingSpearman &&
-                        !SarhuTerrainMath.IsInForestZone(jin.centerX, jin.centerZ))
-                    {
-                        float invDist = dist > 0.01f ? 1f / dist : 1f;
-                        Vector2 safeBack = SarhuFormations.ClampToWorld(
-                            jin.centerX - dx * invDist * 4.5f,
-                            jin.centerZ - dz * invDist * 4.5f);
-                        holdX = safeBack.x;
-                        holdZ = safeBack.y;
-                        shouldStepBack = true;
-                    }
-
-                    reusableResult.Directives[jin.id] = new AiSquadDirective
-                    {
-                        squadId = jin.id,
-                        mode = JinAiMode.VolleyPressure,
-                        command = shouldStepBack ? SquadCommand.Move : SquadCommand.Stop,
-                        targetX = holdX,
-                        targetZ = holdZ,
-                        facing = facing,
-                        preferMelee = false,
-                        targetSquadId = target.id
-                    };
+                    reusableResult.Directives[jin.id] = PlanCavalryManeuver(in jin, mem, mingActiveBuffer);
                 }
                 else
                 {
-                    // 机动逼近至理想弓箭齐射位置（东翼与包抄队带侧翼弧度）
-                    mem.mode = JinAiMode.AdvanceSkirmish;
-                    float nx = dist > 0.1f ? dx / dist : 0f;
-                    float nz = dist > 0.1f ? dz / dist : 1f;
-                    float flankArc = 0f;
-                    if (mem.role == JinTacticalRole.EastFlank || mem.role == JinTacticalRole.FlankEnvelop)
-                    {
-                        flankArc = 8.5f * mem.flankSign;
-                    }
-                    else if (mem.role == JinTacticalRole.NorthPressure)
-                    {
-                        flankArc = -5.0f;
-                    }
-
-                    float perpX = -nz;
-                    float perpZ = nx;
-                    Vector2 safe = SarhuFormations.NudgeOutOfPalisade(
-                        target.centerX - nx * preferredDist + perpX * flankArc,
-                        target.centerZ - nz * preferredDist + perpZ * flankArc,
-                        1.2f);
-
-                    reusableResult.Directives[jin.id] = new AiSquadDirective
-                    {
-                        squadId = jin.id,
-                        mode = JinAiMode.AdvanceSkirmish,
-                        command = SquadCommand.Move,
-                        targetX = safe.x,
-                        targetZ = safe.y,
-                        facing = facing,
-                        preferMelee = false,
-                        targetSquadId = target.id
-                    };
+                    reusableResult.Directives[jin.id] = PlanArcherSkirmish(in jin, mem, mingActiveBuffer);
                 }
             }
 
             return reusableResult;
         }
 
+        // ==================== 重甲步战先锋 AI ====================
+
+        /// <summary>
+        /// 后金重甲先锋：少畏箭矢，主动跨越北/南浅滩强攻木栅营口与明军前哨阵线。
+        /// </summary>
+        private AiSquadDirective PlanHeavyMeleeAssault(
+            in AiSquadView jin,
+            JinSquadMemory mem,
+            IReadOnlyList<AiSquadView> mingActive)
+        {
+            AiSquadView target = SelectTargetForHeavy(in jin, mem, mingActive);
+            mem.targetSquadId = target.id;
+            mem.mode = JinAiMode.MeleeCharge;
+
+            float dx = target.centerX - jin.centerX;
+            float dz = target.centerZ - jin.centerZ;
+            float facing = SarhuFormations.SafeAtan2(dx, dz, jin.facing);
+            Vector2 safe = SarhuFormations.NudgeToSafeTerrain(target.centerX, target.centerZ, 0.9f);
+
+            return new AiSquadDirective
+            {
+                squadId = jin.id,
+                mode = JinAiMode.MeleeCharge,
+                command = SquadCommand.Move,
+                targetX = safe.x,
+                targetZ = safe.y,
+                facing = facing,
+                preferMelee = true,
+                targetSquadId = target.id
+            };
+        }
+
+        // ==================== 游骑甲兵 AI（高速绕翼 + 规避正面长枪） ====================
+
+        /// <summary>
+        /// 后金游骑：优先绕翼突击暴露火器、动摇侧背或撤离纵队；
+        /// 若眼前目标为正面坚守的明军长枪阵，自动切向绕至侧后方再发起冲锋，不盲目正撞枪尖！
+        /// </summary>
+        private AiSquadDirective PlanCavalryManeuver(
+            in AiSquadView jin,
+            JinSquadMemory mem,
+            IReadOnlyList<AiSquadView> mingActive)
+        {
+            AiSquadView target = SelectTargetForCavalry(in jin, mem, mingActive);
+            mem.targetSquadId = target.id;
+
+            float dx = target.centerX - jin.centerX;
+            float dz = target.centerZ - jin.centerZ;
+            float dist = SarhuFormations.Hypot(dx, dz);
+            float facing = SarhuFormations.SafeAtan2(dx, dz, jin.facing);
+
+            // 检查目标是否为正面严阵以待的明军长枪阵
+            bool targetBracedSpear = target.unitType == UnitType.MingSpearman &&
+                                     target.orderState != OrderState.Routed &&
+                                     (target.command == SquadCommand.HoldFormation || target.command == SquadCommand.Stop);
+
+            if (targetBracedSpear && jin.meleeRatio < 0.25f)
+            {
+                float toJinX = jin.centerX - target.centerX;
+                float toJinZ = jin.centerZ - target.centerZ;
+                float toJinLen = SarhuFormations.Hypot(toJinX, toJinZ);
+                float invLen = toJinLen > 0.01f ? 1f / toJinLen : 0f;
+                float tFwdX = Mathf.Sin(target.facing);
+                float tFwdZ = Mathf.Cos(target.facing);
+                float inFrontDot = tFwdX * (toJinX * invLen) + tFwdZ * (toJinZ * invLen);
+
+                // 位于长枪正面威胁扇区（dot > 0.22）时：向外侧翼与后背绕切，规避正面反骑重创！
+                if (inFrontDot > 0.22f && dist > 6.5f)
+                {
+                    mem.mode = JinAiMode.FlankManeuver;
+                    float tRightX = Mathf.Cos(target.facing);
+                    float tRightZ = -Mathf.Sin(target.facing);
+                    // 计算向侧后方大弧度绕切的目标点（侧偏 20m、退后 12m）
+                    float rawX = target.centerX + tRightX * (20f * mem.flankSign) - tFwdX * 12f;
+                    float rawZ = target.centerZ + tRightZ * (20f * mem.flankSign) - tFwdZ * 12f;
+                    Vector2 safeFlank = SarhuFormations.NudgeToSafeTerrain(rawX, rawZ, 1.2f);
+
+                    return new AiSquadDirective
+                    {
+                        squadId = jin.id,
+                        mode = JinAiMode.FlankManeuver,
+                        command = SquadCommand.Move,
+                        targetX = safeFlank.x,
+                        targetZ = safeFlank.y,
+                        facing = SarhuFormations.SafeAtan2(safeFlank.x - jin.centerX, safeFlank.y - jin.centerZ, facing),
+                        preferMelee = false,
+                        targetSquadId = target.id
+                    };
+                }
+            }
+
+            // 猎物是火器、动摇/溃散、弓手/刀牌、撤离队，或已绕到长枪侧背 -> 发起高速冲锋！
+            bool juicyTarget = target.unitType == UnitType.MingMatchlock ||
+                               target.orderState == OrderState.Wavering ||
+                               target.orderState == OrderState.Routed ||
+                               target.command == SquadCommand.Withdraw ||
+                               !targetBracedSpear;
+
+            if (juicyTarget || jin.meleeRatio >= 0.2f || mem.chargeCommitTimer > 0f || dist < 14f)
+            {
+                mem.mode = JinAiMode.MeleeCharge;
+                if (mem.chargeCommitTimer <= 0f) mem.chargeCommitTimer = 8.5f;
+
+                // 远距接近时略微拉出侧翼弧线，冲入侧背提升士气震慑
+                float sideLead = (dist > 14f && dist < 55f) ? 8.0f * mem.flankSign : 0f;
+                float perpX = dist > 0.1f ? -dz / dist : 0f;
+                float perpZ = dist > 0.1f ? dx / dist : 0f;
+                Vector2 safeCharge = SarhuFormations.NudgeToSafeTerrain(
+                    target.centerX + perpX * sideLead,
+                    target.centerZ + perpZ * sideLead,
+                    1.0f);
+
+                return new AiSquadDirective
+                {
+                    squadId = jin.id,
+                    mode = JinAiMode.MeleeCharge,
+                    command = SquadCommand.Move,
+                    targetX = safeCharge.x,
+                    targetZ = safeCharge.y,
+                    facing = facing,
+                    preferMelee = true,
+                    targetSquadId = target.id
+                };
+            }
+
+            // 兜底：中距游射骚扰牵制
+            mem.mode = JinAiMode.AdvanceSkirmish;
+            float nx = dist > 0.1f ? dx / dist : 0f;
+            float nz = dist > 0.1f ? dz / dist : 1f;
+            Vector2 safeSkirm = SarhuFormations.NudgeToSafeTerrain(
+                target.centerX - nx * 21f - nz * (12f * mem.flankSign),
+                target.centerZ - nz * 21f + nx * (12f * mem.flankSign),
+                1.2f);
+
+            return new AiSquadDirective
+            {
+                squadId = jin.id,
+                mode = JinAiMode.AdvanceSkirmish,
+                command = SquadCommand.Move,
+                targetX = safeSkirm.x,
+                targetZ = safeSkirm.y,
+                facing = facing,
+                preferMelee = false,
+                targetSquadId = target.id
+            };
+        }
+
+        // ==================== 弓步甲兵 AI（林缘齐射 + 趁乱拔刀） ====================
+
+        private AiSquadDirective PlanArcherSkirmish(
+            in AiSquadView jin,
+            JinSquadMemory mem,
+            IReadOnlyList<AiSquadView> mingActive)
+        {
+            AiSquadView target = SelectTargetForArcher(in jin, mem, mingActive);
+            mem.targetSquadId = target.id;
+
+            float dx = target.centerX - jin.centerX;
+            float dz = target.centerZ - jin.centerZ;
+            float dist = SarhuFormations.Hypot(dx, dz);
+            float facing = SarhuFormations.SafeAtan2(dx, dz, jin.facing);
+
+            if (ShouldArcherCommitMelee(in jin, mem, in target, dist))
+            {
+                mem.mode = JinAiMode.MeleeCharge;
+                if (mem.chargeCommitTimer <= 0f) mem.chargeCommitTimer = 7.5f;
+
+                float sideOffset = (dist > 8.5f &&
+                                    target.unitType == UnitType.MingSpearman &&
+                                    target.command == SquadCommand.HoldFormation)
+                    ? 4.5f * mem.flankSign
+                    : 0f;
+                float perpX = dist > 0.1f ? -dz / dist : 0f;
+                float perpZ = dist > 0.1f ? dx / dist : 0f;
+                Vector2 safe = SarhuFormations.NudgeToSafeTerrain(
+                    target.centerX + perpX * sideOffset,
+                    target.centerZ + perpZ * sideOffset,
+                    0.9f);
+
+                return new AiSquadDirective
+                {
+                    squadId = jin.id,
+                    mode = JinAiMode.MeleeCharge,
+                    command = SquadCommand.Move,
+                    targetX = safe.x,
+                    targetZ = safe.y,
+                    facing = facing,
+                    preferMelee = true,
+                    targetSquadId = target.id
+                };
+            }
+
+            float preferredDist = GetPreferredSkirmishDistance(mem.role, in target);
+            if (dist <= preferredDist + 4.5f && dist >= 12.5f)
+            {
+                mem.mode = JinAiMode.VolleyPressure;
+                float holdX = jin.centerX;
+                float holdZ = jin.centerZ;
+                bool stepBack = false;
+
+                if (dist < 15.5f &&
+                    (target.unitType == UnitType.MingSpearman || target.unitType == UnitType.MingShieldGuard) &&
+                    !SarhuFormations.FastIsInForest(jin.centerX, jin.centerZ))
+                {
+                    float invDist = dist > 0.01f ? 1f / dist : 1f;
+                    Vector2 safeBack = SarhuFormations.NudgeToSafeTerrain(
+                        jin.centerX - dx * invDist * 5.0f,
+                        jin.centerZ - dz * invDist * 5.0f,
+                        1.0f);
+                    holdX = safeBack.x;
+                    holdZ = safeBack.y;
+                    stepBack = true;
+                }
+
+                return new AiSquadDirective
+                {
+                    squadId = jin.id,
+                    mode = JinAiMode.VolleyPressure,
+                    command = stepBack ? SquadCommand.Move : SquadCommand.Stop,
+                    targetX = holdX,
+                    targetZ = holdZ,
+                    facing = facing,
+                    preferMelee = false,
+                    targetSquadId = target.id
+                };
+            }
+
+            // 机动逼近至理想齐射阵位
+            mem.mode = JinAiMode.AdvanceSkirmish;
+            float nx = dist > 0.1f ? dx / dist : 0f;
+            float nz = dist > 0.1f ? dz / dist : 1f;
+            float flankArc = (mem.role == JinTacticalRole.EastFlank || mem.role == JinTacticalRole.FlankEnvelop)
+                ? 10.0f * mem.flankSign
+                : (mem.role == JinTacticalRole.NorthPressure ? -6.0f : 0f);
+
+            Vector2 safeStand = SarhuFormations.NudgeToSafeTerrain(
+                target.centerX - nx * preferredDist - nz * flankArc,
+                target.centerZ - nz * preferredDist + nx * flankArc,
+                1.2f);
+
+            return new AiSquadDirective
+            {
+                squadId = jin.id,
+                mode = JinAiMode.AdvanceSkirmish,
+                command = SquadCommand.Move,
+                targetX = safeStand.x,
+                targetZ = safeStand.y,
+                facing = facing,
+                preferMelee = false,
+                targetSquadId = target.id
+            };
+        }
+
+        // ==================== 撤离通路追击截断 ====================
+
         private float ComputePursuitFitness(in AiSquadView jin, in AiSquadView withdrawing)
         {
             float dist = SarhuFormations.Hypot(jin.centerX - withdrawing.centerX, jin.centerZ - withdrawing.centerZ);
-            float roleBonus = 0f;
+            float bonus = 0f;
+            if (jin.unitType == UnitType.LaterJinCavalry) bonus -= 42f;
             if (memories.TryGetValue(jin.id, out JinSquadMemory mem))
             {
-                if (mem.role == JinTacticalRole.PursuitCutoff) roleBonus = -24f;
-                else if (mem.role == JinTacticalRole.FlankEnvelop) roleBonus = -15f;
-                else if (mem.role == JinTacticalRole.EastFlank) roleBonus = -8f;
+                if (mem.role == JinTacticalRole.PursuitCutoff) bonus -= 32f;
+                else if (mem.role == JinTacticalRole.FlankEnvelop) bonus -= 16f;
             }
-            return dist + roleBonus + jin.meleeRatio * 28f;
+            return dist + bonus + jin.meleeRatio * 34f;
         }
 
-        /// <summary>
-        /// 追击撤离通路逻辑：
-        /// 若明军留有断后长兵在 11.5m 内拦阻，后金追兵将被迫与其近战接战，
-        /// 使玩家「长兵断后掩护主力撤离」的战术取舍真实生效。
-        /// </summary>
         private AiSquadDirective PlanPursuit(
             in AiSquadView jin,
             JinSquadMemory mem,
@@ -550,16 +775,16 @@ namespace SarhuCamp.Sim
         {
             mem.mode = JinAiMode.PursuitCutoff;
 
+            // 若 15m 内有未撤离的明军断后部队（长兵/游骑/刀牌）拦路，被迫迎战断后队
             bool hasBlocker = false;
             AiSquadView blocker = default;
             float blockerDist = float.PositiveInfinity;
-
             for (int i = 0; i < allMing.Count; i++)
             {
                 AiSquadView m = allMing[i];
                 if (m.command == SquadCommand.Withdraw) continue;
                 float d = SarhuFormations.Hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
-                if (d < 11.5f && d < blockerDist)
+                if (d < 15.0f && d < blockerDist)
                 {
                     blockerDist = d;
                     blocker = m;
@@ -569,16 +794,15 @@ namespace SarhuCamp.Sim
 
             if (hasBlocker)
             {
-                float dx = blocker.centerX - jin.centerX;
-                float dz = blocker.centerZ - jin.centerZ;
+                Vector2 safeBlock = SarhuFormations.NudgeToSafeTerrain(blocker.centerX, blocker.centerZ, 0.9f);
                 return new AiSquadDirective
                 {
                     squadId = jin.id,
                     mode = JinAiMode.MeleeCharge,
                     command = SquadCommand.Move,
-                    targetX = blocker.centerX,
-                    targetZ = blocker.centerZ,
-                    facing = SarhuFormations.SafeAtan2(dx, dz, 0f),
+                    targetX = safeBlock.x,
+                    targetZ = safeBlock.y,
+                    facing = SarhuFormations.SafeAtan2(blocker.centerX - jin.centerX, blocker.centerZ - jin.centerZ, jin.facing),
                     preferMelee = true,
                     targetSquadId = blocker.id
                 };
@@ -592,14 +816,14 @@ namespace SarhuCamp.Sim
             float toEvacLen = SarhuFormations.Hypot(toEvacX, toEvacZ);
             float invEvacLen = toEvacLen > 0.01f ? 1f / toEvacLen : 0f;
 
-            // 沿撤离通路提前拦截
-            float lead = dist > 10f ? Mathf.Min(8.5f, dist * 0.35f) : 0f;
-            Vector2 intercept = SarhuFormations.NudgeOutOfPalisade(
+            float lead = dist > 14f ? Mathf.Min(16f, dist * 0.35f) : 0f;
+            Vector2 intercept = SarhuFormations.NudgeToSafeTerrain(
                 target.centerX + toEvacX * invEvacLen * lead,
                 target.centerZ + toEvacZ * invEvacLen * lead,
                 1.0f);
 
-            bool preferMelee = dist < 15.5f ||
+            bool preferMelee = jin.unitType != UnitType.LaterJinArcher ||
+                               dist < 18f ||
                                target.orderState == OrderState.Wavering ||
                                target.orderState == OrderState.Routed ||
                                target.unitType == UnitType.MingMatchlock;
@@ -611,13 +835,15 @@ namespace SarhuCamp.Sim
                 command = SquadCommand.Move,
                 targetX = intercept.x,
                 targetZ = intercept.y,
-                facing = SarhuFormations.SafeAtan2(target.centerX - jin.centerX, target.centerZ - jin.centerZ, 0f),
+                facing = SarhuFormations.SafeAtan2(target.centerX - jin.centerX, target.centerZ - jin.centerZ, jin.facing),
                 preferMelee = preferMelee,
                 targetSquadId = target.id
             };
         }
 
-        private AiSquadView SelectTarget(
+        // ==================== 分兵种目标评估 ====================
+
+        private static AiSquadView SelectTargetForHeavy(
             in AiSquadView jin,
             JinSquadMemory mem,
             IReadOnlyList<AiSquadView> mingActive)
@@ -630,18 +856,17 @@ namespace SarhuCamp.Sim
                 AiSquadView m = mingActive[i];
                 float score = SarhuFormations.Hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
 
-                if (m.orderState == OrderState.Wavering) score -= 9f;
-                else if (m.orderState == OrderState.Shaken) score -= 4f;
-                if (m.unitType == UnitType.MingMatchlock) score -= 6f;
-
-                if (mem.role == JinTacticalRole.EastFlank && m.centerZ > 5f) score -= 7f;
-                if (mem.role == JinTacticalRole.PursuitCutoff && m.onWithdrawalPath) score -= 14f;
-                if (mem.role == JinTacticalRole.FrontHarass && m.centerZ < 4f) score -= 6f;
+                // 重甲先锋偏爱正面强攻渡口前哨与留营步兵阵线
+                if (m.unitType == UnitType.MingShieldGuard || m.unitType == UnitType.MingSpearman) score -= 12f;
+                if (m.inCamp) score -= 8f;
+                if (m.orderState == OrderState.Wavering) score -= 10f;
+                if (mem.role == JinTacticalRole.NorthPressure && m.centerZ < 5f) score -= 14f;
+                if (mem.role == JinTacticalRole.EastFlank && m.centerZ > -5f) score -= 14f;
 
                 if (!string.IsNullOrEmpty(mem.targetSquadId) &&
                     string.Equals(m.id, mem.targetSquadId, StringComparison.Ordinal))
                 {
-                    score -= 5.5f;
+                    score -= 8f;
                 }
 
                 if (score < bestScore)
@@ -650,56 +875,124 @@ namespace SarhuCamp.Sim
                     best = m;
                 }
             }
-
             return best;
         }
 
-        private bool ShouldCommitMeleeCharge(
+        private static AiSquadView SelectTargetForCavalry(
+            in AiSquadView jin,
+            JinSquadMemory mem,
+            IReadOnlyList<AiSquadView> mingActive)
+        {
+            AiSquadView best = mingActive[0];
+            float bestScore = float.PositiveInfinity;
+
+            for (int i = 0; i < mingActive.Count; i++)
+            {
+                AiSquadView m = mingActive[i];
+                float score = SarhuFormations.Hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
+
+                // 游骑高度偏好暴露火器、动摇/溃散与西南撤离纵队
+                if (m.unitType == UnitType.MingMatchlock) score -= 28f;
+                if (m.orderState == OrderState.Routed) score -= 22f;
+                else if (m.orderState == OrderState.Wavering) score -= 16f;
+                else if (m.orderState == OrderState.Shaken) score -= 6f;
+                if (m.command == SquadCommand.Withdraw || m.onWithdrawalPath) score -= 24f;
+
+                // 避开严阵以待的明军长枪方阵
+                if (m.unitType == UnitType.MingSpearman &&
+                    (m.command == SquadCommand.HoldFormation || m.command == SquadCommand.Stop))
+                {
+                    score += 28f;
+                }
+
+                if (mem.role == JinTacticalRole.PursuitCutoff && m.centerX < -45f) score -= 16f;
+                if (!string.IsNullOrEmpty(mem.targetSquadId) &&
+                    string.Equals(m.id, mem.targetSquadId, StringComparison.Ordinal))
+                {
+                    score -= 7f;
+                }
+
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        private static AiSquadView SelectTargetForArcher(
+            in AiSquadView jin,
+            JinSquadMemory mem,
+            IReadOnlyList<AiSquadView> mingActive)
+        {
+            AiSquadView best = mingActive[0];
+            float bestScore = float.PositiveInfinity;
+
+            for (int i = 0; i < mingActive.Count; i++)
+            {
+                AiSquadView m = mingActive[i];
+                float score = SarhuFormations.Hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
+
+                if (m.orderState == OrderState.Wavering) score -= 10f;
+                else if (m.orderState == OrderState.Shaken) score -= 5f;
+                if (m.unitType == UnitType.MingMatchlock) score -= 10f;
+                if (m.unitType == UnitType.MingSpearman) score -= 6f; // 无盾长枪较怕箭雨消耗
+                if (m.unitType == UnitType.MingShieldGuard) score += 8f; // 刀牌高抗箭
+
+                if (mem.role == JinTacticalRole.NorthPressure && m.centerZ < 0f) score -= 12f;
+                if (mem.role == JinTacticalRole.FlankEnvelop && m.centerZ > 10f) score -= 12f;
+
+                if (!string.IsNullOrEmpty(mem.targetSquadId) &&
+                    string.Equals(m.id, mem.targetSquadId, StringComparison.Ordinal))
+                {
+                    score -= 6.5f;
+                }
+
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        private static bool ShouldArcherCommitMelee(
             in AiSquadView jin,
             JinSquadMemory mem,
             in AiSquadView target,
             float dist)
         {
             if (jin.meleeRatio >= 0.25f) return true;
-            if (mem.chargeCommitTimer > 0f && dist < 24f) return true;
+            if (mem.chargeCommitTimer > 0f && dist < 26f) return true;
+            if (jin.orderState == OrderState.Wavering && dist > 11.5f) return false;
 
-            // 己方摇摆且未近身时优先保持距离放箭，避免盲目硬撞长兵阵
-            if (jin.orderState == OrderState.Wavering && dist > 10.5f) return false;
-
-            // 明军摇摆或溃散：拔刀突击扩大战果
-            if ((target.orderState == OrderState.Wavering || target.orderState == OrderState.Routed) && dist < 28f)
+            if ((target.orderState == OrderState.Wavering || target.orderState == OrderState.Routed) && dist < 30f)
             {
                 return true;
             }
-
-            // 明军火器暴露于中近距：快速冲入打断装填
-            if (target.unitType == UnitType.MingMatchlock && dist < 24f && mem.volleysFired >= 1)
+            if (target.unitType == UnitType.MingMatchlock && dist < 26f && mem.volleysFired >= 1)
             {
                 return true;
             }
-
-            // 箭雨齐射削弱至动摇后转入肉搏
-            if (target.orderState == OrderState.Shaken && mem.volleysFired >= 2 && dist < 27f)
+            if (target.orderState == OrderState.Shaken && mem.volleysFired >= 2 && dist < 28f)
             {
                 return true;
             }
-
-            // 3 轮齐射后主动发起突击推进战线
-            if (mem.volleysFired >= 3 && dist < 26f)
+            if (mem.volleysFired >= 3 && dist < 28f)
             {
                 return true;
             }
-
-            // 被拉近至 10.5m 内自然拔刀迎战
-            return dist < 10.5f;
+            return dist < 11.5f;
         }
 
         private static float GetPreferredSkirmishDistance(JinTacticalRole role, in AiSquadView target)
         {
-            if (target.unitType == UnitType.MingMatchlock) return 22.0f;
-            if (role == JinTacticalRole.FrontHarass) return 20.5f;
-            if (role == JinTacticalRole.NorthPressure) return 22.0f;
-            return 19.5f;
+            if (target.unitType == UnitType.MingMatchlock) return 24.5f;
+            if (role == JinTacticalRole.NorthPressure) return 24.0f;
+            if (role == JinTacticalRole.FrontHarass) return 22.5f;
+            return 21.5f;
         }
 
         private static AiSquadView PickNearest(in AiSquadView from, IReadOnlyList<AiSquadView> list)

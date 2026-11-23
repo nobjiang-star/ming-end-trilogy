@@ -1,0 +1,9 @@
+槽位/文件ID: G06_laterjin_heavy_melee_turnaround
+生成时间: 2026-11-23 10:35（Asia/Shanghai，UTC+8）
+生成途径: Antigravity 内置 image-generator（经 ADR-020 授权）
+调用子任务ID: c401a30d-f369-4c82-bb78-383de4bc907c
+底层图像模型说明: 工具运行于 Antigravity 内置图像生成后端，不等同于浏览器 Gemini 网页生成。
+原图文件: G06_laterjin_heavy_melee_turnaround_original.jpg（1376x768 JPEG）
+提示词文件: G06_laterjin_heavy_melee_turnaround_prompt.txt
+人工分类标签: C-复原概念（无清辫、非乾隆仿古铠）
+资产性质: 预制作概念探索，已交付、待审、未达生产条件。
