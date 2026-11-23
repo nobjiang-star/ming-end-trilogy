@@ -1,3 +1,9 @@
+// ============================================================================
+// 模块：SarhuBootstrap（M1 正式场景主引导器）
+// 职责：挂载于 SarhuCampBattle.unity，负责启动并串联地形环境、精细三步兵模型、
+//       纯 C# RTS 仿真引擎、战场特效、3D 空间音效、New Input System 相机与原创刻本 HUD。
+// 依据：ADR-018（Unity 6000.6.10f1 + URP 3D，Steam Desktop M1 垂直切片）
+// ============================================================================
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
