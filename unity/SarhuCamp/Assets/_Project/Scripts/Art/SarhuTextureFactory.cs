@@ -32,6 +32,13 @@ namespace SarhuCamp.Art
         {
             if (_litShader != null) return _litShader;
 
+            Material tpl = Resources.Load<Material>("Shaders/URP_Lit_Opaque_Normal");
+            if (tpl != null && tpl.shader != null)
+            {
+                _litShader = tpl.shader;
+                return _litShader;
+            }
+
             _litShader = Shader.Find("Universal Render Pipeline/Lit");
             if (_litShader == null)
                 _litShader = Shader.Find("Universal Render Pipeline/Simple Lit");
@@ -50,6 +57,13 @@ namespace SarhuCamp.Art
         {
             if (_unlitShader != null) return _unlitShader;
 
+            Material tpl = Resources.Load<Material>("Shaders/URP_Unlit_Transparent");
+            if (tpl != null && tpl.shader != null)
+            {
+                _unlitShader = tpl.shader;
+                return _unlitShader;
+            }
+
             _unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
             if (_unlitShader == null)
                 _unlitShader = GetLitShader();
@@ -61,9 +75,16 @@ namespace SarhuCamp.Art
         {
             if (_particleUnlitShader != null) return _particleUnlitShader;
 
+            Material tpl = Resources.Load<Material>("Shaders/URP_Particle_Unlit");
+            if (tpl != null && tpl.shader != null)
+            {
+                _particleUnlitShader = tpl.shader;
+                return _particleUnlitShader;
+            }
+
             _particleUnlitShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
             if (_particleUnlitShader == null)
-                _particleUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+                _particleUnlitShader = GetUnlitShader();
             if (_particleUnlitShader == null)
                 _particleUnlitShader = GetLitShader();
 
