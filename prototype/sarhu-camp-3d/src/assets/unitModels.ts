@@ -9,6 +9,13 @@ import {
 } from '../shared/contracts';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
+export interface ArmyPbrTag {
+  roughness: number;
+  metalness: number;
+  teamMask: number;
+  horseMask: number;
+}
+
 export interface SoldierRig {
   root: THREE.Group;
   unitType: UnitType;
@@ -99,6 +106,8 @@ interface SharedGeometries {
   jinFurFlap: THREE.BufferGeometry;
   jinFurTrim: THREE.BufferGeometry;
   jinPlume: THREE.BufferGeometry;
+  helmetFinial: THREE.BufferGeometry;
+  jinBrowBand: THREE.BufferGeometry;
   spearShaft: THREE.BufferGeometry;
   cavSpearShaft: THREE.BufferGeometry;
   spearBlade: THREE.BufferGeometry;
@@ -172,6 +181,7 @@ interface SharedMaterials {
   darkHair: THREE.MeshStandardMaterial;
   skinVariants: THREE.MeshStandardMaterial[];
   horseCoats: THREE.MeshStandardMaterial[];
+  armyHorseBaseCoat: THREE.MeshStandardMaterial;
   horseMane: THREE.MeshStandardMaterial;
   horseHoof: THREE.MeshStandardMaterial;
   bowString: THREE.LineBasicMaterial;
@@ -663,23 +673,38 @@ function buildHeavyPoleBladeGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** 北方实战战马躯干（前胸饱满、中背受鞍微凹、后臀浑圆，绝无马铠） */
+/** 北方实战战马躯干（椭球圆润收口、前胸饱满、中背受鞍微凹、后臀浑圆，绝无马铠） */
 function buildHorseBarrelGeometry(segR: number, segH: number): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(1, 1, 1.62, segR, segH, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 1.66, segR, segH, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
-    const y = pos.getY(i); // -0.81..+0.81 -> becomes tail(-Z) to chest(+Z) after rotateX(PI/2)
+    const y = pos.getY(i); // -0.83..+0.83 -> becomes tail(-Z) to chest(+Z) after rotateX(PI/2)
     const z = pos.getZ(i);
-    const t = (y + 0.81) / 1.62; // 0 = rump (-Z), 1 = chest (+Z)
-    const rx = (0.24 + Math.sin(t * Math.PI) * 0.11) * (1 - 0.18 * Math.pow(Math.max(0, t - 0.75) / 0.25, 2));
-    const ry = 0.28 + Math.sin(t * Math.PI) * 0.13;
+    const t = Math.max(0, Math.min(1, (y + 0.83) / 1.66)); // 0 = rump (-Z), 1 = chest (+Z)
+    const rFactor = Math.hypot(x, z) > 0.001 ? 1 : 0;
+
+    // 前胸与后臀平滑椭球收圆，消除六棱木箱截面感
+    let endScale = 1.0;
+    let yAdjusted = y;
+    if (t < 0.2) {
+      const u = (0.2 - t) / 0.2;
+      endScale = Math.sqrt(Math.max(0.08, 1.0 - u * u * 0.9));
+      if (rFactor === 0) yAdjusted -= 0.04;
+    } else if (t > 0.8) {
+      const u = (t - 0.8) / 0.2;
+      endScale = Math.sqrt(Math.max(0.08, 1.0 - u * u * 0.9));
+      if (rFactor === 0) yAdjusted += 0.04;
+    }
+
+    const flankTuck = 1.0 - Math.exp(-Math.pow((t - 0.34) / 0.14, 2)) * 0.08;
+    const rx = (0.23 + Math.sin(t * Math.PI) * 0.115) * flankTuck * endScale;
+    const ry = (0.27 + Math.sin(t * Math.PI) * 0.13) * endScale;
     const saddleDip = Math.exp(-Math.pow((t - 0.52) / 0.16, 2)) * 0.055;
     const angle = Math.atan2(x, z);
-    const rFactor = Math.hypot(x, z) > 0.001 ? 1 : 0;
     const nx = Math.sin(angle) * rx * rFactor;
-    const nz = Math.cos(angle) * ry * rFactor - (Math.cos(angle) > 0 ? saddleDip : 0);
-    pos.setXYZ(i, nx, y, nz);
+    const nz = Math.cos(angle) * ry * rFactor - (Math.cos(angle) > 0 ? saddleDip * endScale : 0);
+    pos.setXYZ(i, nx, yAdjusted, nz);
   }
   geo.rotateX(Math.PI / 2); // Now +Z is chest forward, +Y is back up
   geo.computeVertexNormals();
@@ -879,17 +904,24 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   ]);
   const mingHatPlume = new THREE.TubeGeometry(mingHatPlumeCurve, isArmy ? 6 : 12, 0.016, isArmy ? 5 : 8, false);
 
-  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.46, isArmy ? 6 : 12);
-  spearShaft.translate(0, 0.26, 0);
+  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.82, isArmy ? 6 : 12);
+  spearShaft.translate(0, 0.36, 0);
 
-  const cavSpearShaft = new THREE.CylinderGeometry(0.014, 0.017, 2.15, isArmy ? 6 : 10);
-  cavSpearShaft.translate(0, 0.22, 0);
+  const cavSpearShaft = new THREE.CylinderGeometry(0.014, 0.017, 2.32, isArmy ? 6 : 10);
+  cavSpearShaft.translate(0, 0.28, 0);
 
   const spearSocket = new THREE.CylinderGeometry(0.017, 0.0145, 0.11, isArmy ? 6 : 12);
-  spearSocket.translate(0, 1.5, 0);
+  spearSocket.translate(0, 1.72, 0);
 
   const spearTassel = new THREE.ConeGeometry(0.036, 0.11, isArmy ? 7 : 14, 1, true);
-  spearTassel.translate(0, 1.42, 0);
+  spearTassel.translate(0, 1.64, 0);
+
+  const helmetFinial = new THREE.ConeGeometry(0.019, 0.052, isArmy ? 7 : 12);
+  helmetFinial.translate(0, 0.024, 0);
+
+  const jinBrowBand = new THREE.TorusGeometry(0.116, 0.011, 5, isArmy ? 10 : 18, Math.PI * 1.15);
+  jinBrowBand.rotateX(Math.PI / 2);
+  jinBrowBand.rotateY(-Math.PI * 0.575);
 
   const shieldBody = buildRoundShieldGeometry(isArmy ? 14 : 24);
   const shieldBoss = new THREE.SphereGeometry(0.072, isArmy ? 8 : 14, isArmy ? 5 : 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
@@ -974,9 +1006,9 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   const bowGrip = new THREE.CylinderGeometry(0.016, 0.016, 0.14, 8);
 
   // 战马解剖几何
-  const horseBarrel = buildHorseBarrelGeometry(isArmy ? 10 : 18, isArmy ? 6 : 10);
-  const horseNeck = buildHorseNeckGeometry(isArmy ? 8 : 14);
-  const horseHead = buildHorseHeadGeometry(isArmy ? 8 : 14);
+  const horseBarrel = buildHorseBarrelGeometry(isArmy ? 14 : 20, isArmy ? 10 : 14);
+  const horseNeck = buildHorseNeckGeometry(isArmy ? 10 : 14);
+  const horseHead = buildHorseHeadGeometry(isArmy ? 10 : 14);
   const horseEar = new THREE.ConeGeometry(0.032, 0.11, 5);
   const manePts = [
     new THREE.Vector3(0, 0.05, -0.08),
@@ -1039,6 +1071,8 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     jinFurFlap: buildJinFurFlapGeometry(),
     jinFurTrim,
     jinPlume,
+    helmetFinial,
+    jinBrowBand,
     spearShaft,
     cavSpearShaft,
     spearBlade: buildSpearBladeGeometry(),
@@ -1091,27 +1125,48 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   return result;
 }
 
+function tagPbr<T extends THREE.Material>(
+  mat: T,
+  roughness: number,
+  metalness: number,
+  teamMask = 0,
+  horseMask = 0,
+): T {
+  mat.userData.armyPbr = {
+    roughness,
+    metalness,
+    teamMask,
+    horseMask,
+  } satisfies ArmyPbrTag;
+  return mat;
+}
+
 function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
   if (cachedMats) return cachedMats;
 
   const mingArmorColors = [0xd6c4b8, 0xc9b4a7, 0xdfc9bc, 0xbfa89b];
-  const mingArmorVariants = mingArmorColors.map(
-    (c) =>
+  const mingArmorVariants = mingArmorColors.map((c) =>
+    tagPbr(
       new THREE.MeshStandardMaterial({
         color: c,
         map: textures.mingArmor.map,
         bumpMap: textures.mingArmor.bumpMap,
         bumpScale: 0.028,
         roughnessMap: textures.mingArmor.roughnessMap,
-        roughness: 0.85,
-        metalness: 0.18,
+        roughness: 0.84,
+        metalness: 0.06,
         side: THREE.DoubleSide,
-      })
+      }),
+      0.84,
+      0.06,
+      1.0,
+      0,
+    ),
   );
 
   const mingClothColors = [0xe8d8d2, 0xd8c6bf, 0xf0e0da, 0xcbb8b0];
-  const mingClothVariants = mingClothColors.map(
-    (c) =>
+  const mingClothVariants = mingClothColors.map((c) =>
+    tagPbr(
       new THREE.MeshStandardMaterial({
         color: c,
         map: textures.mingCloth.map,
@@ -1119,14 +1174,19 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
         bumpScale: 0.018,
         roughnessMap: textures.mingCloth.roughnessMap,
         roughness: 0.92,
-        metalness: 0.02,
+        metalness: 0.0,
         side: THREE.DoubleSide,
-      })
+      }),
+      0.92,
+      0.0,
+      1.0,
+      0,
+    ),
   );
 
   const jinArmorColors = [0xdce4ee, 0xcad4df, 0xe4ebf4, 0xbfc9d6];
-  const jinArmorVariants = jinArmorColors.map(
-    (c) =>
+  const jinArmorVariants = jinArmorColors.map((c) =>
+    tagPbr(
       new THREE.MeshStandardMaterial({
         color: c,
         map: textures.jinArmor.map,
@@ -1134,177 +1194,353 @@ function getSharedMaterials(textures: AssetTextureSet): SharedMaterials {
         bumpScale: 0.026,
         roughnessMap: textures.jinArmor.roughnessMap,
         roughness: 0.86,
-        metalness: 0.12,
+        metalness: 0.05,
         side: THREE.DoubleSide,
-      })
+      }),
+      0.86,
+      0.05,
+      1.0,
+      0,
+    ),
   );
 
   const skinTones = [0xc99a78, 0xbe8d6b, 0xd1a483, 0xb58565];
-  const skinVariants = skinTones.map(
-    (c) =>
+  const skinVariants = skinTones.map((c) =>
+    tagPbr(
       new THREE.MeshStandardMaterial({
         color: c,
-        roughness: 0.72,
-        metalness: 0.02,
-      })
+        roughness: 0.62,
+        metalness: 0.0,
+      }),
+      0.62,
+      0.0,
+      0,
+      0,
+    ),
   );
 
   const horseCoatColors = [0x6e462b, 0x4b2f1f, 0x824c31, 0x8b8b86];
-  const horseCoats = horseCoatColors.map(
-    (c) =>
+  const horseCoats = horseCoatColors.map((c) =>
+    tagPbr(
       new THREE.MeshStandardMaterial({
         color: c,
-        roughness: 0.76,
-        metalness: 0.04,
-      })
+        roughness: 0.78,
+        metalness: 0.0,
+      }),
+      0.78,
+      0.0,
+      0,
+      1.0,
+    ),
+  );
+
+  const armyHorseBaseCoat = tagPbr(
+    new THREE.MeshStandardMaterial({
+      color: 0x8c6d52,
+      roughness: 0.78,
+      metalness: 0.0,
+    }),
+    0.78,
+    0.0,
+    0,
+    1.0,
   );
 
   cachedMats = {
     mingArmorVariants,
     mingClothVariants,
     jinArmorVariants,
-    jinHeavyArmor: new THREE.MeshStandardMaterial({
-      color: 0xa4b0bf,
-      map: textures.jinArmor.map,
-      bumpMap: textures.jinArmor.bumpMap,
-      bumpScale: 0.032,
-      roughnessMap: textures.jinArmor.roughnessMap,
-      roughness: 0.68,
-      metalness: 0.36,
-      side: THREE.DoubleSide,
-    }),
-    jinUnderCloth: new THREE.MeshStandardMaterial({
-      color: 0x9b8662,
-      map: textures.canvasTent.map,
-      bumpMap: textures.canvasTent.bumpMap,
-      bumpScale: 0.014,
-      roughness: 0.92,
-      side: THREE.DoubleSide,
-    }),
-    mingTrouserSpear: new THREE.MeshStandardMaterial({
-      color: 0x6f5e46,
-      map: textures.canvasTent.map,
-      roughness: 0.92,
-    }),
-    mingTrouserMatchlock: new THREE.MeshStandardMaterial({
-      color: 0x424a54,
-      map: textures.canvasTent.map,
-      roughness: 0.92,
-    }),
-    jinTrouser: new THREE.MeshStandardMaterial({
-      color: 0x7b7566,
-      map: textures.canvasTent.map,
-      roughness: 0.92,
-    }),
-    putteeLight: new THREE.MeshStandardMaterial({
-      color: 0xb6a992,
-      map: textures.canvasTent.map,
-      bumpMap: textures.canvasTent.bumpMap,
-      bumpScale: 0.018,
-      roughness: 0.94,
-    }),
-    putteeKhaki: new THREE.MeshStandardMaterial({
-      color: 0x8d7d62,
-      map: textures.canvasTent.map,
-      bumpMap: textures.canvasTent.bumpMap,
-      bumpScale: 0.018,
-      roughness: 0.94,
-    }),
-    darkIron: new THREE.MeshStandardMaterial({
-      color: 0xb8bcc2,
-      map: textures.darkIron.map,
-      bumpMap: textures.darkIron.bumpMap,
-      bumpScale: 0.022,
-      roughnessMap: textures.darkIron.roughnessMap,
-      roughness: 0.52,
-      metalness: 0.76,
-      side: THREE.DoubleSide,
-    }),
-    brightSteel: new THREE.MeshStandardMaterial({
-      color: 0xd6dce2,
-      map: textures.darkIron.map,
-      roughness: 0.34,
-      metalness: 0.88,
-    }),
-    antiqueBrass: new THREE.MeshStandardMaterial({
-      color: 0xb68d4c,
-      roughness: 0.42,
-      metalness: 0.78,
-    }),
-    woodShaft: new THREE.MeshStandardMaterial({
-      color: 0x9b744f,
-      map: textures.woodPolished.map,
-      bumpMap: textures.woodPolished.bumpMap,
-      bumpScale: 0.012,
-      roughness: 0.76,
-      metalness: 0.04,
-    }),
-    walnutStock: new THREE.MeshStandardMaterial({
-      color: 0x7e5332,
-      map: textures.woodPolished.map,
-      bumpMap: textures.woodPolished.bumpMap,
-      bumpScale: 0.014,
-      roughness: 0.64,
-      metalness: 0.05,
-    }),
-    leatherDark: new THREE.MeshStandardMaterial({
-      color: 0x564130,
-      map: textures.leather.map,
-      bumpMap: textures.leather.bumpMap,
-      bumpScale: 0.018,
-      roughness: 0.78,
-    }),
-    leatherWarm: new THREE.MeshStandardMaterial({
-      color: 0x8c6342,
-      map: textures.leather.map,
-      bumpMap: textures.leather.bumpMap,
-      bumpScale: 0.018,
-      roughness: 0.74,
-    }),
-    rattanShield: new THREE.MeshStandardMaterial({
-      color: 0xab8e58,
-      map: textures.woodBark.map,
-      bumpMap: textures.woodBark.bumpMap,
-      bumpScale: 0.028,
-      roughness: 0.88,
-      side: THREE.DoubleSide,
-    }),
-    crimsonSash: new THREE.MeshStandardMaterial({
-      color: 0x982f24,
-      map: textures.mingCloth.map,
-      roughness: 0.9,
-      side: THREE.DoubleSide,
-    }),
-    whiteCollar: new THREE.MeshStandardMaterial({
-      color: 0xd9cfc0,
-      roughness: 0.92,
-    }),
-    hempRope: new THREE.MeshStandardMaterial({
-      color: 0xba9f6d,
-      bumpMap: textures.canvasTent.bumpMap,
-      bumpScale: 0.025,
-      roughness: 0.95,
-    }),
-    furTrim: new THREE.MeshStandardMaterial({
-      color: 0x8e7c5d,
-      bumpMap: textures.woodBark.bumpMap,
-      bumpScale: 0.03,
-      roughness: 0.96,
-    }),
-    darkHair: new THREE.MeshStandardMaterial({
-      color: 0x262220,
-      roughness: 0.88,
-    }),
+    jinHeavyArmor: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xa4b0bf,
+        map: textures.jinArmor.map,
+        bumpMap: textures.jinArmor.bumpMap,
+        bumpScale: 0.032,
+        roughnessMap: textures.jinArmor.roughnessMap,
+        roughness: 0.46,
+        metalness: 0.68,
+        side: THREE.DoubleSide,
+      }),
+      0.46,
+      0.68,
+      0.55,
+      0,
+    ),
+    jinUnderCloth: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x9b8662,
+        map: textures.canvasTent.map,
+        bumpMap: textures.canvasTent.bumpMap,
+        bumpScale: 0.014,
+        roughness: 0.92,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      }),
+      0.92,
+      0.0,
+      0,
+      0,
+    ),
+    mingTrouserSpear: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x6f5e46,
+        map: textures.canvasTent.map,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+      0.92,
+      0.0,
+      0,
+      0,
+    ),
+    mingTrouserMatchlock: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x424a54,
+        map: textures.canvasTent.map,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+      0.92,
+      0.0,
+      0,
+      0,
+    ),
+    jinTrouser: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x7b7566,
+        map: textures.canvasTent.map,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+      0.92,
+      0.0,
+      0,
+      0,
+    ),
+    putteeLight: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xb6a992,
+        map: textures.canvasTent.map,
+        bumpMap: textures.canvasTent.bumpMap,
+        bumpScale: 0.018,
+        roughness: 0.94,
+        metalness: 0.0,
+      }),
+      0.94,
+      0.0,
+      0,
+      0,
+    ),
+    putteeKhaki: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x8d7d62,
+        map: textures.canvasTent.map,
+        bumpMap: textures.canvasTent.bumpMap,
+        bumpScale: 0.018,
+        roughness: 0.94,
+        metalness: 0.0,
+      }),
+      0.94,
+      0.0,
+      0,
+      0,
+    ),
+    darkIron: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xb8bcc2,
+        map: textures.darkIron.map,
+        bumpMap: textures.darkIron.bumpMap,
+        bumpScale: 0.022,
+        roughnessMap: textures.darkIron.roughnessMap,
+        roughness: 0.4,
+        metalness: 0.84,
+        side: THREE.DoubleSide,
+      }),
+      0.4,
+      0.84,
+      0,
+      0,
+    ),
+    brightSteel: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xd6dce2,
+        map: textures.darkIron.map,
+        roughness: 0.28,
+        metalness: 0.92,
+      }),
+      0.28,
+      0.92,
+      0,
+      0,
+    ),
+    antiqueBrass: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xb68d4c,
+        roughness: 0.36,
+        metalness: 0.86,
+      }),
+      0.36,
+      0.86,
+      0,
+      0,
+    ),
+    woodShaft: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x9b744f,
+        map: textures.woodPolished.map,
+        bumpMap: textures.woodPolished.bumpMap,
+        bumpScale: 0.012,
+        roughness: 0.8,
+        metalness: 0.0,
+      }),
+      0.8,
+      0.0,
+      0,
+      0,
+    ),
+    walnutStock: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x7e5332,
+        map: textures.woodPolished.map,
+        bumpMap: textures.woodPolished.bumpMap,
+        bumpScale: 0.014,
+        roughness: 0.8,
+        metalness: 0.0,
+      }),
+      0.8,
+      0.0,
+      0,
+      0,
+    ),
+    leatherDark: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x564130,
+        map: textures.leather.map,
+        bumpMap: textures.leather.bumpMap,
+        bumpScale: 0.018,
+        roughness: 0.72,
+        metalness: 0.02,
+      }),
+      0.72,
+      0.02,
+      0,
+      0,
+    ),
+    leatherWarm: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x8c6342,
+        map: textures.leather.map,
+        bumpMap: textures.leather.bumpMap,
+        bumpScale: 0.018,
+        roughness: 0.72,
+        metalness: 0.02,
+      }),
+      0.72,
+      0.02,
+      0,
+      0,
+    ),
+    rattanShield: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xab8e58,
+        map: textures.woodBark.map,
+        bumpMap: textures.woodBark.bumpMap,
+        bumpScale: 0.028,
+        roughness: 0.88,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      }),
+      0.88,
+      0.0,
+      0,
+      0,
+    ),
+    crimsonSash: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x982f24,
+        map: textures.mingCloth.map,
+        roughness: 0.9,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      }),
+      0.9,
+      0.0,
+      0.55,
+      0,
+    ),
+    whiteCollar: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xd9cfc0,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+      0.92,
+      0.0,
+      0,
+      0,
+    ),
+    hempRope: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0xba9f6d,
+        bumpMap: textures.canvasTent.bumpMap,
+        bumpScale: 0.025,
+        roughness: 0.95,
+        metalness: 0.0,
+      }),
+      0.95,
+      0.0,
+      0,
+      0,
+    ),
+    furTrim: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x8e7c5d,
+        bumpMap: textures.woodBark.bumpMap,
+        bumpScale: 0.03,
+        roughness: 0.96,
+        metalness: 0.0,
+      }),
+      0.96,
+      0.0,
+      0,
+      0,
+    ),
+    darkHair: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x262220,
+        roughness: 0.88,
+        metalness: 0.0,
+      }),
+      0.88,
+      0.0,
+      0,
+      0,
+    ),
     skinVariants,
     horseCoats,
-    horseMane: new THREE.MeshStandardMaterial({
-      color: 0x25201d,
-      roughness: 0.92,
-    }),
-    horseHoof: new THREE.MeshStandardMaterial({
-      color: 0x2f2b27,
-      roughness: 0.8,
-    }),
+    armyHorseBaseCoat,
+    horseMane: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x25201d,
+        roughness: 0.88,
+        metalness: 0.0,
+      }),
+      0.88,
+      0.0,
+      0,
+      0,
+    ),
+    horseHoof: tagPbr(
+      new THREE.MeshStandardMaterial({
+        color: 0x2f2b27,
+        roughness: 0.72,
+        metalness: 0.02,
+      }),
+      0.72,
+      0.02,
+      0,
+      0,
+    ),
     bowString: new THREE.LineBasicMaterial({ color: 0xd9cfb9 }),
     emberCore: new THREE.MeshBasicMaterial({ color: 0xff7b24 }),
     emberGlow: new THREE.SpriteMaterial({
@@ -1333,6 +1569,7 @@ export function createSoldierRig(
 
   const seed = Math.abs(Math.floor(variantSeed));
   const vIdx = seed % 4;
+  const equipVar = seed & 1;
   const heightScale = quality === 'army' ? 1.0 : 0.97 + ((seed * 37) % 100) * 0.00065;
   const isCav = isCavalryUnit(unitType);
   const isMing = isMingUnit(unitType);
@@ -1349,8 +1586,13 @@ export function createSoldierRig(
   let riderParent: THREE.Group = root;
 
   if (isCav) {
-    const coatMat = mats.horseCoats[vIdx];
-    const blanketMat = isMing ? mats.crimsonSash : mats.jinArmorVariants[vIdx];
+    const coatMat = quality === 'army' ? mats.armyHorseBaseCoat : mats.horseCoats[vIdx];
+    const blanketMat =
+      equipVar === 1
+        ? mats.leatherWarm
+        : isMing
+          ? mats.crimsonSash
+          : mats.jinArmorVariants[vIdx];
 
     horsePelvis = new THREE.Group();
     horsePelvis.position.set(0, 1.14, 0);
@@ -1444,12 +1686,12 @@ export function createSoldierRig(
   const isJinHeavy = unitType === 'laterjin_heavy_melee';
 
   const torsoMat = isMingHeavyArmored
-    ? mats.mingArmorVariants[vIdx]
+    ? mats.mingArmorVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
     : isMingMatchlock
-      ? mats.mingClothVariants[vIdx]
+      ? mats.mingClothVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
       : isJinHeavy
         ? mats.jinHeavyArmor
-        : mats.jinArmorVariants[vIdx];
+        : mats.jinArmorVariants[equipVar === 1 ? (vIdx + 2) % 4 : vIdx];
 
   const sleeveMat = !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx];
   const trouserMat = isMingHeavyArmored
@@ -1512,7 +1754,7 @@ export function createSoldierRig(
     const bag = new THREE.Mesh(geos.pouch, mats.leatherWarm);
     bag.position.set(0.155, 0.02, 0.045);
     bag.rotation.y = 1.25;
-    bag.scale.setScalar(1.15);
+    bag.scale.setScalar(equipVar === 1 ? 1.32 : 1.15);
     torso.add(standCollar, flask, bag);
   } else if (isJinBowman) {
     const collarRim = new THREE.Mesh(geos.jinCollarRim, mats.furTrim);
@@ -1557,8 +1799,11 @@ export function createSoldierRig(
     torso.add(scabbardGroup);
     torso.userData.sheathedHilt = sheathedHilt;
   } else if (isJinHeavy) {
-    // 巴牙喇双层重甲护心镜铁盘 + 粗革肩护
-    const mirror = new THREE.Mesh(geos.chestMirror, mats.brightSteel);
+    // 巴牙喇双层重甲护心镜铁盘/铜镜 + 粗革肩护
+    const mirror = new THREE.Mesh(
+      geos.chestMirror,
+      equipVar === 1 ? mats.antiqueBrass : mats.brightSteel,
+    );
     mirror.position.set(0, 0.27, 0.145);
     const collarRim = new THREE.Mesh(geos.jinCollarRim, mats.furTrim);
     collarRim.position.set(0, 0.48, 0.008);
@@ -1615,12 +1860,20 @@ export function createSoldierRig(
     const neckFlap = new THREE.Mesh(geos.mingNeckFlap, mats.mingClothVariants[vIdx]);
     neckFlap.position.set(0, 0.135, -0.004);
     head.add(helmet, neckFlap);
+    if ((unitType === 'ming_spearman' || unitType === 'ming_cavalry') && equipVar === 1) {
+      const finial = new THREE.Mesh(geos.helmetFinial, mats.antiqueBrass);
+      finial.position.set(0, 0.305, -0.002);
+      head.add(finial);
+    }
   } else if (isMingMatchlock) {
     const hat = new THREE.Mesh(geos.mingHatHelmet, mats.darkIron);
     hat.position.set(0, 0.135, -0.002);
-    const plume = new THREE.Mesh(geos.mingHatPlume, mats.crimsonSash);
-    plume.position.set(0, 0.135, -0.002);
-    head.add(hat, plume);
+    head.add(hat);
+    if (equipVar === 0) {
+      const plume = new THREE.Mesh(geos.mingHatPlume, mats.crimsonSash);
+      plume.position.set(0, 0.135, -0.002);
+      head.add(plume);
+    }
   } else {
     const helmet = new THREE.Mesh(geos.jinHelmet, isJinHeavy ? mats.jinHeavyArmor : mats.darkIron);
     helmet.position.set(0, 0.128, -0.002);
@@ -1628,11 +1881,27 @@ export function createSoldierRig(
     visor.position.set(0, 0.15, 0.105);
     const flap = new THREE.Mesh(geos.jinFurFlap, torsoMat);
     flap.position.set(0, 0.135, -0.004);
-    const furEdge = new THREE.Mesh(geos.jinFurTrim, mats.furTrim);
+    const furEdge = new THREE.Mesh(
+      geos.jinFurTrim,
+      equipVar === 1 && isJinBowman ? mats.leatherWarm : mats.furTrim,
+    );
     furEdge.position.set(0, 0.035, -0.008);
-    const plume = new THREE.Mesh(geos.jinPlume, isJinHeavy ? mats.crimsonSash : mats.darkHair);
-    plume.position.set(0, 0.13, -0.002);
-    head.add(helmet, visor, flap, furEdge, plume);
+    head.add(helmet, visor, flap, furEdge);
+    if (isJinHeavy || equipVar === 0) {
+      const plumeMat = isJinHeavy
+        ? equipVar === 1
+          ? mats.darkHair
+          : mats.crimsonSash
+        : mats.darkHair;
+      const plume = new THREE.Mesh(geos.jinPlume, plumeMat);
+      plume.position.set(0, 0.13, -0.002);
+      head.add(plume);
+    }
+    if (equipVar === 1 && unitType === 'laterjin_archer') {
+      const browBand = new THREE.Mesh(geos.jinBrowBand, mats.antiqueBrass);
+      browBand.position.set(0, 0.16, 0.0);
+      head.add(browBand);
+    }
   }
 
   // Arms
@@ -1645,14 +1914,14 @@ export function createSoldierRig(
     shoulder.add(upperArm);
     upperArm.add(new THREE.Mesh(geos.upperArm, sleeveMat));
 
-    if (!isMingMatchlock) {
+    if (!isMingMatchlock && !(unitType === 'ming_shield_guard' && equipVar === 1)) {
       const pauldron = new THREE.Mesh(geos.pauldron, torsoMat);
       pauldron.position.set(side * 0.015, -0.025, 0);
       pauldron.rotation.y = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
       pauldron.rotation.z = side * -0.14;
-      if (isJinHeavy) pauldron.scale.setScalar(1.16);
+      if (isJinHeavy) pauldron.scale.setScalar(equipVar === 1 ? 1.22 : 1.16);
       upperArm.add(pauldron);
-    } else if (side === 1) {
+    } else if (isMingMatchlock && side === 1) {
       const coil = new THREE.Mesh(geos.matchCoil, mats.hempRope);
       coil.position.set(0, -0.115, 0);
       upperArm.add(coil);
@@ -1707,24 +1976,31 @@ export function createSoldierRig(
     const shaft = new THREE.Mesh(isCav ? geos.cavSpearShaft : geos.spearShaft, mats.woodShaft);
     const socket = new THREE.Mesh(geos.spearSocket, mats.darkIron);
     const blade = new THREE.Mesh(geos.spearBlade, mats.brightSteel);
-    const headY = isCav ? 1.32 : 1.545;
+    const headY = isCav ? 1.44 : 1.77;
     if (isCav) {
-      socket.position.y = -0.22;
+      socket.position.y = -0.26;
       blade.position.y = headY;
     } else {
       blade.position.y = headY;
     }
-    const tassel = new THREE.Mesh(geos.spearTassel, mats.crimsonSash);
-    if (isCav) tassel.position.y = -0.22;
-    weapon.add(shaft, socket, blade, tassel);
+    weapon.add(shaft, socket, blade);
+    if (equipVar === 0) {
+      const tassel = new THREE.Mesh(geos.spearTassel, mats.crimsonSash);
+      if (isCav) tassel.position.y = -0.26;
+      weapon.add(tassel);
+    }
     rightArm.forearm.add(weapon);
   } else if (unitType === 'ming_shield_guard') {
     // 左臂藤牌圆盾
     shieldGroup = new THREE.Group();
     shieldGroup.position.set(0.06, -0.16, 0.05);
     shieldGroup.rotation.set(0.0, Math.PI * 0.42, 0.0);
-    shieldGroup.add(new THREE.Mesh(geos.shieldBody, mats.rattanShield));
-    shieldGroup.add(new THREE.Mesh(geos.shieldBoss, mats.darkIron));
+    shieldGroup.add(
+      new THREE.Mesh(geos.shieldBody, equipVar === 1 ? mats.leatherWarm : mats.rattanShield),
+    );
+    shieldGroup.add(
+      new THREE.Mesh(geos.shieldBoss, equipVar === 1 ? mats.antiqueBrass : mats.darkIron),
+    );
     leftArm.forearm.add(shieldGroup);
 
     // 右手明式弧刃腰刀

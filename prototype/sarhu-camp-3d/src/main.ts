@@ -428,6 +428,7 @@ class SarhuBattleApp {
     this.vfx.setHoveredSquad(null);
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.armyRenderer.resetTransientState();
     this.sim.reset(tierToScaleRatio(this.tier));
     this.hud.resetVisualCaches();
     this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
@@ -456,6 +457,7 @@ class SarhuBattleApp {
     this.exitInspectIfActive();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.armyRenderer.resetTransientState();
     this.sim.reset(tierToScaleRatio(this.tier));
     this.sim.setPaused(false);
     this.hud.resetVisualCaches();
@@ -516,6 +518,7 @@ class SarhuBattleApp {
 
     if (resetIfScaleChanged && Math.abs(prevScale - nextScale) > 0.01) {
       this.exitInspectIfActive();
+      this.armyRenderer.resetTransientState();
       this.sim.reset(nextScale);
       this.hud.resetVisualCaches();
       this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
@@ -532,6 +535,7 @@ class SarhuBattleApp {
     this.vfx.setHoveredSquad(null);
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.armyRenderer.resetTransientState();
     this.sim.reset(tierToScaleRatio(this.tier));
     this.hud.resetVisualCaches();
     this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
@@ -1189,7 +1193,7 @@ class SarhuBattleApp {
       this.inspectRigState.rig.root.visible = false;
     }
 
-    this.armyRenderer.update(state.soldiers, hiddenSoldierId);
+    this.armyRenderer.update(state.soldiers, hiddenSoldierId, dt, state.timeSec);
     this.vfx.spawnFromEvents(state.events);
     this.vfx.update(dt, state, this.camera.position);
 

@@ -72,8 +72,51 @@ interface SquadVisualOverlay {
   cmdLineGeo: THREE.BufferGeometry;
   cmdArrowGeo: THREE.BufferGeometry;
   bannerGroup: THREE.Group;
-  bannerMat: THREE.MeshBasicMaterial;
-  flagMat: THREE.MeshBasicMaterial;
+  bannerMat: THREE.MeshStandardMaterial;
+  flagMat: THREE.MeshStandardMaterial;
+}
+
+function buildSwallowtailFlagGeometry(
+  width = 1.02,
+  height = 0.54,
+  cols = 10,
+  rows = 4,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows;
+    const centerDist = Math.abs(v - 0.5) * 2;
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const notch = Math.max(0, (u - 0.76) / 0.24) * (1 - centerDist) * 0.24 * width;
+      const x = u * width - notch;
+      const taper = 1 - 0.16 * u;
+      const y = (v - 0.5) * height * taper;
+      positions.push(x, y, 0);
+      uvs.push(u, v);
+    }
+  }
+
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i0 = r * stride + c;
+      const i1 = i0 + 1;
+      const i2 = (r + 1) * stride + c;
+      const i3 = i2 + 1;
+      indices.push(i0, i1, i2, i1, i3, i2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 const MAX_PARTICLES = 220;
@@ -119,10 +162,16 @@ export class BattleVfxManager {
   private readonly arrowIronMat: THREE.MeshStandardMaterial;
   private readonly arrowTrailMat: THREE.LineBasicMaterial;
 
-  // 共享世界战旗几何
+  // 共享世界战旗几何与受光材质
   private readonly bannerPoleGeo: THREE.BufferGeometry;
+  private readonly bannerTipGeo: THREE.BufferGeometry;
   private readonly bannerFlagGeo: THREE.BufferGeometry;
-  private readonly bannerPoleMat: THREE.MeshBasicMaterial;
+  private readonly bannerPoleMat: THREE.MeshStandardMaterial;
+  private readonly bannerTipMat: THREE.MeshStandardMaterial;
+  private readonly flagShaderUniforms = {
+    uTime: { value: 0 },
+    uWind: { value: 0.7 },
+  };
 
   // 右键拖拽拉阵地面预览
   private readonly previewGroup = new THREE.Group();
@@ -169,17 +218,21 @@ export class BattleVfxManager {
       depthWrite: false,
     });
 
-    this.bannerPoleGeo = new THREE.CylinderGeometry(0.045, 0.055, 3.6, 5);
-    this.bannerPoleGeo.translate(0, 1.8, 0);
-    const flagShape = new THREE.Shape();
-    flagShape.moveTo(0, 0.45);
-    flagShape.lineTo(1.45, 0.32);
-    flagShape.lineTo(1.12, 0.0);
-    flagShape.lineTo(1.45, -0.32);
-    flagShape.lineTo(0, -0.45);
-    flagShape.closePath();
-    this.bannerFlagGeo = new THREE.ShapeGeometry(flagShape);
-    this.bannerPoleMat = new THREE.MeshBasicMaterial({ color: 0x3b2c20 });
+    this.bannerPoleGeo = new THREE.CylinderGeometry(0.028, 0.036, 2.85, 6);
+    this.bannerPoleGeo.translate(0, 1.425, 0);
+    this.bannerTipGeo = new THREE.ConeGeometry(0.032, 0.12, 6);
+    this.bannerTipGeo.translate(0, 2.9, 0);
+    this.bannerFlagGeo = buildSwallowtailFlagGeometry(1.02, 0.54, 10, 4);
+    this.bannerPoleMat = new THREE.MeshStandardMaterial({
+      color: 0x4f3b28,
+      roughness: 0.86,
+      metalness: 0.02,
+    });
+    this.bannerTipMat = new THREE.MeshStandardMaterial({
+      color: 0xa4acb5,
+      roughness: 0.36,
+      metalness: 0.86,
+    });
 
     // 预热粒子池、羽箭池、冬雪黄沙池
     this.prewarmParticles();
@@ -674,14 +727,50 @@ export class BattleVfxManager {
 
     const bannerGroup = new THREE.Group();
     const pole = new THREE.Mesh(this.bannerPoleGeo, this.bannerPoleMat);
-    const flagMat = new THREE.MeshBasicMaterial({
-      color: isMing ? 0xb43a2a : 0x3b6288,
+    const tip = new THREE.Mesh(this.bannerTipGeo, this.bannerTipMat);
+    const phaseVal =
+      (Math.abs(
+        Array.from(squadId).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
+      ) %
+        628) /
+      100;
+    const flagMat = new THREE.MeshStandardMaterial({
+      color: isMing ? 0xba3a2a : 0x4b7cb3,
+      map: this.textures.canvasTent.map,
+      bumpMap: this.textures.canvasTent.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.9,
+      metalness: 0.0,
       side: THREE.DoubleSide,
     });
+    flagMat.customProgramCacheKey = () => 'sarhu_squad_flag_v1';
+    flagMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.flagShaderUniforms.uTime;
+      shader.uniforms.uWind = this.flagShaderUniforms.uWind;
+      shader.uniforms.uPhase = { value: phaseVal };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uTime;
+uniform float uWind;
+uniform float uPhase;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float fx = clamp(transformed.x / 1.02, 0.0, 1.0);
+float wave = sin(fx * 6.5 - uTime * (4.8 + uWind * 3.2) + uPhase) * (0.09 + uWind * 0.06) * fx
+           + sin(fx * 12.0 - uTime * 8.4 + transformed.y * 5.0 + uPhase) * 0.03 * fx;
+transformed.z += wave;
+transformed.y -= fx * fx * 0.055;`,
+        );
+    };
     const flag = new THREE.Mesh(this.bannerFlagGeo, flagMat);
-    flag.position.set(0.03, 3.1, 0);
+    flag.position.set(0.025, 2.52, 0);
+    flag.userData.excludeFromAO = true;
     const bannerMat = flagMat;
-    bannerGroup.add(pole, flag);
+    bannerGroup.add(pole, tip, flag);
 
     group.add(orderLine, rangeLine, selectLine, hoverLine, frontArcLine, cmdLine, cmdArrow, bannerGroup);
     this.root.add(group);
@@ -841,11 +930,11 @@ export class BattleVfxManager {
       ov.bannerGroup.rotation.y = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
       if (isMing) {
         ov.flagMat.color.setHex(
-          !sq.isVanguardPlayer ? 0xd9a24b : sq.selected ? 0xe04a34 : 0xb23624,
+          !sq.isVanguardPlayer ? 0xe0aa4e : sq.selected ? 0xe04a34 : 0xba3a2a,
         );
       } else {
         ov.flagMat.color.setHex(
-          sq.unitType === 'laterjin_heavy_melee' ? 0xd4a644 : 0x3b6288,
+          sq.unitType === 'laterjin_heavy_melee' ? 0xe0b24c : 0x4b7cb3,
         );
       }
 
@@ -904,6 +993,8 @@ export class BattleVfxManager {
   public update(dt: number, state: SimulationState, camPos?: THREE.Vector3): void {
     const safeDt = Math.max(0.001, Math.min(dt, 0.1));
     this.clock += safeDt;
+    this.flagShaderUniforms.uTime.value = this.clock;
+    this.flagShaderUniforms.uWind.value = 0.65 + state.windSandIntensity * 1.1;
 
     // 0. 萨尔浒南岸大营篝火/陷落黑烟
     if (!state.paused) {
@@ -1082,8 +1173,10 @@ export class BattleVfxManager {
     this.arrowIronMat.dispose();
     this.arrowTrailMat.dispose();
     this.bannerPoleGeo.dispose();
+    this.bannerTipGeo.dispose();
     this.bannerFlagGeo.dispose();
     this.bannerPoleMat.dispose();
+    this.bannerTipMat.dispose();
     this.previewLine.geometry.dispose();
     this.previewFootprintLine.geometry.dispose();
     for (const pa of this.previewArrows) pa.geometry.dispose();

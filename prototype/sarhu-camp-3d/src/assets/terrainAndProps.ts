@@ -496,15 +496,21 @@ function buildPalisadesAndCampProps(
   // E. 明军（萨尔浒营 + 杜松先锋台地）与后金八旗（吉林崖）飘扬主旗
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
   const mingFlagMat = new THREE.MeshStandardMaterial({
-    color: 0xb63a2a,
-    map: textures.mingCloth.map,
-    roughness: 0.88,
+    color: 0xba3a2a,
+    map: textures.canvasTent.map,
+    bumpMap: textures.canvasTent.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.9,
+    metalness: 0.0,
     side: THREE.DoubleSide,
   });
   const jinFlagMat = new THREE.MeshStandardMaterial({
-    color: 0x3b5878,
-    map: textures.jinArmor.map,
-    roughness: 0.86,
+    color: 0x4b7cb3,
+    map: textures.canvasTent.map,
+    bumpMap: textures.canvasTent.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.9,
+    metalness: 0.0,
     side: THREE.DoubleSide,
   });
 
@@ -515,23 +521,24 @@ function buildPalisadesAndCampProps(
     { x: WORLD.jilinCliffCenter.x - 10, z: WORLD.jilinCliffCenter.z - 8, rot: 2.1, phase: 3.9, mat: jinFlagMat },
   ];
 
-  const poleGeo = new THREE.CylinderGeometry(0.05, 0.075, 6.4, 8);
+  const poleGeo = new THREE.CylinderGeometry(0.04, 0.06, 5.2, 8);
   for (const b of bannerSpecs) {
     const by = sampleTerrainHeight(b.x, b.z);
     const holder = new THREE.Group();
     holder.position.set(b.x, by, b.z);
     const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.y = 3.1;
+    pole.position.y = 2.55;
     pole.castShadow = true;
     holder.add(pole);
 
-    const flagGeo = new THREE.PlaneGeometry(2.4, 1.45, 12, 6);
-    flagGeo.translate(1.2, 0, 0);
+    const flagGeo = new THREE.PlaneGeometry(1.9, 1.12, 12, 6);
+    flagGeo.translate(0.95, 0, 0);
     const basePos = new Float32Array((flagGeo.attributes.position as THREE.BufferAttribute).array);
     const flagMesh = new THREE.Mesh(flagGeo, b.mat);
-    flagMesh.position.set(0.05, 5.2, 0);
+    flagMesh.position.set(0.04, 4.35, 0);
     flagMesh.rotation.y = b.rot;
     flagMesh.castShadow = true;
+    flagMesh.userData.excludeFromAO = true;
     holder.add(flagMesh);
 
     banners.push({ geo: flagGeo, basePos, phase: b.phase });
@@ -1072,7 +1079,7 @@ export function buildBattlefieldEnvironment(
       for (let i = 0; i < pos.count; i++) {
         const bx = base[i * 3];
         const by = base[i * 3 + 1];
-        const factor = clamp01(bx / 2.4);
+        const factor = clamp01(bx / 1.9);
         const wave =
           Math.sin(bx * 3.1 - timeSec * 5.2 + b.phase) * 0.22 * factor +
           Math.sin(bx * 6.4 - timeSec * 8.1 + by * 1.9 + b.phase) * 0.07 * factor;
