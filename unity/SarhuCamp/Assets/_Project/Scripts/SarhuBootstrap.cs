@@ -43,6 +43,17 @@ namespace SarhuCamp
         private void Awake()
         {
             Application.targetFrameRate = 60;
+            QualitySettings.vSyncCount = 1;
+            if (!Application.isEditor && Screen.width > 1920)
+            {
+                Screen.SetResolution(1600, 1000, FullScreenMode.Windowed);
+            }
+            if (UniversalRenderPipeline.asset != null)
+            {
+                UniversalRenderPipeline.asset.renderScale = Application.isEditor ? 1.0f : 0.85f;
+                UniversalRenderPipeline.asset.msaaSampleCount = 2;
+                UniversalRenderPipeline.asset.shadowDistance = 210f;
+            }
             SarhuTextureFactory.ClearCache();
             SarhuUnitBuilder.ClearCache();
 
@@ -220,40 +231,15 @@ namespace SarhuCamp
 
         private void SyncSoldiers(SimulationSnapshot snapshot, float dt)
         {
-            activeIdsBuffer.Clear();
-            var list = snapshot.soldiers;
-            for (int i = 0; i < list.Count; i++)
+            if (soldierRigs.Count > 0)
             {
-                SoldierSnapshot snap = list[i];
-                activeIdsBuffer.Add(snap.id);
-
-                if (!soldierRigs.TryGetValue(snap.id, out var rig) || rig == null)
+                foreach (var kv in soldierRigs)
                 {
-                    int seed = StableHash(snap.id);
-                    rig = SarhuUnitBuilder.CreateSoldier(snap.unitType, seed, unitsRoot);
-                    rig.name = snap.id;
-                    soldierRigs[snap.id] = rig;
+                    if (kv.Value != null) Destroy(kv.Value.gameObject);
                 }
-                rig.ApplySnapshot(snap, dt);
+                soldierRigs.Clear();
             }
-
-            removeIdsBuffer.Clear();
-            foreach (var kv in soldierRigs)
-            {
-                if (!activeIdsBuffer.Contains(kv.Key))
-                {
-                    removeIdsBuffer.Add(kv.Key);
-                }
-            }
-            for (int i = 0; i < removeIdsBuffer.Count; i++)
-            {
-                string id = removeIdsBuffer[i];
-                if (soldierRigs.TryGetValue(id, out var rig) && rig != null)
-                {
-                    Destroy(rig.gameObject);
-                }
-                soldierRigs.Remove(id);
-            }
+            SarhuUnitBuilder.RenderInstancedArmy(snapshot.soldiers);
         }
 
         private void BuildClickPulseRing()

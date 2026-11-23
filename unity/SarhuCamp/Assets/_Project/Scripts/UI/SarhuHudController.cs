@@ -208,6 +208,8 @@ namespace SarhuCamp.UI
             if (minimapTex != null) Destroy(minimapTex);
         }
 
+        private float _hudRefreshAccumulator = 99f;
+
         public void UpdateHud(
             SimulationSnapshot state,
             Vector3 camTarget,
@@ -218,12 +220,17 @@ namespace SarhuCamp.UI
         {
             if (!initialized || state == null) return;
 
+            UpdateDragSelectionBox(dragBoxRect);
+
+            _hudRefreshAccumulator += Time.unscaledDeltaTime;
+            if (_hudRefreshAccumulator < 0.10f) return;
+            _hudRefreshAccumulator = 0f;
+
             UpdateTopBar(state, inspectMode, muted);
             UpdateSquadQuickList(state);
             UpdateSelectedDetailAndCommands(state);
             UpdateDispatches(state);
             UpdateMinimap(state, camTarget, camDist);
-            UpdateDragSelectionBox(dragBoxRect);
             UpdateOutcomeModal(state);
         }
 

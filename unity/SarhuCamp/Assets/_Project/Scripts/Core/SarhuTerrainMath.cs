@@ -207,9 +207,79 @@ namespace SarhuCamp.Core
             return (dx * dx + dz * dz) <= (SarhuWorld.JilinCliffRadius * SarhuWorld.JilinCliffRadius);
         }
 
-        // ==================== 三大核心真实地理板块主高程场 ====================
+        // ==================== 721x721 (0.5m 精度) 静态预计算高程/法线/坡度 LUT ====================
+        private const int LutSize = 721;
+        private const float LutMin = -180f;
+        private const float LutStep = 0.5f;
+        private const float LutInvStep = 2.0f;
+        private static readonly float[] HeightLut = new float[LutSize * LutSize];
+        private static readonly Vector3[] NormalLut = new Vector3[LutSize * LutSize];
+        private static readonly float[] SlopeLut = new float[LutSize * LutSize];
+        private static bool _lutReady;
+
+        private static void EnsureLut()
+        {
+            if (_lutReady) return;
+            for (int iz = 0; iz < LutSize; iz++)
+            {
+                float z = LutMin + iz * LutStep;
+                int rowOffset = iz * LutSize;
+                for (int ix = 0; ix < LutSize; ix++)
+                {
+                    float x = LutMin + ix * LutStep;
+                    HeightLut[rowOffset + ix] = SampleHeightProcedural(x, z);
+                }
+            }
+            for (int iz = 0; iz < LutSize; iz++)
+            {
+                int izD = iz > 0 ? iz - 1 : 0;
+                int izU = iz < LutSize - 1 ? iz + 1 : LutSize - 1;
+                int row = iz * LutSize;
+                int rowD = izD * LutSize;
+                int rowU = izU * LutSize;
+                for (int ix = 0; ix < LutSize; ix++)
+                {
+                    int ixL = ix > 0 ? ix - 1 : 0;
+                    int ixR = ix < LutSize - 1 ? ix + 1 : LutSize - 1;
+                    float hL = HeightLut[row + ixL];
+                    float hR = HeightLut[row + ixR];
+                    float hD = HeightLut[rowD + ix];
+                    float hU = HeightLut[rowU + ix];
+                    Vector3 n = new Vector3(hL - hR, 2f * LutStep, hD - hU);
+                    NormalLut[row + ix] = n.normalized;
+                    float gx = (hR - hL) * (0.5f * LutInvStep);
+                    float gz = (hU - hD) * (0.5f * LutInvStep);
+                    SlopeLut[row + ix] = Mathf.Sqrt(gx * gx + gz * gz);
+                }
+            }
+            _lutReady = true;
+        }
 
         public static float SampleHeight(float x, float z)
+        {
+            if (!_lutReady) EnsureLut();
+            float fx = (x - LutMin) * LutInvStep;
+            float fz = (z - LutMin) * LutInvStep;
+            int ix = (int)fx;
+            int iz = (int)fz;
+            if (ix < 0) { ix = 0; fx = 0f; }
+            else if (ix >= LutSize - 1) { ix = LutSize - 2; fx = 1f; }
+            else { fx -= ix; }
+
+            if (iz < 0) { iz = 0; fz = 0f; }
+            else if (iz >= LutSize - 1) { iz = LutSize - 2; fz = 1f; }
+            else { fz -= iz; }
+
+            int idx00 = iz * LutSize + ix;
+            int idx10 = idx00 + LutSize;
+            float h0 = HeightLut[idx00] + (HeightLut[idx00 + 1] - HeightLut[idx00]) * fx;
+            float h1 = HeightLut[idx10] + (HeightLut[idx10 + 1] - HeightLut[idx10]) * fx;
+            return h0 + (h1 - h0) * fz;
+        }
+
+        // ==================== 三大核心真实地理板块主高程场 ====================
+
+        private static float SampleHeightProcedural(float x, float z)
         {
             // 板块 1：浑河南岸 · 萨尔浒山高地大营 (-68, 92) —— 南岸巍峨山营高台 (+15.5m)
             float dxCamp = x - SarhuWorld.CampCenter.x;
@@ -334,23 +404,19 @@ namespace SarhuCamp.Core
 
         public static Vector3 SampleNormal(float x, float z)
         {
-            const float eps = 0.45f;
-            float hL = SampleHeight(x - eps, z);
-            float hR = SampleHeight(x + eps, z);
-            float hD = SampleHeight(x, z - eps);
-            float hU = SampleHeight(x, z + eps);
-
-            Vector3 n = new Vector3(hL - hR, 2f * eps, hD - hU);
-            return n.normalized;
+            if (!_lutReady) EnsureLut();
+            int ix = Mathf.Clamp(Mathf.RoundToInt((x - LutMin) * LutInvStep), 0, LutSize - 1);
+            int iz = Mathf.Clamp(Mathf.RoundToInt((z - LutMin) * LutInvStep), 0, LutSize - 1);
+            return NormalLut[iz * LutSize + ix];
         }
 
         /// <summary>水平梯度模长 |∇h|（0 = 平地，&gt;0.82 = 绝壁不可通行）</summary>
         public static float SampleSlope(float x, float z)
         {
-            const float eps = 0.5f;
-            float gx = (SampleHeight(x + eps, z) - SampleHeight(x - eps, z)) / (2f * eps);
-            float gz = (SampleHeight(x, z + eps) - SampleHeight(x, z - eps)) / (2f * eps);
-            return Mathf.Sqrt(gx * gx + gz * gz);
+            if (!_lutReady) EnsureLut();
+            int ix = Mathf.Clamp(Mathf.RoundToInt((x - LutMin) * LutInvStep), 0, LutSize - 1);
+            int iz = Mathf.Clamp(Mathf.RoundToInt((z - LutMin) * LutInvStep), 0, LutSize - 1);
+            return SlopeLut[iz * LutSize + ix];
         }
 
         /// <summary>

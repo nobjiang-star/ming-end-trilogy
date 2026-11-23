@@ -103,6 +103,7 @@ namespace SarhuCamp.Sim
             public bool aiPreferMelee;
             public string aiTargetSquadId;
             public bool isVanguardPlayer = true;
+            public int slotUpdateTick;
             public readonly List<InternalSoldier> members = new List<InternalSoldier>(160);
         }
 
@@ -1188,35 +1189,37 @@ namespace SarhuCamp.Sim
                     }
                 }
 
-                var fParams = new FormationParams
+                if ((sq.slotUpdateTick++ & 3) == 0)
                 {
-                    count = squadSoldiersBuffer.Count,
-                    centerX = anchorX,
-                    centerZ = anchorZ,
-                    facing = moveFacing,
-                    unitType = sq.unitType,
-                    command = sq.command,
-                    orderState = sq.orderState,
-                    slope = SarhuFormations.FastSampleSlope(anchorX, anchorZ),
-                    inForest = SarhuFormations.FastIsInForest(anchorX, anchorZ)
-                };
-                SarhuFormations.ComputeFormationSlots(in fParams, formationSlotsBuffer);
+                    var fParams = new FormationParams
+                    {
+                        count = squadSoldiersBuffer.Count,
+                        centerX = anchorX,
+                        centerZ = anchorZ,
+                        facing = moveFacing,
+                        unitType = sq.unitType,
+                        command = sq.command,
+                        orderState = sq.orderState,
+                        slope = SarhuFormations.FastSampleSlope(anchorX, anchorZ),
+                        inForest = SarhuFormations.FastIsInForest(anchorX, anchorZ)
+                    };
+                    SarhuFormations.ComputeFormationSlots(in fParams, formationSlotsBuffer);
 
-                for (int j = 0; j < squadSoldiersBuffer.Count; j++)
-                {
-                    squadSoldiersBuffer[j].slotX = formationSlotsBuffer[j].x;
-                    squadSoldiersBuffer[j].slotZ = formationSlotsBuffer[j].z;
+                    for (int j = 0; j < squadSoldiersBuffer.Count; j++)
+                    {
+                        squadSoldiersBuffer[j].slotX = formationSlotsBuffer[j].x;
+                        squadSoldiersBuffer[j].slotZ = formationSlotsBuffer[j].z;
+                    }
                 }
             }
 
-            // 2. 构建零 GC 空间哈希网格（O(N) 替代 O(N^2)）
+            // 2. 构建零 GC 空间哈希网格（严格保持 separationBodiesBuffer 与 soldiers 1:1 索引对齐，确保阵亡后仍走 O(1) 哈希索敌）
             separationBodiesBuffer.Clear();
             for (int i = 0; i < soldiers.Count; i++)
             {
                 InternalSoldier s = soldiers[i];
-                if (!s.alive) continue;
-                if (squadMap.TryGetValue(s.squadId, out InternalSquad sq) && sq.evacuated) continue;
-                separationBodiesBuffer.Add(new SeparationBody(s.id, s.x, s.z, s.alive, s.faction, s.inMelee, s.isCavalry));
+                bool activeInGrid = s.alive && (!squadMap.TryGetValue(s.squadId, out InternalSquad sq) || !sq.evacuated);
+                separationBodiesBuffer.Add(new SeparationBody(s.id, s.x, s.z, activeInGrid, s.faction, s.inMelee, s.isCavalry, i));
             }
             separationGrid.Build(separationBodiesBuffer);
 
@@ -1287,7 +1290,7 @@ namespace SarhuCamp.Sim
                     dirZ = toGoalZ * invGoalDist * pullScale;
                 }
 
-                var selfBody = new SeparationBody(s.id, s.x, s.z, s.alive, s.faction, s.inMelee, s.isCavalry);
+                var selfBody = new SeparationBody(s.id, s.x, s.z, s.alive, s.faction, s.inMelee, s.isCavalry, i);
                 Vector2 sep = separationGrid.ComputeSeparationForce(in selfBody, separationBodiesBuffer);
                 float sepWeight = s.isCavalry ? 0.62f : 0.55f;
                 float vx = dirX + sep.x * sepWeight;
@@ -2227,7 +2230,7 @@ namespace SarhuCamp.Sim
         private InternalSoldier FindNearestEnemySoldier(InternalSoldier self, float maxRange, out float dist)
         {
             // 当空间哈希已构建且与 soldiers 列表同步时，优先走 O(1) 邻格查找（提速 200x+）
-            if (separationBodiesBuffer.Count == soldiers.Count && maxRange <= 14.5f)
+            if (separationBodiesBuffer.Count == soldiers.Count && maxRange <= 32.0f)
             {
                 int idx = separationGrid.FindNearestEnemyIndex(self.x, self.z, self.faction, maxRange, separationBodiesBuffer, out dist);
                 if (idx >= 0 && idx < soldiers.Count)

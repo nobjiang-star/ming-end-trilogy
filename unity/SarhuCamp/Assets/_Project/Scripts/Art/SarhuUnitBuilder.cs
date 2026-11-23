@@ -1374,10 +1374,12 @@ namespace SarhuCamp.Art
                 if (uIdx < 0 || uIdx >= 7) continue;
 
                 bool isCav = SarhuUnitRules.IsCavalry(s.unitType);
-                int hash = s.id != null ? (s.id.GetHashCode() & 0x7FFFFFFF) : i;
+                int hash = (int)(((uint)i * 2654435761u) & 0x7FFFFFFFu);
                 int coatIdx = isCav ? (hash & 3) : 0;
 
-                float groundY = SarhuTerrainMath.SampleHeight(s.position.x, s.position.z);
+                float groundY = s.position.y > -40f
+                    ? s.position.y
+                    : SarhuTerrainMath.SampleHeight(s.position.x, s.position.z);
                 Vector3 pos = new Vector3(s.position.x, groundY, s.position.z);
                 Quaternion yawRot = Quaternion.Euler(0f, s.facing * Mathf.Rad2Deg, 0f);
                 Quaternion finalRot;
@@ -1468,7 +1470,7 @@ namespace SarhuCamp.Art
                                     _instancedBatchBuffer,
                                     count,
                                     null,
-                                    ShadowCastingMode.On,
+                                    sub == 0 ? ShadowCastingMode.On : ShadowCastingMode.Off,
                                     true);
                             }
 

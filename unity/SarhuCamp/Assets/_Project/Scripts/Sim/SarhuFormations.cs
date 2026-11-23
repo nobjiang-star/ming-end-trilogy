@@ -35,6 +35,7 @@ namespace SarhuCamp.Sim
     public struct SeparationBody
     {
         public string id;
+        public int index;
         public float x;
         public float z;
         public bool alive;
@@ -49,9 +50,11 @@ namespace SarhuCamp.Sim
             bool alive,
             Faction faction,
             bool inMelee,
-            bool isCavalry = false)
+            bool isCavalry = false,
+            int index = -1)
         {
             this.id = id;
+            this.index = index;
             this.x = x;
             this.z = z;
             this.alive = alive;
@@ -267,6 +270,8 @@ namespace SarhuCamp.Sim
 
             float fx = 0f;
             float fz = 0f;
+            int checkedNeighbors = 0;
+            const int MaxNeighbors = 10;
 
             for (int cz = minCz; cz <= maxCz; cz++)
             {
@@ -279,7 +284,10 @@ namespace SarhuCamp.Sim
                         SeparationBody other = bodies[idx];
                         idx = nextIndices[idx];
 
-                        if (!other.alive || string.Equals(other.id, self.id, StringComparison.Ordinal))
+                        bool isSelf = self.index >= 0
+                            ? other.index == self.index
+                            : string.Equals(other.id, self.id, StringComparison.Ordinal);
+                        if (!other.alive || isSelf)
                         {
                             continue;
                         }
@@ -300,9 +308,13 @@ namespace SarhuCamp.Sim
                         float distSq = dx * dx + dz * dz;
                         if (distSq >= minDist * minDist) continue;
 
+                        bool selfBeforeOther = self.index >= 0 && other.index >= 0
+                            ? self.index < other.index
+                            : string.CompareOrdinal(self.id, other.id) < 0;
+
                         if (distSq < 0.0004f)
                         {
-                            float hash = string.CompareOrdinal(self.id, other.id) < 0 ? 1f : -1f;
+                            float hash = selfBeforeOther ? 1f : -1f;
                             fx += hash * 1.45f;
                             fz += -hash * 0.85f;
                             continue;
@@ -328,12 +340,16 @@ namespace SarhuCamp.Sim
                         // 同阵营较高重叠时施加轻微切向让路，打破迎头卡死
                         if (sameFaction && overlap > 0.35f)
                         {
-                            float sign = string.CompareOrdinal(self.id, other.id) < 0 ? 1f : -1f;
+                            float sign = selfBeforeOther ? 1f : -1f;
                             fx += -nz * overlap * 0.38f * sign;
                             fz += nx * overlap * 0.38f * sign;
                         }
+
+                        if (++checkedNeighbors >= MaxNeighbors) break;
                     }
+                    if (checkedNeighbors >= MaxNeighbors) break;
                 }
+                if (checkedNeighbors >= MaxNeighbors) break;
             }
 
             float mag = SarhuFormations.Hypot(fx, fz);
