@@ -36,7 +36,10 @@ import { getAssetTextures, type AssetTextureSet } from './textures';
 
 export interface SceneAtmosphereLights {
   scene: THREE.Scene;
-  skyMat: THREE.MeshBasicMaterial;
+  skyMat?: THREE.MeshBasicMaterial;
+  skyUpdater?: (fogColor: THREE.Color, windSand: number, nightTorch: number) => void;
+  setNightGradeMix?: (nightMix: number) => void;
+  baseEnvIntensity?: number;
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   rimLight: THREE.DirectionalLight;
@@ -216,6 +219,7 @@ function buildHunSuziRiverAndIceFloes(
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WORLD.waterLevel;
   waterMesh.receiveShadow = true;
+  waterMesh.userData.excludeFromAO = true;
   group.add(waterMesh);
 
   // 120 块半封冻冰块（含岸边冰排与河中顺流漂浮碎冰）
@@ -628,6 +632,7 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     const pInst = new THREE.InstancedMesh(pineCardGeo, pineMat, pineCards.length);
     for (let i = 0; i < pineCards.length; i++) pInst.setMatrixAt(i, pineCards[i]);
     pInst.castShadow = true;
+    pInst.userData.excludeFromAO = true;
     pInst.instanceMatrix.needsUpdate = true;
     group.add(pInst);
   }
@@ -635,6 +640,7 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     const dInst = new THREE.InstancedMesh(decCardGeo, deciduousMat, decCards.length);
     for (let i = 0; i < decCards.length; i++) dInst.setMatrixAt(i, decCards[i]);
     dInst.castShadow = true;
+    dInst.userData.excludeFromAO = true;
     dInst.instanceMatrix.needsUpdate = true;
     group.add(dInst);
   }
@@ -690,45 +696,68 @@ function sampleTerrainSignedDistCheck(x: number, z: number): number {
   return sampleRiverSignedDist(x, z);
 }
 
-/** 5. 远景辽东雪峰轮廓环（innerR=176 .. outerR=390） */
-function buildDistantMountainRing(): THREE.Mesh {
-  const radialSegs = 96;
-  const ringSegs = 12;
-  const innerR = 178;
-  const outerR = 390;
+/** 5. 三层远景辽东崇山与雪峰轮廓环（消除天际线断裂与悬空带） */
+function buildMountainLayerMesh(opts: {
+  name: string;
+  radialSegs: number;
+  ringSegs: number;
+  minRadiusFn: (ang: number) => number;
+  maxRadiusFn: (ang: number) => number;
+  heightFn: (ang: number, rt: number) => number;
+  skirtY: number;
+  colBase: THREE.Color;
+  colPeak: THREE.Color;
+  colMist: THREE.Color;
+  snowStart: number;
+  snowSpan: number;
+  excludeFromAO?: boolean;
+}): THREE.Mesh {
+  const {
+    name,
+    radialSegs,
+    ringSegs,
+    minRadiusFn,
+    maxRadiusFn,
+    heightFn,
+    skirtY,
+    colBase,
+    colPeak,
+    colMist,
+    snowStart,
+    snowSpan,
+    excludeFromAO = false,
+  } = opts;
 
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-
-  const colNear = new THREE.Color('#6f6e68');
-  const colSnow = new THREE.Color('#cfdbe6');
-  const colFar = new THREE.Color('#8492a0');
   const tmp = new THREE.Color();
 
   for (let rIdx = 0; rIdx <= ringSegs; rIdx++) {
     const rt = rIdx / ringSegs;
-    const radius = THREE.MathUtils.lerp(innerR, outerR, rt);
+    const ridgeEnv = Math.sin(rt * Math.PI);
 
     for (let aIdx = 0; aIdx <= radialSegs; aIdx++) {
       const ang = (aIdx / radialSegs) * Math.PI * 2;
+      const r0 = minRadiusFn(ang);
+      const r1 = maxRadiusFn(ang);
+      const radius = THREE.MathUtils.lerp(r0, r1, rt);
       const x = Math.cos(ang) * radius;
       const z = Math.sin(ang) * radius;
 
-      const ridge1 = Math.sin(ang * 5 + 0.6) * 26 + Math.cos(ang * 9 - 1.1) * 16;
-      const ridge2 = Math.sin(ang * 14 + rt * 4.2) * 8 + Math.cos(ang * 21 - rt * 3.0) * 4;
-      const elevationProfile = Math.sin(rt * Math.PI * 0.92);
-      const baseH =
-        rt < 0.08
-          ? sampleTerrainHeight(
-              THREE.MathUtils.clamp(x, -WORLD.half, WORLD.half),
-              THREE.MathUtils.clamp(z, -WORLD.half, WORLD.half),
-            ) - 2.0
-          : (34 + ridge1 + ridge2) * elevationProfile - 6.0;
+      let y: number;
+      if (rIdx === 0 || rIdx === ringSegs) {
+        y = skirtY;
+      } else {
+        const rawH = heightFn(ang, rt);
+        y = THREE.MathUtils.lerp(skirtY * 0.45, rawH, Math.pow(ridgeEnv, 0.92));
+      }
 
-      positions.push(x, baseH, z);
+      positions.push(x, y, z);
 
-      tmp.copy(colNear).lerp(colSnow, clamp01((baseH - 18) / 36) * 0.82).lerp(colFar, clamp01((rt - 0.45) * 1.4));
+      const snowMix = clamp01((y - snowStart) / snowSpan) * 0.8;
+      const mistMix = clamp01((rt - 0.55) / 0.45) * 0.48;
+      tmp.copy(colBase).lerp(colPeak, snowMix).lerp(colMist, mistMix);
       colors.push(tmp.r, tmp.g, tmp.b);
     }
   }
@@ -758,8 +787,96 @@ function buildDistantMountainRing(): THREE.Mesh {
       metalness: 0.0,
     }),
   );
-  mesh.name = 'distant_liaodong_snow_mountains';
+  mesh.name = name;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  if (excludeFromAO) {
+    mesh.userData.excludeFromAO = true;
+  }
   return mesh;
+}
+
+function buildDistantMountainRing(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'distant_liaodong_snow_mountains';
+
+  const terrainEdgeR = (ang: number, margin: number) =>
+    margin / Math.max(Math.abs(Math.cos(ang)), Math.abs(Math.sin(ang)), 1e-4);
+
+  // 第 1 层：近郊丘陵山麓（贴合 380x380 地形边界外缘，裙边深埋水底，杜绝缝隙与漂浮）
+  group.add(
+    buildMountainLayerMesh({
+      name: 'mountain_layer_1_foothills',
+      radialSegs: 120,
+      ringSegs: 10,
+      minRadiusFn: (ang) => terrainEdgeR(ang, WORLD.half + 6),
+      maxRadiusFn: (ang) => terrainEdgeR(ang, WORLD.half + 92),
+      heightFn: (ang, rt) => {
+        const ridge =
+          Math.sin(ang * 6 + 0.5) * 9 +
+          Math.cos(ang * 11 - 0.9) * 5.5 +
+          Math.sin(ang * 19 + rt * 3.8) * 3.2;
+        return 26 + ridge;
+      },
+      skirtY: -18,
+      colBase: new THREE.Color('#6b665d'),
+      colPeak: new THREE.Color('#c7d2dc'),
+      colMist: new THREE.Color('#8e9ba6'),
+      snowStart: 15,
+      snowSpan: 22,
+    }),
+  );
+
+  // 第 2 层：中景辽东崇山（错开山脊相位，形成起伏纵深）
+  group.add(
+    buildMountainLayerMesh({
+      name: 'mountain_layer_2_ridges',
+      radialSegs: 128,
+      ringSegs: 10,
+      minRadiusFn: () => 260,
+      maxRadiusFn: () => 398,
+      heightFn: (ang, rt) => {
+        const ridge =
+          Math.sin(ang * 5 - 1.3) * 18 +
+          Math.cos(ang * 8 + 0.7) * 12 +
+          Math.sin(ang * 17 - rt * 4.0) * 5.5;
+        return 56 + ridge;
+      },
+      skirtY: -22,
+      colBase: new THREE.Color('#5c6670'),
+      colPeak: new THREE.Color('#c2cfd9'),
+      colMist: new THREE.Color('#8d9ca9'),
+      snowStart: 32,
+      snowSpan: 34,
+    }),
+  );
+
+  // 第 3 层：远景天际雪峰剪影（位于 540m 天空球内，溶入空气透视雾色）
+  group.add(
+    buildMountainLayerMesh({
+      name: 'mountain_layer_3_horizon',
+      radialSegs: 128,
+      ringSegs: 8,
+      minRadiusFn: () => 365,
+      maxRadiusFn: () => 505,
+      heightFn: (ang, rt) => {
+        const ridge =
+          Math.sin(ang * 4 + 2.1) * 26 +
+          Math.cos(ang * 7 - 1.5) * 16 +
+          Math.sin(ang * 13 + rt * 2.5) * 7.5;
+        return 84 + ridge;
+      },
+      skirtY: -26,
+      colBase: new THREE.Color('#738290'),
+      colPeak: new THREE.Color('#b6c5d2'),
+      colMist: new THREE.Color('#9cabba'),
+      snowStart: 50,
+      snowSpan: 44,
+      excludeFromAO: true,
+    }),
+  );
+
+  return group;
 }
 
 /** 6. 玩法可读渡口标牌、阶段四/五「明兵举火」火炬光晕与南岸萨尔浒大火 */
@@ -912,12 +1029,12 @@ export function buildBattlefieldEnvironment(
   scene.add(root);
 
   const iceDummy = new THREE.Object3D();
-  const colDaySky = new THREE.Color('#aab8c4');
-  const colSandSky = new THREE.Color('#a48e6a');
-  const colNightSky = new THREE.Color('#1d2636');
-  const colSunDay = new THREE.Color('#fff0da');
-  const colSunSand = new THREE.Color('#d9a86c');
-  const colSunNight = new THREE.Color('#6b7fa3');
+  const colDaySky = new THREE.Color('#b5c0ca');
+  const colSandSky = new THREE.Color('#9e8865');
+  const colNightSky = new THREE.Color('#192230');
+  const colSunDay = new THREE.Color('#ffe6c4');
+  const colSunSand = new THREE.Color('#d9a466');
+  const colSunNight = new THREE.Color('#6b82aa');
   const tmpColor = new THREE.Color();
 
   const update = (timeSec: number): void => {
@@ -995,23 +1112,35 @@ export function buildBattlefieldEnvironment(
       tmpColor.lerp(colNightSky, nightTorchIntensity * 0.92);
     }
 
-    lights.scene.background = tmpColor.clone();
+    if (lights.scene.background instanceof THREE.Color) {
+      lights.scene.background.copy(tmpColor);
+    } else {
+      lights.scene.background = tmpColor.clone();
+    }
     if (lights.scene.fog instanceof THREE.FogExp2) {
       lights.scene.fog.color.copy(tmpColor);
       lights.scene.fog.density =
-        0.0021 + windSandIntensity * 0.0024 + nightTorchIntensity * 0.0012;
+        0.002 + windSandIntensity * 0.0023 + nightTorchIntensity * 0.0011;
     }
 
-    const skyBri = 1.0 - windSandIntensity * 0.18 - nightTorchIntensity * 0.74;
-    lights.skyMat.color.setScalar(Math.max(0.18, skyBri));
+    if (lights.skyUpdater) {
+      lights.skyUpdater(tmpColor, windSandIntensity, nightTorchIntensity);
+    } else if (lights.skyMat) {
+      const skyBri = 1.0 - windSandIntensity * 0.18 - nightTorchIntensity * 0.74;
+      lights.skyMat.color.setScalar(Math.max(0.18, skyBri));
+    }
 
     lights.sunLight.color
       .copy(colSunDay)
       .lerp(colSunSand, windSandIntensity * 0.65)
       .lerp(colSunNight, nightTorchIntensity * 0.85);
-    lights.sunLight.intensity = 2.45 * (1 - windSandIntensity * 0.35 - nightTorchIntensity * 0.68);
-    lights.hemiLight.intensity = 1.15 * (1 - nightTorchIntensity * 0.62);
-    lights.rimLight.intensity = 0.65 * (1 + nightTorchIntensity * 0.35);
+    lights.sunLight.intensity = 2.65 * (1 - windSandIntensity * 0.35 - nightTorchIntensity * 0.7);
+    lights.hemiLight.intensity = 0.62 * (1 - nightTorchIntensity * 0.62);
+    lights.rimLight.intensity = 0.44 * (1 + nightTorchIntensity * 0.3);
+    lights.scene.environmentIntensity =
+      (lights.baseEnvIntensity ?? 0.68) *
+      (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.72);
+    lights.setNightGradeMix?.(nightTorchIntensity);
 
     const torchVisible = nightTorchIntensity > 0.05;
     for (const sp of torches.vanguardTorches) {

@@ -1,5 +1,15 @@
 import './ui/styles.css';
 import * as THREE from 'three';
+import {
+  BattlePostPipeline,
+  MORNING_SUN_DIR,
+  createEnhancedEarlySpringSky,
+  createLiaodongOvercastEnvironment,
+  installHeightFogShaderPatch,
+  tryLoadManifestHdri,
+  type EnhancedSkyHandle,
+  type IblEnvironmentHandle,
+} from './assets/atmosphereAndPost';
 import { InstancedArmyRenderer } from './assets/instancedArmy';
 import { buildBattlefieldEnvironment, type BattlefieldEnv } from './assets/terrainAndProps';
 import { getAssetTextures, type AssetTextureSet } from './assets/textures';
@@ -24,6 +34,11 @@ import {
 } from './shared/contracts';
 import { BattleSimulation } from './sim/simulation';
 import { HudController } from './ui/hud';
+import {
+  BenchmarkController,
+  getFixedShotPreset,
+  type BenchResult,
+} from './qa/benchmarkAndShots';
 
 const TIER_STORAGE_KEY = 'sarhu_perf_tier';
 
@@ -56,41 +71,6 @@ function tierToScaleRatio(tier: PerformanceTier): number {
   return tier === 'smooth' ? 0.5 : 1.0;
 }
 
-/** 初春冻雾多云渐变苍穹 */
-function createEarlySpringSky(): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial } {
-  const geo = new THREE.SphereGeometry(540, 32, 20);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const cols = new Float32Array(pos.count * 3);
-  const topCol = new THREE.Color('#667b92');
-  const midCol = new THREE.Color('#97aab9');
-  const horCol = new THREE.Color('#c2c7cc');
-  const groundCol = new THREE.Color('#807a6d');
-  const tmp = new THREE.Color();
-
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i) / 540;
-    if (y >= 0.35) {
-      tmp.copy(midCol).lerp(topCol, (y - 0.35) / 0.65);
-    } else if (y >= 0) {
-      tmp.copy(horCol).lerp(midCol, y / 0.35);
-    } else {
-      tmp.copy(horCol).lerp(groundCol, Math.min(1, -y * 3.0));
-    }
-    cols[i * 3] = tmp.r;
-    cols[i * 3 + 1] = tmp.g;
-    cols[i * 3 + 2] = tmp.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  const mat = new THREE.MeshBasicMaterial({
-    vertexColors: true,
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  return { mesh, mat };
-}
-
 interface InspectRigState {
   unitType: UnitType;
   soldierId: string;
@@ -114,6 +94,8 @@ interface DemoDebugApi {
   fastForward: (seconds: number) => SimulationState;
   setPaused: (paused: boolean) => void;
   restart: () => void;
+  goToShot: (shotIndex: number) => boolean;
+  getBenchResult: () => BenchResult | null;
 }
 
 declare global {
@@ -130,10 +112,20 @@ class SarhuBattleApp {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly skyMat: THREE.MeshBasicMaterial;
+  private readonly skyHandle: EnhancedSkyHandle;
+  private iblHandle: IblEnvironmentHandle;
+  private readonly baseEnvIntensity = 0.68;
+  private readonly postPipeline: BattlePostPipeline;
+  private readonly disablePost: boolean;
+  private readonly disableGtao: boolean;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
+
+  private readonly shadowBasisUp = new THREE.Vector3(0, 1, 0);
+  private readonly shadowRight = new THREE.Vector3();
+  private readonly shadowUp = new THREE.Vector3();
+  private readonly shadowTargetSnapped = new THREE.Vector3();
 
   private readonly textures: AssetTextureSet;
   private readonly env: BattlefieldEnv;
@@ -149,6 +141,7 @@ class SarhuBattleApp {
 
   private tier: PerformanceTier;
   private fpsAvg = 60;
+  private bench: BenchmarkController | null = null;
 
   // 摄像机轨道控制状态（开局总览东半岛千人先锋、界藩吉林崖、河口滞留重炮与萨尔浒大营）
   private camTarget = new THREE.Vector3(28, sampleTerrainHeight(28, 2), 2);
@@ -189,6 +182,8 @@ class SarhuBattleApp {
   private renderDirty = true;
 
   constructor() {
+    installHeightFogShaderPatch();
+
     const canvas = document.getElementById('scene-canvas') as HTMLCanvasElement | null;
     const selBox = document.getElementById('selection-box');
     const hudRoot = document.getElementById('hud-root');
@@ -199,6 +194,9 @@ class SarhuBattleApp {
     this.selectionBoxEl = selBox;
     this.hudRoot = hudRoot;
 
+    const initParams = new URLSearchParams(window.location.search);
+    this.disablePost = initParams.get('post') === '0';
+    this.disableGtao = initParams.get('gtao') === '0';
     this.tier = detectInitialTier();
 
     // 1. WebGL2 渲染器
@@ -209,14 +207,14 @@ class SarhuBattleApp {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = this.tier !== 'smooth';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // 2. 场景与初春冻雾光照
+    // 2. 场景与初春阴天雪野 IBL + 低角度晨光 + 河谷高度雾
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#aab8c4');
-    this.scene.fog = new THREE.FogExp2(0xaab8c4, 0.0021);
+    this.scene.background = new THREE.Color('#b5c0ca');
+    this.scene.fog = new THREE.FogExp2(0xb5c0ca, 0.002);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
@@ -225,30 +223,53 @@ class SarhuBattleApp {
       900,
     );
 
-    const sky = createEarlySpringSky();
-    this.skyMat = sky.mat;
-    this.scene.add(sky.mesh);
+    this.skyHandle = createEnhancedEarlySpringSky(MORNING_SUN_DIR);
+    this.scene.add(this.skyHandle.mesh);
 
-    this.hemiLight = new THREE.HemisphereLight('#c8d4de', '#6b5e4d', 1.15);
+    this.iblHandle = createLiaodongOvercastEnvironment(this.renderer, MORNING_SUN_DIR);
+    this.scene.environment = this.iblHandle.texture;
+    this.scene.environmentIntensity = this.baseEnvIntensity;
+    void tryLoadManifestHdri(this.renderer, (rt) => {
+      this.iblHandle.dispose();
+      this.iblHandle = {
+        envRT: rt,
+        texture: rt.texture,
+        dispose: () => rt.dispose(),
+      };
+      this.scene.environment = rt.texture;
+      this.renderDirty = true;
+    });
+
+    this.hemiLight = new THREE.HemisphereLight('#b8cadb', '#5b5044', 0.62);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff0da', 2.45);
-    this.sunLight.position.set(110, 145, 76);
+    this.sunLight = new THREE.DirectionalLight('#ffe6c4', 2.65);
+    this.sunLight.position.copy(this.camTarget).addScaledVector(MORNING_SUN_DIR, 190);
     this.sunLight.castShadow = this.tier !== 'smooth';
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.left = -175;
-    this.sunLight.shadow.camera.right = 175;
-    this.sunLight.shadow.camera.top = 175;
-    this.sunLight.shadow.camera.bottom = -175;
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 480;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.camera.left = -70;
+    this.sunLight.shadow.camera.right = 70;
+    this.sunLight.shadow.camera.top = 70;
+    this.sunLight.shadow.camera.bottom = -70;
+    this.sunLight.shadow.camera.near = 20;
+    this.sunLight.shadow.camera.far = 420;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.035;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight('#8da2b8', 0.65);
-    this.rimLight.position.set(-120, 72, -110);
+    this.rimLight = new THREE.DirectionalLight('#7c96b2', 0.44);
+    this.rimLight.position.set(-130, 52, -95);
     this.scene.add(this.rimLight);
+
+    this.postPipeline = new BattlePostPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      () => {
+        this.renderDirty = true;
+      },
+    );
 
     // 3. 贴图、地形、42 批次实例化大军、特效与音效
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -347,11 +368,11 @@ class SarhuBattleApp {
     this.bindInputListeners();
     this.installDebugApi();
 
-    // 首帧同步场景、实例化单位与 HUD，并支持可选 URL 参数（?tier=&ff=&inspect=&pause=）
+    // 首帧同步场景、实例化单位与 HUD，并支持可选 URL 参数（?tier=&ff=&inspect=&pause=&shot=&bench=）
     const initState = this.sim.getState();
     this.syncVisuals(initState, 0.016, true);
     this.applyUrlQueryParams();
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
     this.renderDirty = false;
 
     this.lastFrameTime = performance.now();
@@ -360,13 +381,23 @@ class SarhuBattleApp {
 
   private applyUrlQueryParams(): void {
     const params = new URLSearchParams(window.location.search);
+    if (params.get('hud') === '0') {
+      this.hudRoot.style.display = 'none';
+    }
     const tierParam = params.get('tier');
     if (isValidTier(tierParam) && tierParam !== this.tier) {
       this.setTier(tierParam, true);
     }
     const ffParam = Number(params.get('ff'));
-    if (Number.isFinite(ffParam) && ffParam > 0) {
-      window.__SARHU_DEMO__?.fastForward(Math.min(180, ffParam));
+    const overrideFfSec =
+      Number.isFinite(ffParam) && ffParam > 0 ? Math.min(180, ffParam) : undefined;
+    const shotParam = Number(params.get('shot'));
+    if (Number.isInteger(shotParam) && shotParam >= 1 && shotParam <= 5) {
+      this.applyFixedShot(shotParam, overrideFfSec);
+      return;
+    }
+    if (overrideFfSec !== undefined) {
+      window.__SARHU_DEMO__?.fastForward(overrideFfSec);
     }
     const inspectParam = params.get('inspect');
     if (inspectParam && INSPECT_UNIT_ORDER.includes(inspectParam as UnitType)) {
@@ -374,10 +405,67 @@ class SarhuBattleApp {
       this.sim.setPaused(true);
       this.syncVisuals(this.sim.getState(), 0.016, true);
     }
+    if (params.get('bench') === '1') {
+      const benchSecRaw = Number(params.get('benchSec'));
+      const benchSec =
+        Number.isFinite(benchSecRaw) && benchSecRaw > 0 ? Math.min(300, benchSecRaw) : 60;
+      this.startBenchmark(benchSec);
+      return;
+    }
     if (params.get('pause') === '1') {
       this.sim.setPaused(true);
       this.syncVisuals(this.sim.getState(), 0.016, true);
     }
+    this.renderDirty = true;
+  }
+
+  public applyFixedShot(shotIndex: number, overrideFastForwardSec?: number): boolean {
+    const preset = getFixedShotPreset(shotIndex);
+    if (!preset) return false;
+    this.exitInspectIfActive();
+    this.inspectedEnemySquadId = null;
+    this.hoveredSquad = null;
+    this.vfx.setHoveredSquad(null);
+    this.finaleCinematicTimer = 0;
+    this.lastSimOutcome = 'ONGOING';
+    this.sim.reset(tierToScaleRatio(this.tier));
+    this.hud.resetVisualCaches();
+    this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+
+    let st = this.sim.getState();
+    const ffSec = overrideFastForwardSec ?? preset.fastForwardSec;
+    if (ffSec > 0) {
+      const steps = Math.max(1, Math.round(ffSec / 0.05));
+      for (let i = 0; i < steps; i++) {
+        st = this.sim.step(0.05);
+        if (st.outcome !== 'ONGOING') break;
+      }
+    }
+    const targetPos = preset.resolveTarget?.(st) ?? preset.target;
+    this.camYaw = preset.yaw;
+    this.camPitch = preset.pitch;
+    this.focusWorld(targetPos.x, targetPos.z, preset.dist);
+    this.sim.setPaused(true);
+    this.syncVisuals(this.sim.getState(), 0.016, true);
+    this.renderDirty = true;
+    return true;
+  }
+
+  private startBenchmark(durationSec: number): void {
+    this.bench?.dispose();
+    this.exitInspectIfActive();
+    this.finaleCinematicTimer = 0;
+    this.lastSimOutcome = 'ONGOING';
+    this.sim.reset(tierToScaleRatio(this.tier));
+    this.sim.setPaused(false);
+    this.hud.resetVisualCaches();
+    this.camTarget.set(28, sampleTerrainHeight(28, 2), 2);
+    this.camDist = 104;
+    this.camYaw = -0.35;
+    this.camPitch = 0.72;
+    this.updateCameraTransform();
+    this.bench = new BenchmarkController(durationSec, this.tier);
+    this.syncVisuals(this.sim.getState(), 0.016, true);
     this.renderDirty = true;
   }
 
@@ -407,8 +495,18 @@ class SarhuBattleApp {
     const shadowsEnabled = tier !== 'smooth';
     this.renderer.shadowMap.enabled = shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
-    this.armyRenderer.setCastShadow(tier === 'ultra');
+    this.armyRenderer.setCastShadow(shadowsEnabled);
     this.renderer.shadowMap.needsUpdate = true;
+
+    this.postPipeline.applyConfig({
+      tier,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr,
+      disablePost: this.disablePost,
+      disableGtao: this.disableGtao,
+    });
+    this.updateSunShadowCamera();
   }
 
   public setTier(tier: PerformanceTier, resetIfScaleChanged = true): void {
@@ -545,6 +643,43 @@ class SarhuBattleApp {
     this.updateCameraTransform();
   }
 
+  private updateSunShadowCamera(): void {
+    if (!this.sunLight.castShadow) return;
+
+    const halfSpan = THREE.MathUtils.clamp(this.camDist * 0.85, 40, 80);
+    const texelSize = (halfSpan * 2) / 2048;
+
+    this.shadowRight.crossVectors(this.shadowBasisUp, MORNING_SUN_DIR).normalize();
+    this.shadowUp.crossVectors(MORNING_SUN_DIR, this.shadowRight).normalize();
+
+    const rx = Math.round(this.camTarget.dot(this.shadowRight) / texelSize) * texelSize;
+    const ry = Math.round(this.camTarget.dot(this.shadowUp) / texelSize) * texelSize;
+    const rz = this.camTarget.dot(MORNING_SUN_DIR);
+
+    this.shadowTargetSnapped
+      .set(0, 0, 0)
+      .addScaledVector(this.shadowRight, rx)
+      .addScaledVector(this.shadowUp, ry)
+      .addScaledVector(MORNING_SUN_DIR, rz);
+
+    const cam = this.sunLight.shadow.camera;
+    cam.left = -halfSpan;
+    cam.right = halfSpan;
+    cam.top = halfSpan;
+    cam.bottom = -halfSpan;
+    cam.updateProjectionMatrix();
+
+    this.sunLight.target.position.copy(this.shadowTargetSnapped);
+    this.sunLight.position
+      .copy(this.shadowTargetSnapped)
+      .addScaledVector(MORNING_SUN_DIR, 190);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private renderFrame(): void {
+    this.postPipeline.render();
+  }
+
   private updateCameraTransform(): void {
     const horiz = Math.cos(this.camPitch) * this.camDist;
     const vert = Math.sin(this.camPitch) * this.camDist;
@@ -556,6 +691,7 @@ class SarhuBattleApp {
       this.camTarget.z + oz,
     );
     this.camera.lookAt(this.camTarget);
+    this.updateSunShadowCamera();
     this.renderDirty = true;
   }
 
@@ -615,8 +751,11 @@ class SarhuBattleApp {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const dprCap = this.tier === 'smooth' ? 1.25 : this.tier === 'standard' ? 1.5 : 2.0;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
+    this.postPipeline.setSize(w, h, dpr);
+    this.updateSunShadowCamera();
     this.renderDirty = true;
   }
 
@@ -1018,7 +1157,9 @@ class SarhuBattleApp {
       state.nightTorchIntensity,
       {
         scene: this.scene,
-        skyMat: this.skyMat,
+        skyUpdater: this.skyHandle.applyAtmosphere,
+        setNightGradeMix: (m) => this.postPipeline.setNightMix(m),
+        baseEnvIntensity: this.baseEnvIntensity,
         sunLight: this.sunLight,
         hemiLight: this.hemiLight,
         rimLight: this.rimLight,
@@ -1118,7 +1259,7 @@ class SarhuBattleApp {
       this.updateCameraTransform();
       const state = this.sim.getState();
       this.syncVisuals(state, dt, this.finaleCinematicTimer <= 0);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame();
       this.renderDirty = false;
       return;
     }
@@ -1128,15 +1269,33 @@ class SarhuBattleApp {
     if (cur.paused && !this.renderDirty) {
       return;
     }
+    if (cur.paused) {
+      this.syncVisuals(cur, 0, false);
+      this.renderFrame();
+      this.renderDirty = false;
+      return;
+    }
 
+    const simT0 = performance.now();
     const state = this.sim.step(dt);
+    const simMs = performance.now() - simT0;
     if (this.lastSimOutcome === 'ONGOING' && state.outcome === 'OVERRUN') {
       this.finaleCinematicTimer = 4.5;
     }
     this.lastSimOutcome = state.outcome;
+    const renderT0 = performance.now();
     this.syncVisuals(state, dt, false);
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
+    const renderMs = performance.now() - renderT0;
     this.renderDirty = false;
+
+    if (this.bench && !this.bench.isDone()) {
+      const benchDt = Math.max(0.0005, Math.min(rawDt, 2.0));
+      if (this.bench.recordFrame(benchDt, simMs, renderMs, this.tier)) {
+        this.sim.setPaused(true);
+        this.refreshHudNow();
+      }
+    }
   };
 
   private installDebugApi(): void {
@@ -1193,7 +1352,7 @@ class SarhuBattleApp {
         this.finaleCinematicTimer = 0;
         this.lastSimOutcome = st.outcome;
         this.syncVisuals(st, 0.05, true);
-        this.renderer.render(this.scene, this.camera);
+        this.renderFrame();
         this.renderDirty = false;
         return st;
       },
@@ -1204,6 +1363,8 @@ class SarhuBattleApp {
       restart: () => {
         this.restartBattle();
       },
+      goToShot: (shotIndex: number) => this.applyFixedShot(shotIndex),
+      getBenchResult: () => (this.bench ? this.bench.getResult() : null),
     };
   }
 }

@@ -28,7 +28,7 @@ const UNIT_TYPES: readonly UnitType[] = [
 ];
 
 const POSE_COUNT = 6;
-const BUCKET_CAPACITY = 768;
+const INITIAL_BUCKET_CAPACITY = 768;
 
 const texAvgColorCache = new Map<string, THREE.Color>();
 
@@ -236,6 +236,11 @@ export class InstancedArmyRenderer {
     UNIT_TYPES.length * POSE_COUNT,
   );
   private readonly bucketCounts = new Int32Array(UNIT_TYPES.length * POSE_COUNT);
+  private readonly bucketCapacities = new Int32Array(UNIT_TYPES.length * POSE_COUNT).fill(
+    INITIAL_BUCKET_CAPACITY,
+  );
+  private castShadowEnabled = false;
+  private readonly initColor = new THREE.Color(1, 1, 1);
 
   // 零堆分配复用的数学临时对象
   private readonly tmpMat = new THREE.Matrix4();
@@ -254,7 +259,6 @@ export class InstancedArmyRenderer {
       side: THREE.DoubleSide,
     });
 
-    const initColor = new THREE.Color(1, 1, 1);
     const initMat = new THREE.Matrix4();
 
     for (let u = 0; u < UNIT_TYPES.length; u++) {
@@ -267,13 +271,17 @@ export class InstancedArmyRenderer {
         updateSoldierRig(rig, snap, 10.0);
         const geo = bakeRigToMergedGeometry(rig.root, maxH);
 
-        const instMesh = new THREE.InstancedMesh(geo, this.sharedMaterial, BUCKET_CAPACITY);
+        const instMesh = new THREE.InstancedMesh(
+          geo,
+          this.sharedMaterial,
+          INITIAL_BUCKET_CAPACITY,
+        );
         instMesh.name = `army_${unitType}_p${p}`;
         instMesh.frustumCulled = false;
-        instMesh.castShadow = false;
+        instMesh.castShadow = this.castShadowEnabled;
         instMesh.receiveShadow = true;
         instMesh.setMatrixAt(0, initMat);
-        instMesh.setColorAt(0, initColor);
+        instMesh.setColorAt(0, this.initColor);
         if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
         instMesh.count = 0;
 
@@ -283,7 +291,46 @@ export class InstancedArmyRenderer {
     }
   }
 
+  private growBucket(bIdx: number, minCapacity: number): THREE.InstancedMesh {
+    const oldMesh = this.buckets[bIdx];
+    const curCap = this.bucketCapacities[bIdx];
+    const nextCap = Math.max(curCap * 2, minCapacity + 128);
+    console.warn(
+      `[InstancedArmy] Bucket ${oldMesh.name} overflow (${minCapacity} > ${curCap}), growing to ${nextCap}`,
+    );
+
+    const newMesh = new THREE.InstancedMesh(oldMesh.geometry, this.sharedMaterial, nextCap);
+    newMesh.name = oldMesh.name;
+    newMesh.frustumCulled = false;
+    newMesh.castShadow = this.castShadowEnabled;
+    newMesh.receiveShadow = true;
+    newMesh.setMatrixAt(0, new THREE.Matrix4());
+    newMesh.setColorAt(0, this.initColor);
+
+    const copyCount = Math.min(this.bucketCounts[bIdx], curCap);
+    if (copyCount > 0) {
+      (newMesh.instanceMatrix.array as Float32Array).set(
+        (oldMesh.instanceMatrix.array as Float32Array).subarray(0, copyCount * 16),
+      );
+      if (oldMesh.instanceColor && newMesh.instanceColor) {
+        (newMesh.instanceColor.array as Float32Array).set(
+          (oldMesh.instanceColor.array as Float32Array).subarray(0, copyCount * 3),
+        );
+      }
+    }
+    if (newMesh.instanceColor) newMesh.instanceColor.needsUpdate = true;
+    newMesh.count = 0;
+
+    this.group.remove(oldMesh);
+    oldMesh.dispose();
+    this.buckets[bIdx] = newMesh;
+    this.bucketCapacities[bIdx] = nextCap;
+    this.group.add(newMesh);
+    return newMesh;
+  }
+
   public setCastShadow(enabled: boolean): void {
+    this.castShadowEnabled = enabled;
     for (let i = 0; i < this.buckets.length; i++) {
       this.buckets[i].castShadow = enabled;
     }
@@ -359,9 +406,11 @@ export class InstancedArmyRenderer {
 
       const bIdx = uIdx * POSE_COUNT + poseIdx;
       const writeIdx = this.bucketCounts[bIdx];
-      if (writeIdx >= BUCKET_CAPACITY) continue;
+      const mesh =
+        writeIdx >= this.bucketCapacities[bIdx]
+          ? this.growBucket(bIdx, writeIdx + 1)
+          : this.buckets[bIdx];
 
-      const mesh = this.buckets[bIdx];
       mesh.setMatrixAt(writeIdx, this.tmpMat);
       mesh.setColorAt(writeIdx, this.tmpColor);
       this.bucketCounts[bIdx] = writeIdx + 1;
