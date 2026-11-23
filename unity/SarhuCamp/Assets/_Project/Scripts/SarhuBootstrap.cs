@@ -31,9 +31,9 @@ namespace SarhuCamp
         public SarhuEnvironmentController EnvironmentController { get; private set; }
 
         private Transform unitsRoot;
-        private readonly Dictionary<string, SarhuSoldierRig> soldierRigs = new Dictionary<string, SarhuSoldierRig>(384);
+        private readonly Dictionary<string, SarhuSoldierRig> soldierRigs = new Dictionary<string, SarhuSoldierRig>(2560);
         private readonly HashSet<string> activeIdsBuffer = new HashSet<string>();
-        private readonly List<string> removeIdsBuffer = new List<string>(64);
+        private readonly List<string> removeIdsBuffer = new List<string>(256);
 
         private GameObject clickPulseGo;
         private Mesh clickPulseMesh;
@@ -147,6 +147,14 @@ namespace SarhuCamp
             {
                 VfxController.SpawnFromEvents(snapshot.events);
                 AudioManager.PlayEvents(snapshot.events);
+            }
+
+            if (EnvironmentController != null)
+            {
+                EnvironmentController.ApplyStageAtmosphere(
+                    snapshot.battleStage,
+                    snapshot.windSandIntensity,
+                    snapshot.nightTorchIntensity);
             }
 
             SyncSoldiers(snapshot, dt);

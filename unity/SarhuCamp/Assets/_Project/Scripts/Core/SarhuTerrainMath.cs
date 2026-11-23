@@ -1,16 +1,17 @@
 // ============================================================================
-// 模块：SarhuTerrainMath（360x360 雪寒崇山冰河峡谷确定性地形数学函数）
-// 职责：提供辽东崇山脊线高程、半封冻蜿蜒冰河河道与南北双浅滩渡口、雪线分布、
-//       陡坡禁行判定、林缘与西南峡谷撤离通路判定，供地形网格、AI、寻路与落足共用。
-// 依据：ADR-020（雪寒冰河属【审美复原变体/玩法改编】，非现代水库，深水主航道禁行）。
+// 模块：SarhuTerrainMath（360x360 浑河-苏子河交汇、南岸萨尔浒山、北岸界藩山吉林崖真实地理数学模型）
+// 职责：依据邮箱史料《萨尔浒之战（西路杜松军）详尽史料考据》，精确构建三大核心真实地理板块：
+//       1. 浑河与支流苏子河 Y/T 形两河交汇水道（初春冰消雪融、春潮暴涨、夹杂浮冰、双浅滩渡口）；
+//       2. 浑河南岸 · 萨尔浒山高地大营 (-68, 92) + 河西岸抚顺来路滞留重车营 (-58, -48)；
+//       3. 苏子河北/东岸 · 界藩山吉林崖险要高崖 (132, -64) 与崖下杜松千人先锋列阵开阔台地 (48, -14)。
+// 依据：ADR-021（1619-04-14 万历四十七年三月初一西路杜松军真实地理方位）。
 // ============================================================================
 using UnityEngine;
 
 namespace SarhuCamp.Core
 {
     /// <summary>
-    /// 360x360 辽东雪寒崇山冰河大战场确定性高度与地貌采样（ADR-020）。
-    /// 所有渲染网格、冰河、树岩、部队落足与寻路共用此函数，杜绝悬空与穿地。
+    /// 360x360 浑河—苏子河—萨尔浒山—界藩山吉林崖真实地理高度与水系采样（ADR-021）。
     /// </summary>
     public static class SarhuTerrainMath
     {
@@ -104,23 +105,49 @@ namespace SarhuCamp.Core
             return best;
         }
 
-        // ==================== 冰河曲线与南北浅滩渡口 ====================
+        // ==================== 浑河—苏子河 Y/T 形两河交汇水系与双渡口 ====================
 
+        /// <summary>
+        /// 贯通南北的主河道（北段为浑河主渡口段，南段为支流苏子河汇入段，中心位于 x ≈ -12m .. +4m）
+        /// </summary>
         public static float SampleRiverCenterX(float z)
         {
-            return 28f + 22f * Mathf.Sin(z * 0.0175f + 0.35f) + 9f * Mathf.Cos(z * 0.038f - 0.6f);
+            return -10f + 14f * Mathf.Sin(z * 0.0175f + 0.35f) + 6f * Mathf.Cos(z * 0.038f - 0.6f);
         }
 
         public static float SampleRiverHalfWidth(float z)
         {
-            float baseW = 13.5f + 2.5f * Mathf.Sin(z * 0.029f);
-            // 北麓极上游峡谷收窄为岩滩急流
-            if (z < -118f)
+            float baseW = 13.5f + 2.2f * Mathf.Sin(z * 0.029f);
+            if (z < -124f)
             {
-                float narrowT = SmoothStep(-118f, -155f, z);
-                baseW = Mathf.Lerp(baseW, 5.5f, narrowT);
+                float narrowT = SmoothStep(-124f, -160f, z);
+                baseW = Mathf.Lerp(baseW, 6.0f, narrowT);
             }
             return baseW;
+        }
+
+        /// <summary>
+        /// 浑河向西流往抚顺方向的西支主干河道（仅在主河道以西 x &lt;= SampleRiverCenterX(z) 存在，分隔西北抚顺来路与西南萨尔浒山南岸）
+        /// </summary>
+        public static float SampleHunWestRiverCenterZ(float x)
+        {
+            return SarhuWorld.HunWestRiverZ + 9.5f * Mathf.Sin(x * 0.024f + 0.4f);
+        }
+
+        public static float SampleHunWestRiverHalfWidth(float x)
+        {
+            return 11.5f + 1.8f * Mathf.Cos(x * 0.032f);
+        }
+
+        /// <summary>距浑河西流主干道的有符号距离（仅在主河道以西有效）</summary>
+        public static float SampleHunWestBranchSignedDist(float x, float z)
+        {
+            float mainCenterX = SampleRiverCenterX(z);
+            if (x > mainCenterX + 4f) return 999f;
+            float westBranchDist = Mathf.Abs(z - SampleHunWestRiverCenterZ(x)) - SampleHunWestRiverHalfWidth(x);
+            // 在交汇口平滑融合
+            float joinFade = SmoothStep(mainCenterX + 4f, mainCenterX - 6f, x);
+            return Mathf.Lerp(999f, westBranchDist, joinFade);
         }
 
         public static Vector2 GetNorthFordCenter()
@@ -133,240 +160,300 @@ namespace SarhuCamp.Core
             return new Vector2(SampleRiverCenterX(SarhuWorld.SouthFordZ), SarhuWorld.SouthFordZ);
         }
 
-        /// <summary>距河岸线的有符号距离（小于 0 位于河道水面内，大于 0 位于陆岸）</summary>
+        /// <summary>距浑河—苏子河水系岸线的综合有符号距离（小于 0 位于河道水面内，大于 0 位于陆岸）</summary>
         public static float SampleRiverSignedDist(float x, float z)
         {
-            return Mathf.Abs(x - SampleRiverCenterX(z)) - SampleRiverHalfWidth(z);
+            float mainDist = Mathf.Abs(x - SampleRiverCenterX(z)) - SampleRiverHalfWidth(z);
+            float westDist = SampleHunWestBranchSignedDist(x, z);
+            return Mathf.Min(mainDist, westDist);
         }
 
         public static bool IsInRiverFord(float x, float z)
         {
-            float bankDist = Mathf.Abs(x - SampleRiverCenterX(z)) - SampleRiverHalfWidth(z);
-            if (bankDist > 5.0f) return false;
-            return Mathf.Abs(z - SarhuWorld.NorthFordZ) <= SarhuWorld.NorthFordHalfLen ||
-                   Mathf.Abs(z - SarhuWorld.SouthFordZ) <= SarhuWorld.SouthFordHalfLen;
+            float mainBankDist = Mathf.Abs(x - SampleRiverCenterX(z)) - SampleRiverHalfWidth(z);
+            if (mainBankDist <= 5.5f)
+            {
+                if (Mathf.Abs(z - SarhuWorld.NorthFordZ) <= SarhuWorld.NorthFordHalfLen ||
+                    Mathf.Abs(z - SarhuWorld.SouthFordZ) <= SarhuWorld.SouthFordHalfLen)
+                {
+                    return true;
+                }
+            }
+            // 西岸浑河西支也有一处南下萨尔浒山的西浅滩 (x ≈ -64)
+            if (Mathf.Abs(x - (-64f)) <= 12f && SampleHunWestBranchSignedDist(x, z) <= 4.0f)
+            {
+                return true;
+            }
+            return false;
         }
 
         public static bool IsDeepWater(float x, float z)
         {
-            if (z <= -130f) return false; // 北端上游狭窄岩脊隘口可涉过
-            float halfW = SampleRiverHalfWidth(z);
-            float dx = Mathf.Abs(x - SampleRiverCenterX(z));
-            if (dx >= halfW - 1.8f) return false;
+            if (z <= -134f) return false;
+            float mainHalfW = SampleRiverHalfWidth(z);
+            float mainDx = Mathf.Abs(x - SampleRiverCenterX(z));
+            bool inMainDeep = mainDx < (mainHalfW - 1.8f);
+
+            bool inWestDeep = SampleHunWestBranchSignedDist(x, z) < -1.8f;
+            if (!inMainDeep && !inWestDeep) return false;
+
             return !IsInRiverFord(x, z);
         }
 
-        // ==================== 主高程场 ====================
+        public static bool IsOnJilinCliff(float x, float z)
+        {
+            float dx = x - SarhuWorld.JilinCliffCenter.x;
+            float dz = z - SarhuWorld.JilinCliffCenter.y;
+            return (dx * dx + dz * dz) <= (SarhuWorld.JilinCliffRadius * SarhuWorld.JilinCliffRadius);
+        }
+
+        // ==================== 三大核心真实地理板块主高程场 ====================
 
         public static float SampleHeight(float x, float z)
         {
-            // 1. 萨尔浒山扩建留营主高地 (-58, 12) —— 缓平高台便于布阵
+            // 板块 1：浑河南岸 · 萨尔浒山高地大营 (-68, 92) —— 南岸巍峨山营高台 (+15.5m)
             float dxCamp = x - SarhuWorld.CampCenter.x;
             float dzCamp = z - SarhuWorld.CampCenter.y;
             float dCampSq = dxCamp * dxCamp + dzCamp * dzCamp;
-            float campPlateau = 13.5f * Mathf.Exp(-dCampSq / (2f * 42f * 42f));
-            float campFlat = Mathf.Exp(-dCampSq / (2f * 26f * 26f));
+            float sarhuMtnPlateau = 15.2f * Mathf.Exp(-dCampSq / (2f * 44f * 44f));
+            float sarhuMtnFlat = Mathf.Exp(-dCampSq / (2f * 24f * 24f));
+            float sarhuSouthRidge = GaussianHill(x, z, -88f, 138f, 52f, 34f, 28f);
 
-            // 2. 虎头崖中央缓丘 (-14, 14) 与北渡前哨低丘 (-14, -40) —— 保持河西视线通透不挡冰河
-            float centralSpur = GaussianHill(x, z, -14f, 14f, 26f, 28f, 6.2f);
-            float outpostKnoll = GaussianHill(x, z, -14f, -40f, 22f, 20f, 4.5f);
+            // 板块 2：河西岸抚顺来路 · 滞留重车营缓坡台地 (-58, -48) (+6.8m)
+            float westApproach = GaussianHill(x, z, -64f, -52f, 44f, 38f, 5.2f);
 
-            // 3. 辽东崇山峻岭外围与战区四周雪峰（挺拔岩脊雪峰 + RidgedFbm 刀削山脊，峰顶清晰显露于天际线）
-            float ridgeN = GaussianHill(x, z, -78f, -138f, 44f, 34f, 34f);
-            float ridgeNW = GaussianHill(x, z, -148f, -68f, 40f, 44f, 33f);
-            float ridgeNE = GaussianHill(x, z, 66f, -142f, 42f, 36f, 31f);
+            // 板块 3：苏子河北/东岸 · 杜松千人先锋列阵开阔台地 (48, -14) (+6.2m 缓坦战阵高台)
+            float dxVan = x - SarhuWorld.VanguardCenter.x;
+            float dzVan = z - SarhuWorld.VanguardCenter.y;
+            float dVanSq = dxVan * dxVan + dzVan * dzVan;
+            float vanguardTerrace = 4.6f * Mathf.Exp(-dVanSq / (2f * 58f * 54f));
+            float vanguardFlat = Mathf.Exp(-dVanSq / (2f * 44f * 42f));
 
-            // 西南撤离峡谷夹峙双峰
-            float canyonN = GaussianHill(x, z, -150f, 54f, 34f, 38f, 30f);
-            float canyonS = GaussianHill(x, z, -70f, 146f, 38f, 34f, 32f);
+            // 板块 4：苏子河东北岸 · 界藩山吉林崖险要高地 (132, -64) —— 铁背山陡峭崖顶要塞 (+34m~+42m)
+            float jilinCliffMain = GaussianHill(x, z, SarhuWorld.JilinCliffCenter.x, SarhuWorld.JilinCliffCenter.y, 44f, 42f, 33f);
+            float jilinCliffSpur = GaussianHill(x, z, 118f, -18f, 32f, 34f, 18f);
+            float jilinEastRidge = GaussianHill(x, z, 152f, -108f, 42f, 40f, 36f);
 
-            // 浑河东岸连绵崇山与林坡（后金多波主力背靠巍峨雪岭压进）
-            float eastNorthPeak = GaussianHill(x, z, 144f, -94f, 42f, 42f, 36f);
-            float eastMidPeak = GaussianHill(x, z, 152f, 18f, 38f, 44f, 33f);
-            float eastSouthPeak = GaussianHill(x, z, 138f, 132f, 40f, 38f, 35f);
-            float eastFoothills =
-                GaussianHill(x, z, 84f, -52f, 34f, 36f, 10.5f) +
-                GaussianHill(x, z, 90f, 48f, 34f, 36f, 11.0f);
+            // 外围辽东群山环抱（铁背山北岭、苏子河东南谷岭、浑河西岭）
+            float ridgeNW = GaussianHill(x, z, -142f, -124f, 46f, 42f, 31f);
+            float ridgeN = GaussianHill(x, z, -52f, -146f, 46f, 34f, 29f);
+            float ridgeNE = GaussianHill(x, z, 72f, -144f, 44f, 36f, 32f);
+            float eastSouthRidge = GaussianHill(x, z, 142f, 78f, 42f, 46f, 28f);
+            float southEastPass = GaussianHill(x, z, 96f, 144f, 44f, 36f, 30f);
 
-            float mountainMass = ridgeN + ridgeNW + ridgeNE + canyonN + canyonS +
-                                 eastNorthPeak + eastMidPeak + eastSouthPeak + eastFoothills;
+            float mountainMass = sarhuSouthRidge + jilinCliffMain + jilinCliffSpur + jilinEastRidge +
+                                 ridgeNW + ridgeN + ridgeNE + eastSouthRidge + southEastPass;
 
-            // 尖锐山脊纹理放大高差立体感
-            float ridgeGain = Mathf.Clamp01((mountainMass - 4f) / 16f);
-            float ridgeDetail = RidgedFbm(x * 0.025f + 1.4f, z * 0.025f - 2.3f) * (2.6f + mountainMass * 0.25f);
+            float ridgeGain = Mathf.Clamp01((mountainMass - 4f) / 15f);
+            float ridgeDetail = RidgedFbm(x * 0.025f + 1.4f, z * 0.025f - 2.3f) * (2.4f + mountainMass * 0.23f);
 
-            // 北山口隘道压平（(-10, -138) 宽阔山坳供第 3 波后金骑兵奇袭南下）
+            // 北山口通道
             float dNorthPassSq = (x - SarhuWorld.NorthPassCenter.x) * (x - SarhuWorld.NorthPassCenter.x) * 0.55f +
                                  (z - SarhuWorld.NorthPassCenter.y) * (z - SarhuWorld.NorthPassCenter.y);
             float northPassClear = Mathf.Exp(-dNorthPassSq / (2f * 26f * 26f));
 
-            // 基础中频与高频微起伏
-            float macroUndul = Fbm(x * 0.019f + 4.2f, z * 0.019f - 3.1f) * 3.4f * (1f - 0.68f * campFlat);
-            float microDetail = Fbm(x * 0.085f - 2.8f, z * 0.085f + 5.7f) * 0.55f * (1f - 0.72f * campFlat);
+            float macroUndul = Fbm(x * 0.019f + 4.2f, z * 0.019f - 3.1f) * 2.8f * (1f - 0.72f * vanguardFlat) * (1f - 0.68f * sarhuMtnFlat);
+            float microDetail = Fbm(x * 0.085f - 2.8f, z * 0.085f + 5.7f) * 0.45f * (1f - 0.75f * vanguardFlat);
 
-            float landY = 2.4f + campPlateau + centralSpur + outpostKnoll +
+            float landY = 2.6f + sarhuMtnPlateau + westApproach + vanguardTerrace +
                           mountainMass * (1f - 0.55f * northPassClear) +
                           ridgeDetail * ridgeGain +
                           macroUndul + microDetail;
 
-            // 保留营内核心坦荡布阵高台（~12.5m-14.5m）
-            float campTargetY = 13.4f;
-            landY = Mathf.Lerp(landY, campTargetY, campFlat * 0.78f);
+            // 萨尔浒山南岸大营顶部平台 (~14.8m)
+            landY = Mathf.Lerp(landY, 14.8f, sarhuMtnFlat * 0.76f);
+            // 界藩山脚杜松千人先锋列阵开阔台地 (~6.4m-8.2m，平坦开阔便于千人军阵展开交战)
+            landY = Mathf.Lerp(landY, 6.8f, vanguardFlat * 0.65f);
 
-            // 4. 西南峡谷撤离通路自然下切为稳健谷道
-            float dWithdraw = DistToPath(x, z, SarhuWorld.WithdrawalWaypoints);
-            float pathMask = Mathf.Exp(-(dWithdraw * dWithdraw) / (2f * 11.5f * 11.5f));
-            float withdrawTarget = Mathf.Clamp(landY, 3.8f, 11.8f);
-            landY = Mathf.Lerp(landY, withdrawTarget, pathMask * 0.62f);
-
-            // 5. 贯穿南北的半封冻冰河峡谷与两处平缓石滩浅渡
+            // ==================== 浑河—苏子河主河道与西支河道下切 ====================
             float riverCenter = SampleRiverCenterX(z);
             float halfW = SampleRiverHalfWidth(z);
-            float distRiver = Mathf.Abs(x - riverCenter);
+            float distMainRiver = Mathf.Abs(x - riverCenter);
 
-            // 双渡口权重（0 = 深水道, 1 = 露出水面砾石浅滩中心）
-            float fordN = Mathf.Exp(-Mathf.Pow((z - SarhuWorld.NorthFordZ) / (SarhuWorld.NorthFordHalfLen * 0.95f), 2f));
-            float fordS = Mathf.Exp(-Mathf.Pow((z - SarhuWorld.SouthFordZ) / (SarhuWorld.SouthFordHalfLen * 0.95f), 2f));
-            float northHeadwaters = SmoothStep(-118f, -150f, z);
-            float fordMask = Mathf.Clamp01(Mathf.Max(Mathf.Max(fordN, fordS), northHeadwaters * 0.85f));
+            float fordN = Mathf.Exp(-Mathf.Pow((z - SarhuWorld.NorthFordZ) / (SarhuWorld.NorthFordHalfLen * 0.98f), 2f));
+            float fordS = Mathf.Exp(-Mathf.Pow((z - SarhuWorld.SouthFordZ) / (SarhuWorld.SouthFordHalfLen * 0.98f), 2f));
+            float northHeadwaters = SmoothStep(-122f, -154f, z);
+            float fordFactor = Mathf.Clamp01(Mathf.Max(Mathf.Max(fordN, fordS), northHeadwaters * 0.85f));
 
-            // 精确两段式宽谷河道剖面：确保 distRiver == halfW（河岸线）精确处于 WaterLevel + 0.08m，两岸 34m 宽缓河谷不挡视线
-            float cobbleBar = Fbm(x * 0.24f + 1.7f, z * 0.24f - 2.3f) * 0.10f;
-            float fordBedY = SarhuWorld.WaterLevel + 0.06f + cobbleBar;
-            float bedDepth = Mathf.Lerp(SarhuWorld.WaterLevel - 3.2f, fordBedY, fordMask);
-            float shorelineY = SarhuWorld.WaterLevel + 0.08f;
-            float outerBankWidth = halfW + 34f;
-
-            if (distRiver < halfW)
+            float outerBankWidth = halfW + Mathf.Lerp(10.5f, 17.5f, fordFactor);
+            if (distMainRiver < outerBankWidth)
             {
-                // 河道内（0..halfW）：由河床平滑抬升至岸线 WaterLevel + 0.08m
-                float inChannelT = SmoothStep(Mathf.Max(1f, halfW - 3.8f), halfW, distRiver);
-                landY = Mathf.Lerp(bedDepth, shorelineY, inChannelT);
+                float deepBedY = SarhuWorld.WaterLevel - 3.2f;
+                float fordBedY = SarhuWorld.WaterLevel + 0.04f +
+                                  SmoothNoise(x * 0.55f + 3.1f, z * 0.55f - 1.7f) * 0.20f;
+                float targetBedY = Mathf.Lerp(deepBedY, fordBedY, fordFactor);
+
+                if (distMainRiver <= halfW)
+                {
+                    float inChannelT = SmoothStep(Mathf.Max(1f, halfW - 3.8f), halfW, distMainRiver);
+                    float bankEdgeY = Mathf.Lerp(SarhuWorld.WaterLevel - 0.35f, SarhuWorld.WaterLevel + 0.32f, fordFactor);
+                    landY = Mathf.Lerp(targetBedY, bankEdgeY, inChannelT);
+                }
+                else
+                {
+                    float bankSlopeT = SmoothStep(halfW, outerBankWidth, distMainRiver);
+                    float bankEdgeY = Mathf.Lerp(SarhuWorld.WaterLevel - 0.35f, SarhuWorld.WaterLevel + 0.32f, fordFactor);
+                    landY = Mathf.Lerp(bankEdgeY, landY, bankSlopeT);
+                }
             }
-            else if (distRiver < outerBankWidth)
+
+            // 浑河西流主干道下切（分隔河西北岸与南岸萨尔浒山）
+            if (x < riverCenter + 8f)
             {
-                // 河岸陆坡（halfW..halfW+34m）：由岸线 WaterLevel + 0.08m 自然缓升接回山地高程
-                float bankSlopeT = SmoothStep(halfW, outerBankWidth, distRiver);
-                landY = Mathf.Lerp(shorelineY, Mathf.Max(shorelineY + 0.4f, landY), bankSlopeT);
+                float westCenterZ = SampleHunWestRiverCenterZ(x);
+                float westHalfW = SampleHunWestRiverHalfWidth(x);
+                float distWest = Mathf.Abs(z - westCenterZ);
+                float westFord = Mathf.Exp(-Mathf.Pow((x - (-64f)) / 12f, 2f));
+                float westOuterW = westHalfW + Mathf.Lerp(9.5f, 15.0f, westFord);
+                float joinBlend = SmoothStep(riverCenter + 8f, riverCenter - 8f, x);
+
+                if (distWest < westOuterW && joinBlend > 0.001f)
+                {
+                    float deepBedY = SarhuWorld.WaterLevel - 2.9f;
+                    float fordBedY = SarhuWorld.WaterLevel + 0.02f;
+                    float targetBedY = Mathf.Lerp(deepBedY, fordBedY, westFord);
+                    float westY;
+                    if (distWest <= westHalfW)
+                    {
+                        float inChannelT = SmoothStep(Mathf.Max(1f, westHalfW - 3.2f), westHalfW, distWest);
+                        float bankEdgeY = Mathf.Lerp(SarhuWorld.WaterLevel - 0.32f, SarhuWorld.WaterLevel + 0.28f, westFord);
+                        westY = Mathf.Lerp(targetBedY, bankEdgeY, inChannelT);
+                    }
+                    else
+                    {
+                        float bankSlopeT = SmoothStep(westHalfW, westOuterW, distWest);
+                        float bankEdgeY = Mathf.Lerp(SarhuWorld.WaterLevel - 0.32f, SarhuWorld.WaterLevel + 0.28f, westFord);
+                        westY = Mathf.Lerp(bankEdgeY, landY, bankSlopeT);
+                    }
+                    landY = Mathf.Lerp(landY, Mathf.Min(landY, westY), joinBlend);
+                }
             }
 
             return landY;
         }
 
-        public static float SampleSlope(float x, float z)
-        {
-            const float eps = 1.2f;
-            float hx = (SampleHeight(x + eps, z) - SampleHeight(x - eps, z)) / (2f * eps);
-            float hz = (SampleHeight(x, z + eps) - SampleHeight(x, z - eps)) / (2f * eps);
-            return Mathf.Sqrt(hx * hx + hz * hz);
-        }
-
         public static Vector3 SampleNormal(float x, float z)
         {
-            const float eps = 1.0f;
-            float hx = (SampleHeight(x + eps, z) - SampleHeight(x - eps, z)) / (2f * eps);
-            float hz = (SampleHeight(x, z + eps) - SampleHeight(x, z - eps)) / (2f * eps);
-            return new Vector3(-hx, 1f, -hz).normalized;
+            const float eps = 0.45f;
+            float hL = SampleHeight(x - eps, z);
+            float hR = SampleHeight(x + eps, z);
+            float hD = SampleHeight(x, z - eps);
+            float hU = SampleHeight(x, z + eps);
+
+            Vector3 n = new Vector3(hL - hR, 2f * eps, hD - hU);
+            return n.normalized;
+        }
+
+        /// <summary>水平梯度模长 |∇h|（0 = 平地，&gt;0.82 = 绝壁不可通行）</summary>
+        public static float SampleSlope(float x, float z)
+        {
+            const float eps = 0.5f;
+            float gx = (SampleHeight(x + eps, z) - SampleHeight(x - eps, z)) / (2f * eps);
+            float gz = (SampleHeight(x, z + eps) - SampleHeight(x, z - eps)) / (2f * eps);
+            return Mathf.Sqrt(gx * gx + gz * gz);
         }
 
         /// <summary>
-        /// 采样积雪覆被权重（0 = 裸露暗花岗岩/河床碎石/踩实泥径，1 = 厚实寒地风雪覆被）
+        /// 初春三月初一（4月14日）残雪与融雪泥地分布（0 = 裸岩/融雪春泥滩涂，1 = 山坡覆雪）
         /// </summary>
-        public static float SampleSnowWeight(float x, float z)
+        public static float SampleSnowWeight(float x, float z) => SampleSnowMask(x, z);
+
+        public static float SampleSnowMask(float x, float z)
         {
             float y = SampleHeight(x, z);
-            if (y < SarhuWorld.WaterLevel + 0.22f) return 0f;
-            if (IsInRiverFord(x, z)) return 0f;
-            float riverSigned = SampleRiverSignedDist(x, z);
-            if (riverSigned < 1.2f) return 0f;
-
             float slope = SampleSlope(x, z);
-            float rockExpose = SmoothStep(0.45f, 0.78f, slope);
+            float riverDist = SampleRiverSignedDist(x, z);
 
-            float drift = Fbm(x * 0.042f - 2.1f, z * 0.042f + 1.9f);
-            float elevFactor = SmoothStep(SarhuWorld.WaterLevel + 0.4f, 6.5f, y);
-            float baseSnow = Mathf.Clamp01(0.64f + elevFactor * 0.34f + drift * 0.22f);
-            // 保留陡坡岩层间约 35% 挂雪条带，避免整座山变黑炭墙
-            baseSnow *= (1f - rockExpose * 0.65f);
+            if (riverDist < 2.2f) return 0f;
 
-            // 留营内部踩踏与篝火附近积雪融泥减少
+            float rockExpose = SmoothStep(0.42f, 0.76f, slope);
+            float elevFactor = SmoothStep(SarhuWorld.WaterLevel + 1.2f, 9.5f, y);
+            float driftNoise = SmoothNoise(x * 0.045f + 7.3f, z * 0.045f - 4.1f);
+            float snow = Mathf.Clamp01(0.45f + elevFactor * 0.42f + (driftNoise - 0.5f) * 0.25f) * (1f - rockExpose * 0.85f);
+
+            // 南岸萨尔浒山大营与北岸千人先锋列阵台地因大军践踏露出初春冻土与泥泞草地
             float dCamp = Vector2.Distance(new Vector2(x, z), SarhuWorld.CampCenter);
-            if (dCamp < SarhuWorld.CampRadius * 0.92f)
+            if (dCamp < SarhuWorld.CampRadius * 1.15f)
             {
-                float campMud = (1f - SmoothStep(10f, SarhuWorld.CampRadius * 0.92f, dCamp)) * 0.72f;
-                baseSnow *= (1f - campMud);
+                float campMud = (1f - SmoothStep(10f, SarhuWorld.CampRadius * 0.92f, dCamp)) * 0.76f;
+                snow *= (1f - campMud);
             }
 
-            // 撤离峡谷道与双渡口通道踩实露土石
-            float dWithdraw = DistToPath(x, z, SarhuWorld.WithdrawalWaypoints);
-            if (dWithdraw < 8.5f)
+            float dVan = Vector2.Distance(new Vector2(x, z), SarhuWorld.VanguardCenter);
+            if (dVan < 56f)
             {
-                baseSnow *= Mathf.Lerp(0.28f, 1f, dWithdraw / 8.5f);
+                float vanMud = (1f - SmoothStep(16f, 52f, dVan)) * 0.58f;
+                snow *= (1f - vanMud);
             }
 
-            if (IsInRiverFord(x, z))
-            {
-                baseSnow *= 0.15f;
-            }
-
-            return Mathf.Clamp01(baseSnow);
+            return Mathf.Clamp01(snow);
         }
 
-        public static bool IsImpassableTerrain(float x, float z)
+        // ==================== 战区语义区域判定 ====================
+
+        public static bool IsInForest(float x, float z)
         {
-            if (IsDeepWater(x, z)) return true;
-            if (IsInCampZone(x, z) || IsInRiverFord(x, z) || IsOnWithdrawalPath(x, z)) return false;
-            return SampleSlope(x, z) > 0.88f;
+            if (SampleRiverSignedDist(x, z) < 7.0f) return false;
+
+            float dCamp = Vector2.Distance(new Vector2(x, z), SarhuWorld.CampCenter);
+            if (dCamp < SarhuWorld.CampRadius + 10f) return false;
+
+            float dVan = Vector2.Distance(new Vector2(x, z), SarhuWorld.VanguardCenter);
+            if (dVan < 44f) return false;
+
+            float dWagon = Vector2.Distance(new Vector2(x, z), SarhuWorld.StrandedWagonsCenter);
+            if (dWagon < 22f) return false;
+
+            float n = Fbm(x * 0.032f + 1.9f, z * 0.032f - 2.4f);
+            bool outerRing = Mathf.Abs(x) > 102f || Mathf.Abs(z) > 106f;
+            bool jilinSlopeWoods = x > 82f && z > -115f && z < 75f && n > -0.10f;
+            bool southBankWoods = x < -25f && z > 42f && dCamp > SarhuWorld.CampRadius + 10f && n > -0.06f;
+
+            return (outerRing && n > -0.20f) || jilinSlopeWoods || southBankWoods;
         }
 
-        public static bool IsInForestZone(float x, float z)
+        public static bool IsInForestZone(float x, float z) => IsInForest(x, z);
+
+        public static bool IsInCampZone(float x, float z) => IsInCamp(x, z);
+
+        public static bool IsInCamp(float x, float z)
         {
-            if (IsInCampZone(x, z) || IsInRiverFord(x, z)) return false;
-            if (SampleRiverSignedDist(x, z) < 7.5f) return false;
-            if (DistToPath(x, z, SarhuWorld.WithdrawalWaypoints) < 10.5f) return false;
-            if (SampleSlope(x, z) > 0.68f) return false;
-
-            float riverX = SampleRiverCenterX(z);
-
-            // 1. 冰河东岸针叶雪林带（后金主要遮蔽与伏击林缘）
-            if (x > riverX + 20f && x < 118f && z > -105f && z < 115f)
-            {
-                float clump = Fbm(x * 0.036f + 6.1f, z * 0.036f - 4.2f);
-                if (clump > -0.14f) return true;
-            }
-
-            // 2. 北渡西北山坡林缘（(-60..-10, -110..-58) 避开正中隘口跑道）
-            if (x > -95f && x < riverX - 18f && z > -108f && z < -54f)
-            {
-                float clumpN = Fbm(x * 0.045f - 1.5f, z * 0.045f + 3.2f);
-                if (clumpN > -0.05f) return true;
-            }
-
-            // 3. 虎头崖南坡与西南峡谷双侧疏林
-            if (x > -155f && x < -42f && z > 48f && z < 155f)
-            {
-                float dPath = DistToPath(x, z, SarhuWorld.WithdrawalWaypoints);
-                if (dPath > 11f && dPath < 36f) return true;
-            }
-
-            // 4. 河西中南部沿崖疏林
-            if (x > -24f && x < riverX - 16f && z > 22f && z < 98f)
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        public static bool IsInCampZone(float x, float z)
-        {
-            return Vector2.Distance(new Vector2(x, z), SarhuWorld.CampCenter) <= SarhuWorld.CampRadius;
+            float dx = x - SarhuWorld.CampCenter.x;
+            float dz = z - SarhuWorld.CampCenter.y;
+            return (dx * dx + dz * dz) <= (SarhuWorld.CampRadius * SarhuWorld.CampRadius);
         }
 
         public static bool IsOnWithdrawalPath(float x, float z)
         {
-            return DistToPath(x, z, SarhuWorld.WithdrawalWaypoints) <= 10.5f
-                || Vector2.Distance(new Vector2(x, z), SarhuWorld.EvacCenter) <= SarhuWorld.EvacRadius;
+            return DistToPath(x, z, SarhuWorld.WithdrawalWaypoints) <= 10.5f;
+        }
+
+        /// <summary>
+        /// 保证坐标落于可通行陆地或双浅滩渡口（自动推离深水禁区与悬崖边界）
+        /// </summary>
+        public static Vector2 ClampToPlayableTerrain(float x, float z, float margin = 12f)
+        {
+            float half = SarhuWorld.Half - margin;
+            float cx = Mathf.Clamp(x, -half, half);
+            float cz = Mathf.Clamp(z, -half, half);
+
+            if (IsDeepWater(cx, cz))
+            {
+                float rCenter = SampleRiverCenterX(cz);
+                float rHalf = SampleRiverHalfWidth(cz) + 3.2f;
+                float mainDx = Mathf.Abs(cx - rCenter);
+                if (mainDx < rHalf)
+                {
+                    cx = cx < rCenter ? (rCenter - rHalf) : (rCenter + rHalf);
+                }
+                else
+                {
+                    float wCenter = SampleHunWestRiverCenterZ(cx);
+                    float wHalf = SampleHunWestRiverHalfWidth(cx) + 3.2f;
+                    cz = cz < wCenter ? (wCenter - wHalf) : (wCenter + wHalf);
+                }
+            }
+            return new Vector2(cx, cz);
         }
     }
 }

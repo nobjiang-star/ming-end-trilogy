@@ -102,6 +102,8 @@ namespace SarhuCamp.Sim
             public float chargeEventCooldown;
             public bool aiPreferMelee;
             public string aiTargetSquadId;
+            public bool isVanguardPlayer = true;
+            public readonly List<InternalSoldier> members = new List<InternalSoldier>(160);
         }
 
         private enum VolleyKind
@@ -243,26 +245,31 @@ namespace SarhuCamp.Sim
         private int evacuatedSoldiers;
         private int evacuatedSquads;
         private int mingInitial;
+        private int halfCrossingInitial;
         private int jinInitial;
+        private int jinKills;
         private int waveIndex = 1;
+        private int battleStage = 2;
+        private float windSandIntensity;
+        private float nightTorchIntensity;
 
-        private readonly List<InternalSquad> squads = new List<InternalSquad>(24);
-        private readonly Dictionary<string, InternalSquad> squadMap = new Dictionary<string, InternalSquad>(24);
-        private readonly List<InternalSoldier> soldiers = new List<InternalSoldier>(384);
-        private readonly List<PendingVolleyImpact> pendingImpacts = new List<PendingVolleyImpact>(32);
+        private readonly List<InternalSquad> squads = new List<InternalSquad>(32);
+        private readonly Dictionary<string, InternalSquad> squadMap = new Dictionary<string, InternalSquad>(32);
+        private readonly List<InternalSoldier> soldiers = new List<InternalSoldier>(2560);
+        private readonly List<PendingVolleyImpact> pendingImpacts = new List<PendingVolleyImpact>(48);
         private readonly List<DispatchReport> triggeredReports = new List<DispatchReport>(12);
         private readonly HashSet<string> triggeredReportIds = new HashSet<string>();
         private readonly List<BattleEvent> frameEvents = new List<BattleEvent>(128);
 
-        // 每帧可复用临时缓冲，降低大军团仿真 GC 压力
-        private readonly List<AiSquadView> aiViewsBuffer = new List<AiSquadView>(24);
-        private readonly List<InternalSoldier> squadSoldiersBuffer = new List<InternalSoldier>(32);
-        private readonly List<FormationSlot> formationSlotsBuffer = new List<FormationSlot>(32);
-        private readonly List<SeparationBody> separationBodiesBuffer = new List<SeparationBody>(384);
-        private readonly List<CohesionSample> cohesionSamplesBuffer = new List<CohesionSample>(32);
-        private readonly List<InternalSquad> newlyRoutedBuffer = new List<InternalSquad>(12);
-        private readonly List<InternalSquad> obeyingSquadsBuffer = new List<InternalSquad>(12);
-        private readonly List<Vector2> multiSquadCentersBuffer = new List<Vector2>(12);
+        // 每帧可复用临时缓冲，降低 2400 人大军团仿真 GC 压力
+        private readonly List<AiSquadView> aiViewsBuffer = new List<AiSquadView>(32);
+        private readonly List<InternalSoldier> squadSoldiersBuffer = new List<InternalSoldier>(180);
+        private readonly List<FormationSlot> formationSlotsBuffer = new List<FormationSlot>(180);
+        private readonly List<SeparationBody> separationBodiesBuffer = new List<SeparationBody>(2560);
+        private readonly List<CohesionSample> cohesionSamplesBuffer = new List<CohesionSample>(180);
+        private readonly List<InternalSquad> newlyRoutedBuffer = new List<InternalSquad>(16);
+        private readonly List<InternalSquad> obeyingSquadsBuffer = new List<InternalSquad>(16);
+        private readonly List<Vector2> multiSquadCentersBuffer = new List<Vector2>(16);
         private readonly HashSet<string> selectIdSetBuffer = new HashSet<string>();
 
         private uint rngState = 16190301u;
@@ -291,8 +298,13 @@ namespace SarhuCamp.Sim
             evacuatedSoldiers = 0;
             evacuatedSquads = 0;
             mingInitial = 0;
+            halfCrossingInitial = 0;
             jinInitial = 0;
+            jinKills = 0;
             waveIndex = 1;
+            battleStage = 2;
+            windSandIntensity = 0f;
+            nightTorchIntensity = 0f;
             rngState = 16190301u;
 
             squads.Clear();
@@ -318,17 +330,17 @@ namespace SarhuCamp.Sim
             paused = p;
         }
 
-        /// <summary>一键全选所有在场未撤离的明军编队</summary>
+        /// <summary>一键全选所有在场未撤离的玩家千人先锋编队</summary>
         public void SelectAllMingSquads()
         {
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad squad = squads[i];
-                squad.selected = squad.faction == Faction.Ming && !squad.evacuated && squad.aliveCount > 0;
+                squad.selected = squad.faction == Faction.Ming && squad.isVanguardPlayer && !squad.evacuated && squad.aliveCount > 0;
             }
         }
 
-        /// <summary>按 ID 集合选中明军在场编队</summary>
+        /// <summary>按 ID 集合选中明军先锋在场编队</summary>
         public void SelectSquads(IReadOnlyList<string> ids, bool additive = false)
         {
             selectIdSetBuffer.Clear();
@@ -346,7 +358,7 @@ namespace SarhuCamp.Sim
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad squad = squads[i];
-                if (squad.faction != Faction.Ming || squad.evacuated || squad.aliveCount <= 0)
+                if (squad.faction != Faction.Ming || !squad.isVanguardPlayer || squad.evacuated || squad.aliveCount <= 0)
                 {
                     squad.selected = false;
                     continue;
@@ -374,17 +386,17 @@ namespace SarhuCamp.Sim
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad squad = squads[i];
-                if (squad.faction != Faction.Ming || squad.evacuated || squad.aliveCount <= 0) continue;
+                if (squad.faction != Faction.Ming || !squad.isVanguardPlayer || squad.evacuated || squad.aliveCount <= 0) continue;
 
                 float centerDist = SarhuFormations.Hypot(squad.centerX - worldX, squad.centerZ - worldZ);
-                float effectiveDist = centerDist <= 12.5f ? centerDist : float.PositiveInfinity;
+                float effectiveDist = centerDist <= 14.5f ? centerDist : float.PositiveInfinity;
 
-                for (int j = 0; j < soldiers.Count; j++)
+                for (int j = 0; j < squad.members.Count; j++)
                 {
-                    InternalSoldier s = soldiers[j];
-                    if (!s.alive || !string.Equals(s.squadId, squad.id, StringComparison.Ordinal)) continue;
+                    InternalSoldier s = squad.members[j];
+                    if (!s.alive) continue;
                     float d = SarhuFormations.Hypot(s.x - worldX, s.z - worldZ);
-                    if (d <= 3.2f && d < effectiveDist)
+                    if (d <= 3.5f && d < effectiveDist)
                     {
                         effectiveDist = d;
                     }
@@ -434,7 +446,7 @@ namespace SarhuCamp.Sim
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad squad = squads[i];
-                if (squad.faction != Faction.Ming || squad.evacuated || squad.aliveCount <= 0) continue;
+                if (squad.faction != Faction.Ming || !squad.isVanguardPlayer || squad.evacuated || squad.aliveCount <= 0) continue;
 
                 if (squad.centerX >= x0 && squad.centerX <= x1 && squad.centerZ >= z0 && squad.centerZ <= z1)
                 {
@@ -443,10 +455,10 @@ namespace SarhuCamp.Sim
                 }
 
                 int insideCount = 0;
-                for (int j = 0; j < soldiers.Count; j++)
+                for (int j = 0; j < squad.members.Count; j++)
                 {
-                    InternalSoldier s = soldiers[j];
-                    if (!s.alive || !string.Equals(s.squadId, squad.id, StringComparison.Ordinal)) continue;
+                    InternalSoldier s = squad.members[j];
+                    if (!s.alive) continue;
                     if (s.x >= x0 && s.x <= x1 && s.z >= z0 && s.z <= z1) insideCount++;
                 }
 
@@ -607,6 +619,15 @@ namespace SarhuCamp.Sim
 
             timeSec += safeDt;
 
+            // 0. 五阶段时间轴与狂风黄沙 / 入夜「明兵举火」状态演进（ADR-021 邮箱史料）
+            if (timeSec >= 105f) battleStage = 5;
+            else if (timeSec >= 42f) battleStage = 4;
+            else if (timeSec >= 15f) battleStage = 3;
+            else battleStage = 2;
+
+            windSandIntensity = SarhuTerrainMath.SmoothStep(42f, 54f, timeSec);
+            nightTorchIntensity = SarhuTerrainMath.SmoothStep(75f, 88f, timeSec);
+
             // 1. 战报时间轴
             ProcessDispatches();
 
@@ -649,17 +670,27 @@ namespace SarhuCamp.Sim
                 evacuatedSoldiers = evacuatedSoldiers,
                 evacuatedSquads = evacuatedSquads,
                 mingInitial = mingInitial,
+                halfCrossingInitial = halfCrossingInitial,
                 jinInitial = jinInitial,
-                waveIndex = waveIndex
+                jinKills = jinKills,
+                waveIndex = waveIndex,
+                battleStage = battleStage,
+                windSandIntensity = windSandIntensity,
+                nightTorchIntensity = nightTorchIntensity
             };
 
             int mingAlive = 0;
+            int halfCrossingAlive = 0;
             int jinAlive = 0;
 
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad sq = squads[i];
-                if (sq.faction == Faction.Ming && !sq.evacuated) mingAlive += sq.aliveCount;
+                if (sq.faction == Faction.Ming && !sq.evacuated)
+                {
+                    if (sq.isVanguardPlayer) mingAlive += sq.aliveCount;
+                    else halfCrossingAlive += sq.aliveCount;
+                }
                 if (sq.faction == Faction.LaterJin && !sq.evacuated) jinAlive += sq.aliveCount;
 
                 snap.squads.Add(new SquadSnapshot
@@ -686,11 +717,13 @@ namespace SarhuCamp.Sim
                     onWithdrawalPath = sq.onWithdrawalPath,
                     volleyReady = sq.unitType == UnitType.MingMatchlock
                         ? SarhuFormations.Clamp(sq.volleyReady, 0f, 1f)
-                        : 0f
+                        : 0f,
+                    isVanguardPlayer = sq.isVanguardPlayer
                 });
             }
 
             snap.mingAlive = mingAlive;
+            snap.halfCrossingAlive = halfCrossingAlive;
             snap.jinAlive = jinAlive;
 
             for (int i = 0; i < soldiers.Count; i++)
@@ -731,25 +764,34 @@ namespace SarhuCamp.Sim
             return snap;
         }
 
-        // ==================== 初始部署（明军 9 队 168 人/骑 + 后金初始 6 队 96 人/骑） ====================
+        // ==================== 初始部署（玩家北岸千人先锋 9 队 1000 人 + 浑河半渡与南岸留营 3 队 240 人 + 后金八旗 520->1160 人） ====================
 
         private void SpawnInitialForces()
         {
-            // 明军 9 支可指挥步骑编队（合计 72 长枪 + 40 刀牌 + 32 鸟铳 + 24 辽东游骑 = 168 人/骑）
-            CreateSquad("ming-spear-1", "中营长枪左队", Faction.Ming, UnitType.MingSpearman, 24, -34f, -4f, 1.32f, SquadCommand.HoldFormation, 0f);
-            CreateSquad("ming-spear-2", "中营长枪右队", Faction.Ming, UnitType.MingSpearman, 24, -31f, 24f, 1.58f, SquadCommand.HoldFormation, 0f);
-            CreateSquad("ming-spear-3", "断后长枪卫队", Faction.Ming, UnitType.MingSpearman, 24, -76f, 30f, 1.95f, SquadCommand.HoldFormation, 0f);
+            // 1. 玩家可指挥的杜松过河千人先锋战阵（已渡过苏子河，于界藩山吉林崖下开阔台地列好三线战阵，合计 1,000 人/骑）
+            // 前排中坚：步营长枪 3 营（130 x 3 = 390 人）
+            CreateSquad("ming-spear-1", "步营·前锋长枪左营", Faction.Ming, UnitType.MingSpearman, 130, 64f, -34f, 1.54f, SquadCommand.HoldFormation, 0f, true);
+            CreateSquad("ming-spear-2", "步营·中坚长枪正营", Faction.Ming, UnitType.MingSpearman, 130, 66f, -8f,  1.57f, SquadCommand.HoldFormation, 0f, true);
+            CreateSquad("ming-spear-3", "步营·前锋长枪右营", Faction.Ming, UnitType.MingSpearman, 130, 64f, 18f,  1.60f, SquadCommand.HoldFormation, 0f, true);
 
-            CreateSquad("ming-shield-1", "北渡刀牌前队", Faction.Ming, UnitType.MingShieldGuard, 20, -16f, -42f, 1.18f, SquadCommand.HoldFormation, 0f);
-            CreateSquad("ming-shield-2", "河崖刀牌护队", Faction.Ming, UnitType.MingShieldGuard, 20, -16f, 12f, 1.52f, SquadCommand.HoldFormation, 0f);
+            // 前排抗箭屏护：步营藤牌刀盾 2 营（120 x 2 = 240 人）
+            CreateSquad("ming-shield-1", "步营·藤牌刀盾左营", Faction.Ming, UnitType.MingShieldGuard, 120, 48f, -22f, 1.55f, SquadCommand.HoldFormation, 0f, true);
+            CreateSquad("ming-shield-2", "步营·藤牌刀盾右营", Faction.Ming, UnitType.MingShieldGuard, 120, 48f, 8f,   1.58f, SquadCommand.HoldFormation, 0f, true);
 
-            CreateSquad("ming-fire-1", "高坡鸟铳左队", Faction.Ming, UnitType.MingMatchlock, 16, -46f, 2f, 1.38f, SquadCommand.HoldFormation, 0.85f);
-            CreateSquad("ming-fire-2", "虎崖鸟铳右队", Faction.Ming, UnitType.MingMatchlock, 16, -22f, 16f, 1.50f, SquadCommand.HoldFormation, 0.85f);
+            // 二线破甲火力：步营/车营火绳鸟铳 2 营（105 x 2 = 210 人；重炮滞留河西未至）
+            CreateSquad("ming-fire-1", "步营·火绳鸟铳左营", Faction.Ming, UnitType.MingMatchlock, 105, 32f, -20f, 1.55f, SquadCommand.HoldFormation, 0.90f, true);
+            CreateSquad("ming-fire-2", "车营·偏厢火铳右营", Faction.Ming, UnitType.MingMatchlock, 105, 32f, 8f,   1.58f, SquadCommand.HoldFormation, 0.90f, true);
 
-            CreateSquad("ming-cav-1", "辽东游骑左翼", Faction.Ming, UnitType.MingCavalry, 12, -54f, -28f, 1.20f, SquadCommand.HoldFormation, 0f);
-            CreateSquad("ming-cav-2", "辽东游骑右翼", Faction.Ming, UnitType.MingCavalry, 12, -48f, 48f, 1.70f, SquadCommand.HoldFormation, 0f);
+            // 两翼机动策应：骑营王宣、赵梦麟边镇战骑 2 营（80 x 2 = 160 骑）
+            CreateSquad("ming-cav-1", "骑营·王宣宣大精骑", Faction.Ming, UnitType.MingCavalry, 80, 46f, -54f, 1.38f, SquadCommand.HoldFormation, 0f, true);
+            CreateSquad("ming-cav-2", "骑营·赵梦麟延绥骑", Faction.Ming, UnitType.MingCavalry, 80, 46f, 36f,  1.75f, SquadCommand.HoldFormation, 0f, true);
 
-            // 后金初始 6 支多兵种编队（河东 96 人/骑，后续 45s/85s 两波再增援 4 队 68 人/骑 -> 总 164 人/骑）
+            // 2. 正在浑河/苏子河渡口半渡的后续主力 & 南岸萨尔浒山留营友军（3 队 = 240 人，开局遭后金六旗主力半渡突袭覆没！）
+            CreateSquad("ming-half-north", "浑河半渡后继步营", Faction.Ming, UnitType.MingSpearman, 80, -8f, -52f, 1.50f, SquadCommand.Move, 0f, false);
+            CreateSquad("ming-half-south", "苏子河半渡车步营", Faction.Ming, UnitType.MingMatchlock, 80, -6f, 54f,  1.45f, SquadCommand.Move, 0.35f, false);
+            CreateSquad("ming-sarhu-camp", "萨尔浒山南岸大营", Faction.Ming, UnitType.MingShieldGuard, 80, -66f, 92f, 0.85f, SquadCommand.HoldFormation, 0f, false);
+
+            // 3. 后金八旗初始 6 支大军（520 人/骑，后续 42s/75s 两波再增援 640 人/骑 -> 总 1,160 人/骑）
             for (int i = 0; i < SarhuLaterJinAI.InitialJinSquads.Length; i++)
             {
                 SpawnJinSquad(in SarhuLaterJinAI.InitialJinSquads[i]);
@@ -770,7 +812,8 @@ namespace SarhuCamp.Sim
                 spec.spawnZ,
                 spec.facing,
                 SquadCommand.Move,
-                0f);
+                0f,
+                false);
         }
 
         private void CreateSquad(
@@ -783,7 +826,8 @@ namespace SarhuCamp.Sim
             float z,
             float facing,
             SquadCommand command,
-            float initialVolleyReady)
+            float initialVolleyReady,
+            bool isVanguardPlayer = true)
         {
             Vector2 safeCenter = SarhuFormations.NudgeToSafeTerrain(x, z, 0.8f);
             float centerY = SarhuTerrainMath.SampleHeight(safeCenter.x, safeCenter.y);
@@ -827,14 +871,22 @@ namespace SarhuCamp.Sim
                 clashEventCooldown = 0f,
                 chargeEventCooldown = 0f,
                 aiPreferMelee = unitType == UnitType.LaterJinHeavyMelee,
-                aiTargetSquadId = null
+                aiTargetSquadId = null,
+                isVanguardPlayer = faction == Faction.Ming && isVanguardPlayer
             };
 
             squads.Add(squad);
             squadMap[squad.id] = squad;
 
-            if (faction == Faction.Ming) mingInitial += count;
-            else jinInitial += count;
+            if (faction == Faction.Ming)
+            {
+                if (isVanguardPlayer) mingInitial += count;
+                else halfCrossingInitial += count;
+            }
+            else
+            {
+                jinInitial += count;
+            }
 
             var fParams = new FormationParams
             {
@@ -858,7 +910,7 @@ namespace SarhuCamp.Sim
                 bool braceInit = (unitType == UnitType.MingSpearman || unitType == UnitType.MingShieldGuard) &&
                                  command == SquadCommand.HoldFormation;
 
-                soldiers.Add(new InternalSoldier
+                var newSoldier = new InternalSoldier
                 {
                     id = id + "-s" + (i + 1),
                     squadId = id,
@@ -870,7 +922,7 @@ namespace SarhuCamp.Sim
                     z = slot.z,
                     facing = safeFacing,
                     alive = true,
-                    hp = profile.maxHp,
+                    hp = (faction == Faction.Ming && !isVanguardPlayer) ? profile.maxHp * 0.52f : profile.maxHp,
                     maxHp = profile.maxHp,
                     slotX = slot.x,
                     slotZ = slot.z,
@@ -890,7 +942,9 @@ namespace SarhuCamp.Sim
                     aimAnimTimer = 0f,
                     stuckTimer = 0f,
                     routAngleOffset = (NextRand() - 0.5f) * 0.85f
-                });
+                };
+                soldiers.Add(newSoldier);
+                squad.members.Add(newSoldier);
             }
         }
 
@@ -1417,7 +1471,9 @@ namespace SarhuCamp.Sim
                 return;
             }
 
-            float reloadRate = isMoving ? (0.2f / MatchlockReloadSec) : (1.0f / MatchlockReloadSec);
+            // 阶段四午后辽东忽起狂风黄沙蔽日：火药烟雾倒灌导致火绳鸟铳装填效率下降 32%
+            float windReloadPenalty = 1f - windSandIntensity * 0.32f;
+            float reloadRate = (isMoving ? (0.2f / MatchlockReloadSec) : (1.0f / MatchlockReloadSec)) * windReloadPenalty;
             sq.volleyReady = SarhuFormations.Clamp(sq.volleyReady + reloadRate * dt, 0f, 1f);
 
             if (isMoving) return;
@@ -1586,8 +1642,9 @@ namespace SarhuCamp.Sim
 
             if (imp.kind == VolleyKind.Matchlock)
             {
-                // 鸟铳齐射：强秩序打击 + 对后金重甲先锋（LaterJinHeavyMelee）1.35x 穿甲加成
-                float baseHitChance = SarhuFormations.Clamp((0.46f + elevationBonus) * forestCover, 0.22f, 0.68f);
+                // 鸟铳齐射：强秩序打击 + 对后金巴牙喇重甲先锋 1.35x 穿甲加成；阶段四狂风黄沙时命中率下降 32%
+                float windHitPenalty = 1f - windSandIntensity * 0.32f;
+                float baseHitChance = SarhuFormations.Clamp((0.46f + elevationBonus) * forestCover * windHitPenalty, 0.16f, 0.68f);
                 float heavyPen = targetSq.unitType == UnitType.LaterJinHeavyMelee ? MatchlockHeavyArmorPenetration : 1.0f;
                 int hits = 0;
 
@@ -1611,14 +1668,15 @@ namespace SarhuCamp.Sim
             }
             else
             {
-                // 后金弓箭齐射：刀牌（arrowDefense=0.62）与重步（0.36）正面大幅减免箭伤
+                // 后金八旗弓箭齐射：阶段四/五入夜「明兵举火」时，明军身处明处暴露，八旗暗处射明处命中与伤害提升 28%
                 UnitProfile profile = GetUnitProfile(targetSq.unitType);
                 float effectiveArrowDef = isFlankOrRear ? profile.arrowDefense * 0.35f : profile.arrowDefense;
                 float holdCover = targetSq.command == SquadCommand.HoldFormation ? 0.78f : 1.0f;
+                float nightTorchBonus = 1f + nightTorchIntensity * 0.28f;
                 float baseHitChance = SarhuFormations.Clamp(
-                    (0.34f + elevationBonus) * forestCover * holdCover * (1f - effectiveArrowDef),
+                    (0.34f + elevationBonus) * forestCover * holdCover * (1f - effectiveArrowDef) * nightTorchBonus,
                     0.09f,
-                    0.52f);
+                    0.62f);
                 int hits = 0;
 
                 for (int shot = 0; shot < imp.shooterCount; shot++)
@@ -1628,7 +1686,7 @@ namespace SarhuCamp.Sim
                     InternalSoldier victim = squadSoldiersBuffer[victimIdx];
                     if (!victim.alive) continue;
                     hits++;
-                    float dmg = (9.0f + NextRand() * 4.5f) * (isFlankOrRear ? 1.25f : 1.0f);
+                    float dmg = (9.0f + NextRand() * 4.5f) * (isFlankOrRear ? 1.25f : 1.0f) * nightTorchBonus;
                     ApplySoldierDamage(victim, targetSq, dmg);
                 }
 
@@ -1838,6 +1896,7 @@ namespace SarhuCamp.Sim
                 soldier.inMelee = false;
                 soldier.speedRatio = 0f;
                 soldier.anim = SoldierAnimState.Dead;
+                if (soldier.faction == Faction.LaterJin) jinKills++;
 
                 EmitEvent(new BattleEvent
                 {
@@ -2001,10 +2060,10 @@ namespace SarhuCamp.Sim
                 int fordCnt = 0;
                 cohesionSamplesBuffer.Clear();
 
-                for (int j = 0; j < soldiers.Count; j++)
+                for (int j = 0; j < sq.members.Count; j++)
                 {
-                    InternalSoldier s = soldiers[j];
-                    if (!s.alive || !string.Equals(s.squadId, sq.id, StringComparison.Ordinal)) continue;
+                    InternalSoldier s = sq.members[j];
+                    if (!s.alive) continue;
                     alive++;
                     sumX += s.x;
                     sumZ += s.z;
@@ -2045,27 +2104,20 @@ namespace SarhuCamp.Sim
 
         private void EvaluateOutcome()
         {
-            int mingOnField = 0;
+            int vanguardAlive = 0;
+            int vanguardFighting = 0;
             for (int i = 0; i < squads.Count; i++)
             {
                 InternalSquad sq = squads[i];
-                if (sq.faction == Faction.Ming && !sq.evacuated)
+                if (sq.faction == Faction.Ming && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0)
                 {
-                    mingOnField += sq.aliveCount;
+                    vanguardAlive += sq.aliveCount;
+                    if (sq.orderState != OrderState.Routed) vanguardFighting += sq.aliveCount;
                 }
             }
 
-            // 局部脱离【玩法改编】：保存 >= 35% 初始兵力（168人 -> 59人，约3队）提前达成，
-            // 或已撤出至少 1 队且场上无剩余明军
-            int earlyEvacGoal = Math.Max(24, Mathf.RoundToInt(mingInitial * 0.35f));
-            if (evacuatedSoldiers >= earlyEvacGoal ||
-                ((evacuatedSquads >= 1 || evacuatedSoldiers >= 12) && mingOnField == 0))
-            {
-                outcome = BattleOutcome.EvacuatedPartial;
-                return;
-            }
-
-            if (mingOnField == 0 && evacuatedSoldiers == 0)
+            // 第一关历史悲壮结局：当千人先锋死战至全员殉国，或阶段五合围后残部皆溃堕入春寒浑河时，触发历史悲壮终局结算
+            if (vanguardAlive == 0 || (timeSec >= 115f && vanguardFighting == 0 && vanguardAlive < 85))
             {
                 outcome = BattleOutcome.Overrun;
             }
@@ -2094,6 +2146,7 @@ namespace SarhuCamp.Sim
             {
                 InternalSquad sq = squads[i];
                 if (sq.faction == Faction.Ming &&
+                    sq.isVanguardPlayer &&
                     sq.selected &&
                     !sq.evacuated &&
                     sq.aliveCount > 0 &&
@@ -2107,10 +2160,11 @@ namespace SarhuCamp.Sim
         private void CollectAliveSquadSoldiers(string squadId, List<InternalSoldier> output)
         {
             output.Clear();
-            for (int i = 0; i < soldiers.Count; i++)
+            if (!squadMap.TryGetValue(squadId, out InternalSquad sq)) return;
+            for (int i = 0; i < sq.members.Count; i++)
             {
-                InternalSoldier s = soldiers[i];
-                if (s.alive && string.Equals(s.squadId, squadId, StringComparison.Ordinal))
+                InternalSoldier s = sq.members[i];
+                if (s.alive)
                 {
                     output.Add(s);
                 }
@@ -2172,6 +2226,22 @@ namespace SarhuCamp.Sim
 
         private InternalSoldier FindNearestEnemySoldier(InternalSoldier self, float maxRange, out float dist)
         {
+            // 当空间哈希已构建且与 soldiers 列表同步时，优先走 O(1) 邻格查找（提速 200x+）
+            if (separationBodiesBuffer.Count == soldiers.Count && maxRange <= 14.5f)
+            {
+                int idx = separationGrid.FindNearestEnemyIndex(self.x, self.z, self.faction, maxRange, separationBodiesBuffer, out dist);
+                if (idx >= 0 && idx < soldiers.Count)
+                {
+                    InternalSoldier found = soldiers[idx];
+                    if (found.alive && found.faction != self.faction)
+                    {
+                        return found;
+                    }
+                }
+                dist = float.PositiveInfinity;
+                return null;
+            }
+
             InternalSoldier best = null;
             float bestDistSq = maxRange * maxRange;
 

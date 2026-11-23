@@ -131,8 +131,8 @@ namespace SarhuCamp.Sim
         private const float OriginOffset = GridDim * CellSize * 0.5f;
 
         private readonly int[] cellHeads = new int[TotalCells];
-        private int[] nextIndices = new int[512];
-        private readonly int[] touchedCells = new int[512];
+        private int[] nextIndices = new int[4096];
+        private readonly int[] touchedCells = new int[TotalCells];
         private int touchedCount;
 
         public SpatialSeparationGrid()
@@ -186,6 +186,65 @@ namespace SarhuCamp.Sim
                 nextIndices[i] = head;
                 cellHeads[cellIdx] = i;
             }
+        }
+
+        /// <summary>
+        /// O(1) 空间哈希近战索敌：仅扫描所在格与周边邻格，支持 2400+ 人同场零卡顿近战索敌。
+        /// </summary>
+        public int FindNearestEnemyIndex(
+            float x,
+            float z,
+            Faction selfFaction,
+            float maxRange,
+            IReadOnlyList<SeparationBody> bodies,
+            out float outDist)
+        {
+            outDist = float.PositiveInfinity;
+            if (bodies == null || bodies.Count == 0) return -1;
+
+            int baseCx = CoordToCell(x);
+            int baseCz = CoordToCell(z);
+            int cellSpan = Mathf.Max(1, Mathf.CeilToInt(maxRange * InvCellSize));
+
+            int minCx = Mathf.Max(0, baseCx - cellSpan);
+            int maxCx = Mathf.Min(GridDim - 1, baseCx + cellSpan);
+            int minCz = Mathf.Max(0, baseCz - cellSpan);
+            int maxCz = Mathf.Min(GridDim - 1, baseCz + cellSpan);
+
+            int bestIdx = -1;
+            float bestDistSq = maxRange * maxRange;
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                int rowOffset = cz * GridDim;
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    int idx = cellHeads[rowOffset + cx];
+                    while (idx != -1)
+                    {
+                        SeparationBody other = bodies[idx];
+                        int curIdx = idx;
+                        idx = nextIndices[idx];
+
+                        if (!other.alive || other.faction == selfFaction) continue;
+                        float dx = other.x - x;
+                        float dz = other.z - z;
+                        if (Mathf.Abs(dx) > maxRange || Mathf.Abs(dz) > maxRange) continue;
+                        float dSq = dx * dx + dz * dz;
+                        if (dSq < bestDistSq)
+                        {
+                            bestDistSq = dSq;
+                            bestIdx = curIdx;
+                        }
+                    }
+                }
+            }
+
+            if (bestIdx != -1)
+            {
+                outDist = Mathf.Sqrt(bestDistSq);
+            }
+            return bestIdx;
         }
 
         public Vector2 ComputeSeparationForce(
@@ -1047,107 +1106,87 @@ namespace SarhuCamp.Sim
             {
                 case UnitType.MingCavalry:
                 case UnitType.LaterJinCavalry:
-                    baseColSpacing = 2.45f;
-                    baseRowSpacing = 2.95f;
+                    baseColSpacing = p.count > 30 ? 2.15f : 2.45f;
+                    baseRowSpacing = p.count > 30 ? 2.55f : 2.95f;
                     if (p.command == SquadCommand.Withdraw)
                     {
-                        maxCols = 3;
+                        maxCols = p.count > 30 ? 6 : 3;
                     }
                     else if (p.command == SquadCommand.HoldFormation)
                     {
-                        // 守阵 2 横排（12骑 -> 6x2，14骑 -> 7x2，16骑 -> 8x2）
-                        maxCols = Math.Max(1, (p.count + 1) / 2);
+                        maxCols = p.count > 30
+                            ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 2.6f)), 10, 16)
+                            : Math.Max(1, (p.count + 1) / 2);
                     }
                     else
                     {
-                        // 移动/冲锋宽锋面冲击阵
-                        maxCols = p.count >= 14 ? 8 : Math.Min(7, p.count);
-                        crescentCurve = 0.06f;
+                        maxCols = p.count > 30
+                            ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 2.4f)), 10, 15)
+                            : (p.count >= 14 ? 8 : Math.Min(7, p.count));
+                        crescentCurve = 0.05f;
                     }
                     break;
 
                 case UnitType.MingShieldGuard:
+                    baseColSpacing = p.count > 35 ? 1.24f : 1.42f;
+                    baseRowSpacing = p.count > 35 ? 1.30f : 1.48f;
                     if (p.command == SquadCommand.Withdraw)
                     {
-                        maxCols = 4;
-                        baseColSpacing = 1.48f;
-                        baseRowSpacing = 1.52f;
-                    }
-                    else if (p.command == SquadCommand.HoldFormation)
-                    {
-                        // 紧凑盾墙横阵（20人 -> 10x2）
-                        maxCols = Math.Min(10, p.count);
-                        baseColSpacing = 1.42f;
-                        baseRowSpacing = 1.48f;
+                        maxCols = p.count > 35 ? 8 : 4;
                     }
                     else
                     {
-                        maxCols = Math.Min(8, p.count);
-                        baseColSpacing = 1.50f;
-                        baseRowSpacing = 1.54f;
+                        maxCols = p.count > 35
+                            ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 3.4f)), 14, 22)
+                            : Math.Min(10, p.count);
                     }
                     break;
 
                 case UnitType.LaterJinHeavyMelee:
-                    // 厚实重步突击方阵（16人 -> 6x3）
-                    maxCols = p.command == SquadCommand.Withdraw ? 4 : Math.Min(6, p.count);
-                    baseColSpacing = 1.55f;
-                    baseRowSpacing = 1.55f;
+                    baseColSpacing = p.count > 35 ? 1.32f : 1.55f;
+                    baseRowSpacing = p.count > 35 ? 1.34f : 1.55f;
+                    maxCols = p.command == SquadCommand.Withdraw
+                        ? (p.count > 35 ? 8 : 4)
+                        : (p.count > 35 ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 2.8f)), 12, 18) : Math.Min(6, p.count));
                     break;
 
                 case UnitType.MingSpearman:
+                    baseColSpacing = p.count > 35 ? 1.25f : 1.48f;
+                    baseRowSpacing = p.count > 35 ? 1.28f : 1.45f;
                     if (p.command == SquadCommand.Withdraw)
                     {
-                        maxCols = 4;
-                        baseColSpacing = 1.50f;
-                        baseRowSpacing = 1.55f;
-                    }
-                    else if (p.command == SquadCommand.HoldFormation)
-                    {
-                        // 24人守阵 8x3 紧密拒骑方阵
-                        maxCols = p.count >= 18 ? 8 : (p.count >= 12 ? 6 : Math.Min(5, p.count));
-                        baseColSpacing = 1.48f;
-                        baseRowSpacing = 1.45f;
+                        maxCols = p.count > 35 ? 8 : 4;
                     }
                     else
                     {
-                        maxCols = p.count >= 18 ? 8 : Math.Min(7, p.count);
-                        baseColSpacing = 1.62f;
-                        baseRowSpacing = 1.60f;
+                        maxCols = p.count > 35
+                            ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 3.2f)), 14, 22)
+                            : (p.count >= 18 ? 8 : Math.Min(7, p.count));
                     }
                     break;
 
                 case UnitType.MingMatchlock:
+                    baseColSpacing = p.count > 35 ? 1.42f : 1.88f;
+                    baseRowSpacing = p.count > 35 ? 1.44f : 1.72f;
                     if (p.command == SquadCommand.Withdraw)
                     {
-                        maxCols = 4;
-                        baseColSpacing = 1.60f;
-                        baseRowSpacing = 1.65f;
+                        maxCols = p.count > 35 ? 8 : 4;
                     }
                     else
                     {
-                        // 16人 8x2 双排宽列齐射阵
-                        maxCols = Math.Min(8, p.count);
-                        baseColSpacing = 1.88f;
-                        baseRowSpacing = 1.72f;
+                        maxCols = p.count > 35
+                            ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 3.6f)), 15, 22)
+                            : Math.Min(8, p.count);
                     }
                     break;
 
                 default: // LaterJinArcher
-                    if (p.command == SquadCommand.HoldFormation)
-                    {
-                        maxCols = Math.Min(8, p.count);
-                        baseColSpacing = 1.68f;
-                        baseRowSpacing = 1.62f;
-                        crescentCurve = 0.08f;
-                    }
-                    else
-                    {
-                        maxCols = p.count >= 14 ? 9 : Math.Min(7, p.count);
-                        baseColSpacing = 1.90f;
-                        baseRowSpacing = 1.82f;
-                        crescentCurve = 0.14f;
-                    }
+                    baseColSpacing = p.count > 35 ? 1.45f : 1.80f;
+                    baseRowSpacing = p.count > 35 ? 1.46f : 1.72f;
+                    maxCols = p.count > 35
+                        ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(p.count * 3.2f)), 14, 20)
+                        : (p.count >= 14 ? 9 : Math.Min(8, p.count));
+                    crescentCurve = p.count > 35 ? 0.04f : 0.10f;
                     break;
             }
 

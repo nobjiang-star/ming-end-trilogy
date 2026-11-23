@@ -22,6 +22,10 @@ namespace SarhuCamp.Art
         public int VariantSeed { get; internal set; }
         public bool IsExternalPrefab { get; internal set; }
         public bool IsCavalry { get; internal set; }
+        public bool IsBakedSingleMesh { get; internal set; }
+        internal MeshFilter BakedMeshFilter;
+        internal MeshRenderer BakedMeshRenderer;
+        private int _lastBakedPoseIdx = -1;
 
         // 战马层次骨骼（仅骑兵有效）
         internal Transform HorsePelvis;
@@ -138,6 +142,54 @@ namespace SarhuCamp.Art
                     ? Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(Vector3.up, groundNormal), 0.50f) * yawRot
                     : yawRot;
                 transform.rotation = _initializedPose ? Quaternion.Slerp(transform.rotation, targetAliveRot, rootDamp) : targetAliveRot;
+            }
+
+            if (IsBakedSingleMesh && BakedMeshFilter != null && BakedMeshRenderer != null)
+            {
+                int poseIdx;
+                if (isDead)
+                {
+                    poseIdx = 0;
+                    transform.position = new Vector3(transform.position.x, groundY + (IsCavalry ? 0.14f : 0.08f), transform.position.z);
+                }
+                else
+                {
+                    float phaseT = snap.animTime + _phaseOffset;
+                    switch (snap.anim)
+                    {
+                        case SoldierAnimState.Brace:
+                            poseIdx = 1;
+                            break;
+                        case SoldierAnimState.March:
+                        case SoldierAnimState.Rout:
+                            poseIdx = 2 + (Mathf.FloorToInt(phaseT * 4.5f) & 3);
+                            break;
+                        case SoldierAnimState.Charge:
+                            poseIdx = 6 + (Mathf.FloorToInt(phaseT * 5.5f) & 1);
+                            break;
+                        case SoldierAnimState.Melee:
+                            poseIdx = 8 + (Mathf.FloorToInt(phaseT * 3.8f) & 1);
+                            break;
+                        case SoldierAnimState.Aim:
+                        case SoldierAnimState.Fire:
+                            poseIdx = 10;
+                            break;
+                        case SoldierAnimState.Reload:
+                            poseIdx = 11;
+                            break;
+                        default:
+                            poseIdx = 0;
+                            break;
+                    }
+                }
+
+                if (poseIdx != _lastBakedPoseIdx)
+                {
+                    _lastBakedPoseIdx = poseIdx;
+                    SarhuUnitBuilder.AssignBakedPose(UnitType, VariantSeed, poseIdx, BakedMeshFilter, BakedMeshRenderer);
+                }
+                _initializedPose = true;
+                return;
             }
 
             if (IsExternalPrefab || Pelvis == null)
@@ -1044,8 +1096,48 @@ namespace SarhuCamp.Art
         private static readonly Dictionary<string, Mesh> MeshCache = new Dictionary<string, Mesh>(96);
         private static readonly Dictionary<string, CombinedBoneAsset> CombinedBoneCache = new Dictionary<string, CombinedBoneAsset>(96);
 
+        // 2400+ 人同屏 GPU 硬件实例化（DrawMeshInstanced）3D 雕塑姿态烘焙库：
+        // 维度：[7 UnitTypes, 4 CoatVariants, 12 Poses]
+        private const int PoseCount = 12;
+        private static CombinedBoneAsset[,,] _poseLibrary;
+        private static List<Matrix4x4>[,,] _poseMatrixBuckets;
+        private static readonly Matrix4x4[] _instancedBatchBuffer = new Matrix4x4[1023];
+        private static bool _isBakingPrototype;
+
+        internal static void AssignBakedPose(UnitType unitType, int variantSeed, int poseIdx, MeshFilter mf, MeshRenderer mr)
+        {
+            EnsurePoseBakedLibrary();
+            int uIdx = Mathf.Clamp((int)unitType, 0, 6);
+            int coatIdx = SarhuUnitRules.IsCavalry(unitType) ? (Mathf.Abs(variantSeed) & 3) : 0;
+            int pIdx = Mathf.Clamp(poseIdx, 0, PoseCount - 1);
+            CombinedBoneAsset asset = _poseLibrary[uIdx, coatIdx, pIdx];
+            if (asset != null && asset.Mesh != null)
+            {
+                mf.sharedMesh = asset.Mesh;
+                mr.sharedMaterials = asset.Materials;
+            }
+        }
+
         public static void ClearCache()
         {
+            if (_poseLibrary != null)
+            {
+                for (int u = 0; u < 7; u++)
+                {
+                    for (int c = 0; c < 4; c++)
+                    {
+                        for (int p = 0; p < PoseCount; p++)
+                        {
+                            var asset = _poseLibrary[u, c, p];
+                            if (asset != null && asset.Mesh != null)
+                                UnityEngine.Object.Destroy(asset.Mesh);
+                            _poseLibrary[u, c, p] = null;
+                        }
+                    }
+                }
+                _poseLibrary = null;
+            }
+
             foreach (var kv in CombinedBoneCache)
             {
                 if (kv.Value != null && kv.Value.Mesh != null)
@@ -1059,6 +1151,332 @@ namespace SarhuCamp.Art
                     UnityEngine.Object.Destroy(kv.Value);
             }
             MeshCache.Clear();
+        }
+
+        // ==================================================================
+        // 2400+ 人同屏高分段 3D 雕塑姿态烘焙与 Graphics.DrawMeshInstanced 渲染器
+        // ==================================================================
+
+        public static void EnsurePoseBakedLibrary()
+        {
+            if (_poseLibrary != null) return;
+            _poseLibrary = new CombinedBoneAsset[7, 4, PoseCount];
+            _poseMatrixBuckets = new List<Matrix4x4>[7, 4, PoseCount];
+
+            GameObject tempHolder = new GameObject("__PoseBakeTempHolder");
+            tempHolder.hideFlags = HideFlags.HideAndDontSave;
+
+            _isBakingPrototype = true;
+            try
+            {
+                for (int u = 0; u < 7; u++)
+                {
+                    UnitType ut = (UnitType)u;
+                    bool isCav = SarhuUnitRules.IsCavalry(ut);
+                    int coatCount = isCav ? 4 : 1;
+
+                    for (int c = 0; c < coatCount; c++)
+                    {
+                        SarhuSoldierRig proto = CreateSoldier(ut, c, tempHolder.transform);
+                        proto.transform.localPosition = Vector3.zero;
+                        proto.transform.localRotation = Quaternion.identity;
+
+                        for (int p = 0; p < PoseCount; p++)
+                        {
+                            _poseMatrixBuckets[u, c, p] = new List<Matrix4x4>(128);
+                            SoldierSnapshot poseSnap = BuildCanonicalPoseSnapshot(ut, p);
+                            proto.ApplySnapshot(poseSnap, 10.0f);
+                            proto.transform.localPosition = Vector3.zero;
+                            proto.transform.localRotation = Quaternion.identity;
+
+                            _poseLibrary[u, c, p] = BakeRigCurrentPose(proto, $"BakedPose_{ut}_c{c}_p{p}");
+                        }
+
+                        UnityEngine.Object.DestroyImmediate(proto.gameObject);
+                    }
+                }
+            }
+            finally
+            {
+                _isBakingPrototype = false;
+                UnityEngine.Object.DestroyImmediate(tempHolder);
+            }
+        }
+
+        private static SoldierSnapshot BuildCanonicalPoseSnapshot(UnitType ut, int poseIdx)
+        {
+            var snap = new SoldierSnapshot
+            {
+                id = "bake",
+                unitType = ut,
+                position = Vector3.zero,
+                facing = 0f,
+                alive = true,
+                hpRatio = 1f,
+                speedRatio = 1f,
+                inMelee = false
+            };
+
+            switch (poseIdx)
+            {
+                case 0: // Idle
+                    snap.anim = SoldierAnimState.Idle;
+                    snap.animTime = 0f;
+                    snap.speedRatio = 0f;
+                    break;
+                case 1: // Brace
+                    snap.anim = SoldierAnimState.Brace;
+                    snap.animTime = 0.2f;
+                    snap.speedRatio = 0f;
+                    break;
+                case 2: // March phase 0
+                case 3: // March phase 1
+                case 4: // March phase 2
+                case 5: // March phase 3
+                    snap.anim = SoldierAnimState.March;
+                    snap.animTime = (poseIdx - 2) * 0.23f;
+                    snap.speedRatio = 1.0f;
+                    break;
+                case 6: // Charge phase 0
+                case 7: // Charge phase 1
+                    snap.anim = SoldierAnimState.Charge;
+                    snap.animTime = (poseIdx - 6) * 0.30f;
+                    snap.speedRatio = 1.25f;
+                    snap.inMelee = true;
+                    break;
+                case 8: // Melee strike
+                case 9: // Melee windup
+                    snap.anim = SoldierAnimState.Melee;
+                    snap.animTime = (poseIdx == 8) ? 0.26f : 0.82f;
+                    snap.speedRatio = 0.2f;
+                    snap.inMelee = true;
+                    break;
+                case 10: // Aim / Fire
+                    snap.anim = SoldierAnimState.Aim;
+                    snap.animTime = 0.2f;
+                    snap.speedRatio = 0f;
+                    break;
+                default: // 11: Reload
+                    snap.anim = SoldierAnimState.Reload;
+                    snap.animTime = 0.35f;
+                    snap.speedRatio = 0f;
+                    break;
+            }
+            return snap;
+        }
+
+        private static CombinedBoneAsset BakeRigCurrentPose(SarhuSoldierRig rig, string meshName)
+        {
+            var matOrder = new List<Material>(10);
+            var matIndexMap = new Dictionary<Material, int>(10);
+            var allVerts = new List<Vector3>(1536);
+            var allNormals = new List<Vector3>(1536);
+            var allUvs = new List<Vector2>(1536);
+            var subTris = new List<List<int>>(10);
+
+            Matrix4x4 worldToRoot = rig.transform.worldToLocalMatrix;
+            MeshFilter[] filters = rig.GetComponentsInChildren<MeshFilter>(false);
+
+            for (int f = 0; f < filters.Length; f++)
+            {
+                MeshFilter mf = filters[f];
+                if (mf == null || mf.sharedMesh == null) continue;
+                MeshRenderer mr = mf.GetComponent<MeshRenderer>();
+                if (mr == null || !mr.enabled) continue;
+
+                Mesh srcMesh = mf.sharedMesh;
+                Material[] mats = mr.sharedMaterials;
+                if (mats == null || mats.Length == 0) continue;
+
+                Matrix4x4 toRoot = worldToRoot * mf.transform.localToWorldMatrix;
+                Vector3[] sVerts = srcMesh.vertices;
+                Vector3[] sNorms = srcMesh.normals;
+                Vector2[] sUvs = srcMesh.uv;
+                bool hasNorm = sNorms != null && sNorms.Length == sVerts.Length;
+                bool hasUv = sUvs != null && sUvs.Length == sVerts.Length;
+
+                int subCount = Mathf.Min(srcMesh.subMeshCount, mats.Length);
+                for (int s = 0; s < subCount; s++)
+                {
+                    Material mat = mats[s];
+                    if (mat == null) continue;
+                    mat.enableInstancing = true;
+
+                    if (!matIndexMap.TryGetValue(mat, out int subIdx))
+                    {
+                        subIdx = matOrder.Count;
+                        matOrder.Add(mat);
+                        matIndexMap[mat] = subIdx;
+                        subTris.Add(new List<int>(512));
+                    }
+
+                    int vOffset = allVerts.Count;
+                    for (int v = 0; v < sVerts.Length; v++)
+                    {
+                        allVerts.Add(toRoot.MultiplyPoint3x4(sVerts[v]));
+                        allNormals.Add(hasNorm ? toRoot.MultiplyVector(sNorms[v]).normalized : Vector3.up);
+                        allUvs.Add(hasUv ? sUvs[v] : Vector2.zero);
+                    }
+
+                    int[] tris = srcMesh.GetTriangles(s);
+                    List<int> dstTris = subTris[subIdx];
+                    for (int t = 0; t < tris.Length; t++)
+                    {
+                        dstTris.Add(vOffset + tris[t]);
+                    }
+                }
+            }
+
+            Mesh combined = new Mesh { name = meshName };
+            if (allVerts.Count > 65000) combined.indexFormat = IndexFormat.UInt32;
+            combined.SetVertices(allVerts);
+            combined.SetNormals(allNormals);
+            combined.SetUVs(0, allUvs);
+            combined.subMeshCount = matOrder.Count;
+            for (int s = 0; s < matOrder.Count; s++)
+            {
+                combined.SetTriangles(subTris[s], s);
+            }
+            combined.RecalculateTangents();
+            combined.RecalculateBounds();
+
+            return new CombinedBoneAsset
+            {
+                Mesh = combined,
+                Materials = matOrder.ToArray()
+            };
+        }
+
+        /// <summary>
+        /// 每帧以 Graphics.DrawMeshInstanced 硬件实例化绘制全场 2,400+ 名 3D 雕塑步骑兵员（零 GameObject 开销）。
+        /// </summary>
+        public static void RenderInstancedArmy(IReadOnlyList<SoldierSnapshot> soldiers)
+        {
+            if (soldiers == null || soldiers.Count == 0) return;
+            EnsurePoseBakedLibrary();
+
+            for (int u = 0; u < 7; u++)
+            {
+                int coatCount = SarhuUnitRules.IsCavalry((UnitType)u) ? 4 : 1;
+                for (int c = 0; c < coatCount; c++)
+                {
+                    for (int p = 0; p < PoseCount; p++)
+                    {
+                        _poseMatrixBuckets[u, c, p].Clear();
+                    }
+                }
+            }
+
+            for (int i = 0; i < soldiers.Count; i++)
+            {
+                SoldierSnapshot s = soldiers[i];
+                int uIdx = (int)s.unitType;
+                if (uIdx < 0 || uIdx >= 7) continue;
+
+                bool isCav = SarhuUnitRules.IsCavalry(s.unitType);
+                int hash = s.id != null ? (s.id.GetHashCode() & 0x7FFFFFFF) : i;
+                int coatIdx = isCav ? (hash & 3) : 0;
+
+                float groundY = SarhuTerrainMath.SampleHeight(s.position.x, s.position.z);
+                Vector3 pos = new Vector3(s.position.x, groundY, s.position.z);
+                Quaternion yawRot = Quaternion.Euler(0f, s.facing * Mathf.Rad2Deg, 0f);
+                Quaternion finalRot;
+                int poseIdx;
+
+                bool isDead = !s.alive || s.anim == SoldierAnimState.Dead;
+                if (isDead)
+                {
+                    float rollSign = ((hash & 1) == 0) ? 1f : -1f;
+                    float pitchSign = ((hash & 2) == 0) ? 84f : -82f;
+                    Quaternion fallen = isCav
+                        ? Quaternion.Euler(0f, 0f, rollSign * 86f)
+                        : Quaternion.Euler(pitchSign, 0f, rollSign * 14f);
+                    finalRot = yawRot * fallen;
+                    pos.y += isCav ? 0.14f : 0.08f;
+                    poseIdx = 0;
+                }
+                else
+                {
+                    finalRot = yawRot;
+                    float phaseT = s.animTime + (hash % 29) * 0.037f;
+                    switch (s.anim)
+                    {
+                        case SoldierAnimState.Brace:
+                            poseIdx = 1;
+                            break;
+                        case SoldierAnimState.March:
+                        case SoldierAnimState.Rout:
+                            poseIdx = 2 + (Mathf.FloorToInt(phaseT * 4.5f) & 3);
+                            break;
+                        case SoldierAnimState.Charge:
+                            poseIdx = 6 + (Mathf.FloorToInt(phaseT * 5.5f) & 1);
+                            break;
+                        case SoldierAnimState.Melee:
+                            poseIdx = 8 + (Mathf.FloorToInt(phaseT * 3.8f) & 1);
+                            break;
+                        case SoldierAnimState.Aim:
+                        case SoldierAnimState.Fire:
+                            poseIdx = 10;
+                            break;
+                        case SoldierAnimState.Reload:
+                            poseIdx = 11;
+                            break;
+                        default:
+                            poseIdx = 0;
+                            break;
+                    }
+                }
+
+                float scaleVar = 0.96f + ((hash % 17) * 0.005f);
+                Matrix4x4 trs = Matrix4x4.TRS(pos, finalRot, new Vector3(scaleVar, scaleVar, scaleVar));
+                _poseMatrixBuckets[uIdx, coatIdx, poseIdx].Add(trs);
+            }
+
+            // 提交 GPU 硬件实例化批次（每批最多 1023 个实例）
+            for (int u = 0; u < 7; u++)
+            {
+                int coatCount = SarhuUnitRules.IsCavalry((UnitType)u) ? 4 : 1;
+                for (int c = 0; c < coatCount; c++)
+                {
+                    for (int p = 0; p < PoseCount; p++)
+                    {
+                        List<Matrix4x4> list = _poseMatrixBuckets[u, c, p];
+                        int total = list.Count;
+                        if (total == 0) continue;
+
+                        CombinedBoneAsset asset = _poseLibrary[u, c, p];
+                        if (asset == null || asset.Mesh == null || asset.Materials == null) continue;
+
+                        int subCount = Mathf.Min(asset.Mesh.subMeshCount, asset.Materials.Length);
+                        int offset = 0;
+                        while (offset < total)
+                        {
+                            int count = Mathf.Min(1023, total - offset);
+                            for (int k = 0; k < count; k++)
+                            {
+                                _instancedBatchBuffer[k] = list[offset + k];
+                            }
+
+                            for (int sub = 0; sub < subCount; sub++)
+                            {
+                                Material mat = asset.Materials[sub];
+                                if (mat == null) continue;
+                                Graphics.DrawMeshInstanced(
+                                    asset.Mesh,
+                                    sub,
+                                    mat,
+                                    _instancedBatchBuffer,
+                                    count,
+                                    null,
+                                    ShadowCastingMode.On,
+                                    true);
+                            }
+
+                            offset += count;
+                        }
+                    }
+                }
+            }
         }
 
         public static SarhuSoldierRig CreateSoldier(UnitType unitType, int variantSeed, Transform parent)
@@ -1079,6 +1497,33 @@ namespace SarhuCamp.Art
                 extRig.IsExternalPrefab = true;
                 extRig.ConfigureVariation(variantSeed, 1f, isCavalry);
                 return extRig;
+            }
+
+            // 2. 运行时 2400+ 人同屏模式：使用单节点姿态烘焙高分段 3D 雕塑网格（1 GameObject + 1 MeshRenderer/人，零子骨骼层级开销！）
+            if (!_isBakingPrototype)
+            {
+                EnsurePoseBakedLibrary();
+                GameObject bakedRoot = new GameObject($"Soldier_{unitType}_{variantSeed}");
+                if (parent != null) bakedRoot.transform.SetParent(parent, false);
+
+                float hScale = 0.965f + Hash01(variantSeed, 11) * 0.075f;
+                float wScale = 0.97f + Hash01(variantSeed, 23) * 0.06f;
+                bakedRoot.transform.localScale = new Vector3(wScale, hScale, wScale);
+
+                MeshFilter mf = bakedRoot.AddComponent<MeshFilter>();
+                MeshRenderer mr = bakedRoot.AddComponent<MeshRenderer>();
+                mr.shadowCastingMode = ShadowCastingMode.On;
+                mr.receiveShadows = true;
+
+                SarhuSoldierRig bakedRig = bakedRoot.AddComponent<SarhuSoldierRig>();
+                bakedRig.UnitType = unitType;
+                bakedRig.IsExternalPrefab = false;
+                bakedRig.IsBakedSingleMesh = true;
+                bakedRig.BakedMeshFilter = mf;
+                bakedRig.BakedMeshRenderer = mr;
+                bakedRig.ConfigureVariation(variantSeed, hScale, isCavalry);
+                AssignBakedPose(unitType, variantSeed, 0, mf, mr);
+                return bakedRig;
             }
 
             // 2. 构建雕塑级程序化骑/步分件士兵（刚性骨骼自动合批，绝不染色覆盖多材质！）

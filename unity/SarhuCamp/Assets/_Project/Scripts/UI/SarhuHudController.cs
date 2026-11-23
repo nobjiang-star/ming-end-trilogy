@@ -377,15 +377,15 @@ namespace SarhuCamp.UI
             rt.sizeDelta = new Vector2(-24f, 46f);
 
             // 左侧：标题徽印（304px）
-            var titleText = CreateText("TitleText", rt, "1619 萨尔浒 · 雪寒山河", 17, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            var titleText = CreateText("TitleText", rt, "1619 萨尔浒 · 浑河血战", 17, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
             SetRect(titleText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(12f, 0f), new Vector2(204f, 0f));
 
-            var sealBg = CreateSealBadge("PlayBadge", rt, ColMingRed, "审美变体 · 玩法改编", 11);
+            var sealBg = CreateSealBadge("PlayBadge", rt, ColMingRed, "真实地理 · 千人先锋", 11);
             SetRect(sealBg.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(218f, 0f), new Vector2(118f, 24f));
 
-            // 中段：我军(含骑兵)/初始、已撤、敌军、波次与时间
-            topStatsText = CreateText("TopStatsText", rt, "明 168/168(骑28) · 已撤 0 · 金 164 · 第1波 · 00:00", 13, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
-            SetRect(topStatsText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(342f, 0f), new Vector2(510f, 0f));
+            // 中段：先锋千人、半渡/南营、八旗敌军、斩敌与阶段
+            topStatsText = CreateText("TopStatsText", rt, "先锋 1000/1000 · 半渡/南营 240 · 八旗 520 · 斩敌 0 · 阶段二 · 00:00", 12, ColInk, TextAnchor.MiddleCenter, FontStyle.Bold);
+            SetRect(topStatsText.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(340f, 0f), new Vector2(534f, 0f));
 
             // 右侧：7 个克制刻本功能按钮
             var btnGroup = new GameObject("TopButtons").AddComponent<RectTransform>();
@@ -399,9 +399,9 @@ namespace SarhuCamp.UI
             hlg.childForceExpandWidth = true;
             hlg.childForceExpandHeight = true;
 
-            CreateActionButton("BtnFocusFords", btnGroup, "冰河渡口", 12, new Color(0.84f, 0.87f, 0.89f, 0.96f), ColJinIndigo, () => callbacks.onFocusFords?.Invoke());
-            CreateActionButton("BtnFocusCamp", btnGroup, "留营[F]", 12, ColPaperDim, ColInk, () => callbacks.onFocusCamp?.Invoke());
-            CreateActionButton("BtnFocusWithdraw", btnGroup, "撤离", 12, ColPaperDim, ColInk, () => callbacks.onFocusWithdraw?.Invoke());
+            CreateActionButton("BtnFocusFords", btnGroup, "浑河半渡", 12, new Color(0.84f, 0.87f, 0.89f, 0.96f), ColJinIndigo, () => callbacks.onFocusFords?.Invoke());
+            CreateActionButton("BtnFocusCamp", btnGroup, "先锋阵[F]", 12, ColPaperDim, ColInk, () => callbacks.onFocusCamp?.Invoke());
+            CreateActionButton("BtnFocusWithdraw", btnGroup, "萨尔浒营", 12, ColPaperDim, ColInk, () => callbacks.onFocusWithdraw?.Invoke());
             (inspectBtn, inspectBtnText) = CreateActionButton("BtnInspect", btnGroup, "审模[V]", 12, ColPaperDim, ColInk, () => callbacks.onToggleInspectMode?.Invoke());
             (_, muteBtnText) = CreateActionButton("BtnMute", btnGroup, "音效:开", 12, ColPaperDim, ColInk, () => callbacks.onToggleMute?.Invoke());
             (_, pauseBtnText) = CreateActionButton("BtnPause", btnGroup, "暂停", 12, ColPaperDim, ColInk, () => callbacks.onTogglePause?.Invoke());
@@ -416,7 +416,7 @@ namespace SarhuCamp.UI
         {
             var container = new GameObject("SquadQuickList").AddComponent<RectTransform>();
             container.SetParent(canvasRect, false);
-            SetRect(container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -62f), new Vector2(216f, 334f));
+            SetRect(container, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -62f), new Vector2(236f, 334f));
 
             var vlg = container.gameObject.AddComponent<VerticalLayoutGroup>();
             vlg.spacing = 3f;
@@ -428,7 +428,7 @@ namespace SarhuCamp.UI
             for (int i = 0; i < MaxMingCards; i++)
             {
                 var cardImg = CreatePanel($"SquadCard_{i + 1}", container, ColPaperCard);
-                cardImg.rectTransform.sizeDelta = new Vector2(216f, 34f);
+                cardImg.rectTransform.sizeDelta = new Vector2(236f, 34f);
                 var btn = cardImg.gameObject.AddComponent<Button>();
                 btn.targetGraphic = cardImg;
                 SetupButtonColors(btn);
@@ -445,13 +445,14 @@ namespace SarhuCamp.UI
                 var typeTxt = CreateText("TypeText", typeBg.rectTransform, "枪", 11, ColPaperSolid, TextAnchor.MiddleCenter, FontStyle.Bold);
                 StretchFill(typeTxt.rectTransform, 0f);
 
-                // [1..9] + 队名
+                // [1..9] + 队名（单行不换行）
                 var nameTxt = CreateText("Name", cardImg.rectTransform, $"[{i + 1}] 明军编队", 11, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
-                SetRect(nameTxt.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(33f, 0f), new Vector2(-106f, 0f));
+                nameTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
+                SetRect(nameTxt.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(33f, 0f), new Vector2(-108f, 0f));
 
-                // 人数（24/24）
-                var countTxt = CreateText("Count", cardImg.rectTransform, "24/24", 11, ColInkMuted, TextAnchor.MiddleRight, FontStyle.Bold);
-                SetRect(countTxt.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(-34f, 0f), new Vector2(42f, 0f));
+                // 人数（130/130）
+                var countTxt = CreateText("Count", cardImg.rectTransform, "130/130", 10, ColInkMuted, TextAnchor.MiddleRight, FontStyle.Bold);
+                SetRect(countTxt.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(-32f, 0f), new Vector2(48f, 0f));
 
                 // 单字秩序色标（稳/摇/危/溃/撤）
                 var badgeImg = CreateSolidImage("OrderBadge", cardImg.rectTransform, ColSteady);
@@ -616,7 +617,7 @@ namespace SarhuCamp.UI
             var header = CreateSolidImage("DispatchHeader", dispatchPanelRect, new Color(ColPaperDim.r, ColPaperDim.g, ColPaperDim.b, 0.95f));
             SetRect(header.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -6f), new Vector2(-12f, 28f));
 
-            var headerTitle = CreateText("DispatchTitle", header.rectTransform, "军情卷轴 · 雪寒冰河属【审美复原变体】 · 吉林崖仅作战报", 11, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
+            var headerTitle = CreateText("DispatchTitle", header.rectTransform, "军情卷轴 · 西路杜松军浑河血战 · 史实五阶段战报", 11, ColInk, TextAnchor.MiddleLeft, FontStyle.Bold);
             SetRect(headerTitle.rectTransform, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(6f, 0f), new Vector2(-56f, 0f));
 
             var (_, toggleTxt) = CreateActionButton("BtnToggleDispatch", header.rectTransform, "收卷", 11, ColPaper, ColBronze, ToggleDispatchCollapse);
@@ -916,12 +917,16 @@ namespace SarhuCamp.UI
 
             int mins = Mathf.FloorToInt(state.timeSec / 60f);
             int secs = Mathf.FloorToInt(state.timeSec % 60f);
-            int wave = Mathf.Max(1, state.waveIndex);
+            string stageTag = state.battleStage == 5 ? "阶段五·四面合围"
+                            : state.battleStage == 4 ? (state.nightTorchIntensity > 0.2f ? "阶段四·明兵举火" : "阶段四·狂风黄沙")
+                            : state.battleStage == 3 ? "阶段三·半渡受袭"
+                            : "阶段二·强渡浑河";
 
             topStatsText.text =
-                $"<color=#9D2B22>明 {state.mingAlive}/{state.mingInitial}(骑{mingCavAlive})</color> · " +
-                $"<color=#8C6B3F>已撤 {state.evacuatedSoldiers}</color> · " +
-                $"<color=#284666>金 {state.jinAlive}</color> · 第{wave}波 · {mins:00}:{secs:00}";
+                $"<color=#9D2B22>先锋 {state.mingAlive}/{state.mingInitial}</color> · " +
+                $"<color=#8C6B3F>半渡/南营 {state.halfCrossingAlive}</color> · " +
+                $"<color=#284666>八旗 {state.jinAlive}</color> · " +
+                $"<color=#9D2B22>斩敌 {state.jinKills}</color> · {stageTag} · {mins:00}:{secs:00}";
 
             inspectBtnText.text = inspectMode ? "退出审模" : "审模[V]";
             inspectBtn.GetComponent<Image>().color = inspectMode ? new Color(0.89f, 0.77f, 0.54f, 0.96f) : ColPaperDim;
@@ -936,7 +941,7 @@ namespace SarhuCamp.UI
             for (int i = 0; i < state.squads.Count && cardIdx < squadCards.Count; i++)
             {
                 SquadSnapshot sq = state.squads[i];
-                if (sq.faction != Faction.Ming) continue;
+                if (sq.faction != Faction.Ming || !sq.isVanguardPlayer) continue;
 
                 SquadCardWidgets w = squadCards[cardIdx];
                 w.squadId = sq.id;
@@ -1209,7 +1214,7 @@ namespace SarhuCamp.UI
                 outcomeBodyText.text = copy.body;
                 int mins = Mathf.FloorToInt(state.timeSec / 60f);
                 int secs = Mathf.FloorToInt(state.timeSec % 60f);
-                outcomeStatsText.text = $"撤出兵力：{state.evacuatedSoldiers} 人/骑（{state.evacuatedSquads} 队）  ·  尚在战场：{state.mingAlive}  ·  历时 {mins:00}:{secs:00}";
+                outcomeStatsText.text = $"先锋孤军坚守：{mins:00}:{secs:00}  ·  累计斩灭八旗：{state.jinKills} 人  ·  西路杜松军全军殉国";
                 outcomeHistoryText.text = copy.historicalNote;
                 outcomeOverlay.SetActive(true);
             }

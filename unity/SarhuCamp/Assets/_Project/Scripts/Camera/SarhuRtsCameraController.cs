@@ -101,11 +101,12 @@ namespace SarhuCamp.CameraRig
             if (inspectMode) SetInspectMode(false);
             ClearRightDragPreview();
 
-            float y = SarhuTerrainMath.SampleHeight(-18f, -10f);
-            camGoalTarget = new Vector3(-18f, y, -10f);
-            camGoalYaw = -0.62f;
-            camGoalPitch = 0.50f;
-            camGoalDist = 74f;
+            // 开场全景：俯瞰苏子河北岸界藩山吉林崖下杜松千人先锋大阵 (46, -12) 与浑河渡口
+            float y = SarhuTerrainMath.SampleHeight(46f, -12f);
+            camGoalTarget = new Vector3(46f, y, -12f);
+            camGoalYaw = 0.56f;
+            camGoalPitch = 0.52f;
+            camGoalDist = 86f;
 
             if (instant)
             {
@@ -121,33 +122,34 @@ namespace SarhuCamp.CameraRig
         {
             if (inspectMode) SetInspectMode(false);
             ClearRightDragPreview();
-            const float cx = -54f;
-            const float cz = 10f;
+            const float cx = 48f;
+            const float cz = -14f;
             camGoalTarget = new Vector3(cx, SarhuTerrainMath.SampleHeight(cx, cz), cz);
-            camGoalDist = 56f;
-            camGoalPitch = 0.75f;
+            camGoalDist = 72f;
+            camGoalPitch = 0.62f;
         }
 
         public void FocusFords()
         {
             if (inspectMode) SetInspectMode(false);
             ClearRightDragPreview();
-            const float fx = 22f;
-            const float fz = -14f;
+            const float fx = -8f;
+            const float fz = -36f;
             camGoalTarget = new Vector3(fx, SarhuTerrainMath.SampleHeight(fx, fz), fz);
-            camGoalDist = 72f;
-            camGoalPitch = 0.76f;
+            camGoalDist = 78f;
+            camGoalPitch = 0.68f;
         }
 
         public void FocusWithdraw()
         {
             if (inspectMode) SetInspectMode(false);
             ClearRightDragPreview();
-            const float wx = -112f;
-            const float wz = 86f;
+            // 聚焦浑河南岸萨尔浒山大营 (-68, 92)
+            const float wx = -68f;
+            const float wz = 92f;
             camGoalTarget = new Vector3(wx, SarhuTerrainMath.SampleHeight(wx, wz), wz);
-            camGoalDist = 66f;
-            camGoalPitch = 0.78f;
+            camGoalDist = 70f;
+            camGoalPitch = 0.68f;
         }
 
         public void NavigateTo(float worldX, float worldZ)

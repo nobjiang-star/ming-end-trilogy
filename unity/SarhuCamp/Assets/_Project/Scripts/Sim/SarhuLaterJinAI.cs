@@ -117,19 +117,21 @@ namespace SarhuCamp.Sim
         }
 
         /// <summary>
-        /// 开局部署于河东的 6 支后金多兵种编队（18+16+14+18+16+14 = 96 人/骑，分波压向北南双渡口）。
+        /// 开局部署的后金八旗初始 6 支大军（90+85+80+85+80+100 = 520 人/骑）：
+        /// - 两旗精锐（正白旗、镶白旗）据守界藩山吉林崖高坡正面压制杜松过河千人先锋；
+        /// - 六旗前锋（镶黄旗铁骑、正黄旗巴牙喇、正红旗铁骑、镶红旗弓兵）直扑浑河/苏子河渡口半渡明军与南岸萨尔浒山大营！
         /// </summary>
         public static readonly JinSquadSpawnSpec[] InitialJinSquads =
         {
             new JinSquadSpawnSpec
             {
                 id = "jin-arch-1",
-                name = "后金左翼弓步甲队",
+                name = "正白旗 · 吉林崖守军弓营",
                 unitType = UnitType.LaterJinArcher,
-                count = 18,
-                spawnX = 44f,
-                spawnZ = -58f,
-                facing = -1.45f,
+                count = 90,
+                spawnX = 104f,
+                spawnZ = -48f,
+                facing = -1.57f,
                 role = JinTacticalRole.FrontHarass,
                 activationDelaySec = 0f,
                 waveIndex = 1
@@ -137,88 +139,88 @@ namespace SarhuCamp.Sim
             new JinSquadSpawnSpec
             {
                 id = "jin-heavy-1",
-                name = "后金北渡重甲先锋",
+                name = "镶白旗 · 界藩城巴牙喇",
                 unitType = UnitType.LaterJinHeavyMelee,
-                count = 16,
-                spawnX = 34f,
-                spawnZ = -52f,
-                facing = -1.50f,
+                count = 85,
+                spawnX = 96f,
+                spawnZ = -12f,
+                facing = -1.57f,
                 role = JinTacticalRole.NorthPressure,
-                activationDelaySec = 2f,
+                activationDelaySec = 1f,
                 waveIndex = 1
             },
             new JinSquadSpawnSpec
             {
                 id = "jin-cav-1",
-                name = "后金北翼游骑甲队",
+                name = "镶黄旗 · 浑河截渡铁骑",
                 unitType = UnitType.LaterJinCavalry,
-                count = 14,
-                spawnX = 58f,
-                spawnZ = -88f,
-                facing = -1.25f,
+                count = 80,
+                spawnX = -16f,
+                spawnZ = -84f,
+                facing = 0.25f,
                 role = JinTacticalRole.FlankEnvelop,
-                activationDelaySec = 5f,
-                waveIndex = 1
-            },
-            new JinSquadSpawnSpec
-            {
-                id = "jin-arch-2",
-                name = "后金中路林缘弓队",
-                unitType = UnitType.LaterJinArcher,
-                count = 18,
-                spawnX = 76f,
-                spawnZ = -6f,
-                facing = -1.55f,
-                role = JinTacticalRole.FrontHarass,
-                activationDelaySec = 8f,
+                activationDelaySec = 2f,
                 waveIndex = 1
             },
             new JinSquadSpawnSpec
             {
                 id = "jin-heavy-2",
-                name = "后金南渡重甲先锋",
+                name = "正黄旗 · 巴牙喇破阵重步",
                 unitType = UnitType.LaterJinHeavyMelee,
-                count = 16,
-                spawnX = 82f,
-                spawnZ = 46f,
-                facing = -1.60f,
+                count = 85,
+                spawnX = 98f,
+                spawnZ = 22f,
+                facing = -1.62f,
                 role = JinTacticalRole.EastFlank,
-                activationDelaySec = 12f,
+                activationDelaySec = 3f,
                 waveIndex = 1
             },
             new JinSquadSpawnSpec
             {
                 id = "jin-cav-2",
-                name = "后金南翼游骑甲队",
+                name = "正红旗 · 苏子河截渡铁骑",
                 unitType = UnitType.LaterJinCavalry,
-                count = 14,
-                spawnX = 92f,
-                spawnZ = 74f,
-                facing = -1.80f,
+                count = 80,
+                spawnX = -4f,
+                spawnZ = 86f,
+                facing = -0.15f,
                 role = JinTacticalRole.FlankEnvelop,
-                activationDelaySec = 15f,
+                activationDelaySec = 4f,
+                waveIndex = 1
+            },
+            new JinSquadSpawnSpec
+            {
+                id = "jin-arch-2",
+                name = "镶红旗 · 萨尔浒攻坚弓营",
+                unitType = UnitType.LaterJinArcher,
+                count = 100,
+                spawnX = -42f,
+                spawnZ = 108f,
+                facing = -1.10f,
+                role = JinTacticalRole.FrontHarass,
+                activationDelaySec = 2f,
                 waveIndex = 1
             }
         };
 
         /// <summary>
-        /// 第 2 波（45s，+34 人）与第 3 波（85s，+34 人/骑，含北山口奇袭骑队），总计 10 支 = 164 人/骑。
+        /// 第 2 波（42s 午后狂风起沙，+320 人）与第 3 波（75s 入夜明兵举火、六旗北渡苏子河四面合围，+320 人/骑），后金总计 1,160 人/骑。
         /// </summary>
         private static readonly ScheduledReinforcement[] ReinforcementWaves =
         {
             new ScheduledReinforcement
             {
-                triggerTimeSec = 45f,
+                triggerTimeSec = 42f,
                 waveIndex = 2,
                 spec = new JinSquadSpawnSpec
                 {
                     id = "jin-arch-3",
-                    name = "后金河东增援弓队",
+                    name = "镶蓝旗 · 狂风压阵弓营",
                     unitType = UnitType.LaterJinArcher,
-                    count = 18,
-                    spawnX = 108f,
-                    spawnZ = -72f,
-                    facing = -1.45f,
+                    count = 160,
+                    spawnX = 114f,
+                    spawnZ = -68f,
+                    facing = -1.52f,
                     role = JinTacticalRole.NorthPressure,
                     activationDelaySec = 0f,
                     waveIndex = 2
@@ -226,17 +228,17 @@ namespace SarhuCamp.Sim
             },
             new ScheduledReinforcement
             {
-                triggerTimeSec = 45f,
+                triggerTimeSec = 42f,
                 waveIndex = 2,
                 spec = new JinSquadSpawnSpec
                 {
                     id = "jin-heavy-3",
-                    name = "后金中渡攻坚重步",
+                    name = "正蓝旗 · 巴牙喇重甲先锋",
                     unitType = UnitType.LaterJinHeavyMelee,
-                    count = 16,
-                    spawnX = 114f,
-                    spawnZ = 14f,
-                    facing = -1.58f,
+                    count = 160,
+                    spawnX = 112f,
+                    spawnZ = 34f,
+                    facing = -1.65f,
                     role = JinTacticalRole.EastFlank,
                     activationDelaySec = 0f,
                     waveIndex = 2
@@ -244,17 +246,17 @@ namespace SarhuCamp.Sim
             },
             new ScheduledReinforcement
             {
-                triggerTimeSec = 85f,
+                triggerTimeSec = 75f,
                 waveIndex = 3,
                 spec = new JinSquadSpawnSpec
                 {
                     id = "jin-cav-3",
-                    name = "后金北山口奇袭骑队",
+                    name = "正黄旗 · 汗王北渡合围铁骑",
                     unitType = UnitType.LaterJinCavalry,
-                    count = 16,
-                    spawnX = -18f,
-                    spawnZ = -138f,
-                    facing = 3.00f,
+                    count = 160,
+                    spawnX = -12f,
+                    spawnZ = -48f,
+                    facing = 1.45f,
                     role = JinTacticalRole.PursuitCutoff,
                     activationDelaySec = 0f,
                     waveIndex = 3
@@ -262,17 +264,17 @@ namespace SarhuCamp.Sim
             },
             new ScheduledReinforcement
             {
-                triggerTimeSec = 85f,
+                triggerTimeSec = 75f,
                 waveIndex = 3,
                 spec = new JinSquadSpawnSpec
                 {
                     id = "jin-arch-4",
-                    name = "后金南林截击弓步",
+                    name = "正红旗 · 夜战暗射合围营",
                     unitType = UnitType.LaterJinArcher,
-                    count = 18,
-                    spawnX = 105f,
-                    spawnZ = 86f,
-                    facing = -1.85f,
+                    count = 160,
+                    spawnX = -6f,
+                    spawnZ = 52f,
+                    facing = 1.25f,
                     role = JinTacticalRole.FlankEnvelop,
                     activationDelaySec = 0f,
                     waveIndex = 3

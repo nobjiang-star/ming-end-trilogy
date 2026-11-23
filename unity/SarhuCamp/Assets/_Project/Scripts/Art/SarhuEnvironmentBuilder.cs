@@ -53,16 +53,57 @@ namespace SarhuCamp.Art
             public float Phase;
         }
 
-        internal readonly List<AnimatedFlag> Flags = new List<AnimatedFlag>(4);
+        internal readonly List<AnimatedFlag> Flags = new List<AnimatedFlag>(8);
         internal readonly List<DriftingIceFloe> IceFloes = new List<DriftingIceFloe>(48);
-        internal readonly List<CampfireGlow> Campfires = new List<CampfireGlow>(4);
+        internal readonly List<CampfireGlow> Campfires = new List<CampfireGlow>(12);
 
         internal Material WithdrawalRibbonMaterial;
         internal Material IcyRiverMaterial;
         internal MeshCollider TerrainCollider;
 
         private float _time;
+        private float _windSand;
+        private float _nightTorch;
         private static readonly int BaseMapStId = Shader.PropertyToID("_BaseMap_ST");
+
+        /// <summary>
+        /// 依据 ADR-021 阶段推进实时切换天光与环境雾：
+        /// 阶段二/三：初春冰河斜阳 -> 阶段四前半（午后狂风起沙，黄沙蔽日）-> 阶段四后半/阶段五（入夜明兵举火，南岸萨尔浒山大营火光冲天）
+        /// </summary>
+        public void ApplyStageAtmosphere(int battleStage, float windSandIntensity, float nightTorchIntensity)
+        {
+            _windSand = Mathf.Clamp01(windSandIntensity);
+            _nightTorch = Mathf.Clamp01(nightTorchIntensity);
+
+            Light mainSun = RenderSettings.sun;
+            if (mainSun != null)
+            {
+                Color dayColor = new Color(0.95f, 0.91f, 0.85f);
+                Color sandColor = new Color(0.88f, 0.71f, 0.45f);
+                Color nightColor = new Color(0.26f, 0.34f, 0.50f);
+
+                Color c = Color.Lerp(dayColor, sandColor, _windSand);
+                c = Color.Lerp(c, nightColor, _nightTorch * 0.85f);
+                mainSun.color = c;
+                mainSun.intensity = Mathf.Lerp(Mathf.Lerp(2.15f, 1.55f, _windSand), 0.62f, _nightTorch);
+            }
+
+            Color skyDay = new Color(0.55f, 0.64f, 0.76f);
+            Color skySand = new Color(0.68f, 0.57f, 0.40f);
+            Color skyNight = new Color(0.15f, 0.19f, 0.28f);
+            RenderSettings.ambientSkyColor = Color.Lerp(Color.Lerp(skyDay, skySand, _windSand), skyNight, _nightTorch);
+
+            Color eqDay = new Color(0.46f, 0.51f, 0.58f);
+            Color eqSand = new Color(0.58f, 0.48f, 0.34f);
+            Color eqNight = new Color(0.18f, 0.16f, 0.20f);
+            RenderSettings.ambientEquatorColor = Color.Lerp(Color.Lerp(eqDay, eqSand, _windSand), eqNight, _nightTorch);
+
+            Color fogDay = new Color(0.70f, 0.76f, 0.82f);
+            Color fogSand = new Color(0.75f, 0.63f, 0.44f);
+            Color fogNight = new Color(0.14f, 0.16f, 0.22f);
+            RenderSettings.fogColor = Color.Lerp(Color.Lerp(fogDay, fogSand, _windSand), fogNight, _nightTorch);
+            RenderSettings.fogDensity = Mathf.Lerp(Mathf.Lerp(0.0020f, 0.0042f, _windSand), 0.0032f, _nightTorch);
+        }
 
         private void Update()
         {
@@ -139,14 +180,18 @@ namespace SarhuCamp.Art
                 flag.Mesh.RecalculateNormals();
             }
 
-            // 5. 4 堆留营篝火暖橙微光呼吸
+            // 5. 留营篝火与入夜「明兵举火 / 南岸萨尔浒大营火光冲天」动态照明
             Camera cam = Camera.main;
+            float nightBoost = 1f + _nightTorch * 2.8f + _windSand * 0.45f;
             for (int i = 0; i < Campfires.Count; i++)
             {
                 CampfireGlow cf = Campfires[i];
-                float flicker = 0.85f + 0.16f * Mathf.Sin(_time * 8.3f + cf.Phase) + 0.09f * Mathf.Sin(_time * 19.7f + cf.Phase * 2.1f);
+                float flicker = (0.85f + 0.16f * Mathf.Sin(_time * 8.3f + cf.Phase) + 0.09f * Mathf.Sin(_time * 19.7f + cf.Phase * 2.1f)) * nightBoost;
                 if (cf.PointLight != null)
+                {
                     cf.PointLight.intensity = cf.BaseIntensity * flicker;
+                    cf.PointLight.range = Mathf.Lerp(14f, 28f, _nightTorch);
+                }
                 if (cf.EmberQuad != null)
                 {
                     float s = 0.95f * flicker;
@@ -162,27 +207,33 @@ namespace SarhuCamp.Art
     /// </summary>
     public static class SarhuEnvironmentBuilder
     {
-        // 明军 9 支出生点严格避让表（所有帐幕与大道具距其均 >= 11.5m）
+        // 明军北岸千人先锋战阵 + 半渡渡口 + 南岸萨尔浒山留营避让点
         private static readonly Vector2[] MingSpawnAvoidCenters =
         {
-            new Vector2(-34f, -4f),
-            new Vector2(-31f, 24f),
-            new Vector2(-76f, 30f),
-            new Vector2(-46f, 2f),
-            new Vector2(-22f, 16f),
-            new Vector2(-16f, -42f),
-            new Vector2(-16f, 12f),
-            new Vector2(-54f, -28f),
-            new Vector2(-48f, 48f),
+            new Vector2(64f, -36f),
+            new Vector2(66f, -12f),
+            new Vector2(64f, 14f),
+            new Vector2(46f, -26f),
+            new Vector2(46f, 4f),
+            new Vector2(30f, -22f),
+            new Vector2(30f, 6f),
+            new Vector2(44f, -54f),
+            new Vector2(44f, 34f),
+            new Vector2(-68f, 92f),
+            new Vector2(-58f, -48f),
         };
 
-        // 4 堆营地篝火固定世界坐标（与 VFX 炊烟对齐）
+        // 8 处战场火光点（南岸萨尔浒山大营 4 处冲天火光 + 北岸杜松千人先锋阵地 3 处火把 + 河西滞留车营 1 处）
         public static readonly Vector2[] CampfirePositions =
         {
-            SarhuWorld.CampCenter + new Vector2(-14f, -4f),
-            SarhuWorld.CampCenter + new Vector2(-2f, -12f),
-            SarhuWorld.CampCenter + new Vector2(4f, 11f),
-            SarhuWorld.OutpostCenter + new Vector2(-5f, -3f),
+            SarhuWorld.CampCenter + new Vector2(-12f, -4f),
+            SarhuWorld.CampCenter + new Vector2(-2f, -11f),
+            SarhuWorld.CampCenter + new Vector2(6f, 10f),
+            SarhuWorld.CampCenter + new Vector2(14f, -2f),
+            SarhuWorld.VanguardCenter + new Vector2(-14f, -10f),
+            SarhuWorld.VanguardCenter + new Vector2(-12f, 12f),
+            SarhuWorld.VanguardCenter + new Vector2(8f, -2f),
+            SarhuWorld.StrandedWagonsCenter + new Vector2(4f, 4f),
         };
 
         public static SarhuEnvironmentController Build(Transform root)
@@ -200,9 +251,10 @@ namespace SarhuCamp.Art
             // 3. 蜿蜒半封冻冰河、双渡口碎石通道与渡口标桩、不规则岸冰冰架、44 块漂流浮冰
             BuildIcyRiverAndIceFloes(envGo.transform, ctrl);
 
-            // 4. 扩建留营（r=34 原木栅 + 营口拒马 + 9 雪顶帐幕 + 粮草堆 + 4 篝火 + 4 军旗）+ 北渡前哨鹿砦拒马阵
+            // 4. 南岸萨尔浒山大营 + 河西岸滞留重型车营 + 北岸界藩山吉林崖要塞 + 杜松先锋大旗
             BuildCampPalisadeAndOutpostAbatis(envGo.transform);
             BuildCampTentsSuppliesAndCampfires(envGo.transform, ctrl);
+            BuildJilinCliffAndStrandedWagons(envGo.transform);
             BuildAnimatedMingBanners(envGo.transform, ctrl);
 
             // 5. 360 株分批雪林、190 块陡坡花岗岩、1400 簇露雪枯草、540m 崇山峻岭雪峰环
@@ -581,6 +633,63 @@ namespace SarhuCamp.Art
             Material fordFlagMat = SarhuTextureFactory.CreateLitMaterial(
                 "FordMarkerCloth_URP", new Color(0.84f, 0.74f, 0.44f), SarhuTextureFactory.CanvasTentAlbedo, null, 0f, 0f, 0.18f, true, Vector2.one);
             CreateBatchedObject("RiverFordGuideFlags", riverRoot.transform, postCloth.ToMesh("FordGuideFlags"), fordFlagMat, false);
+
+            // E. 浑河向西流往抚顺方向的西支主干河道水面（与苏子河交汇呈真实 T/Y 形水系，分隔西北岸滞留车营与西南岸萨尔浒山）
+            const int wLenSegs = 96;
+            const int wCrossSegs = 4;
+            var wVerts = new Vector3[(wLenSegs + 1) * (wCrossSegs + 1)];
+            var wUvs = new Vector2[wVerts.Length];
+            var wTris = new int[wLenSegs * wCrossSegs * 6];
+            float joinCenterX = SarhuTerrainMath.SampleRiverCenterX(SarhuWorld.HunWestRiverZ);
+
+            for (int ix = 0; ix <= wLenSegs; ix++)
+            {
+                float u = (float)ix / wLenSegs;
+                float wx = Mathf.Lerp(-182f, joinCenterX + 2f, u);
+                float cz = SarhuTerrainMath.SampleHunWestRiverCenterZ(wx);
+                float westFord = Mathf.Exp(-Mathf.Pow((wx - (-64f)) / 11f, 2f));
+                float hw = (SarhuTerrainMath.SampleHunWestRiverHalfWidth(wx) + 2.6f) * (1f - 0.16f * westFord);
+                float waterY = SarhuWorld.WaterLevel - 0.10f * westFord;
+
+                for (int iz = 0; iz <= wCrossSegs; iz++)
+                {
+                    float vz = (float)iz / wCrossSegs;
+                    float wz = cz + (vz * 2f - 1f) * hw;
+                    int idx = ix * (wCrossSegs + 1) + iz;
+                    wVerts[idx] = new Vector3(wx, waterY, wz);
+                    wUvs[idx] = new Vector2(vz, u * 0.6f);
+                }
+            }
+
+            int wti = 0;
+            int wStride = wCrossSegs + 1;
+            for (int ix = 0; ix < wLenSegs; ix++)
+            {
+                for (int iz = 0; iz < wCrossSegs; iz++)
+                {
+                    int a = ix * wStride + iz;
+                    int b = a + 1;
+                    int c = a + wStride;
+                    int d = c + 1;
+                    wTris[wti++] = a; wTris[wti++] = b; wTris[wti++] = c;
+                    wTris[wti++] = b; wTris[wti++] = d; wTris[wti++] = c;
+                }
+            }
+
+            Mesh westWaterMesh = new Mesh { name = "HunWestBranchWaterMesh" };
+            westWaterMesh.SetVertices(wVerts);
+            westWaterMesh.SetUVs(0, wUvs);
+            westWaterMesh.SetTriangles(wTris, 0);
+            westWaterMesh.RecalculateNormals();
+            westWaterMesh.RecalculateTangents();
+
+            GameObject westWaterGo = new GameObject("HunWestBranchWater");
+            westWaterGo.transform.SetParent(riverRoot.transform, false);
+            westWaterGo.AddComponent<MeshFilter>().sharedMesh = westWaterMesh;
+            MeshRenderer wwmr = westWaterGo.AddComponent<MeshRenderer>();
+            wwmr.sharedMaterial = waterMat;
+            wwmr.shadowCastingMode = ShadowCastingMode.Off;
+            wwmr.receiveShadows = true;
         }
 
         private static Mesh BuildIceFloePolygonMesh(int sides, float radius, float thickness, int seed)
@@ -1037,17 +1146,77 @@ namespace SarhuCamp.Art
         }
 
         // ------------------------------------------------------------------
-        // 4C. 4 面随风顶点波动的暗朱红军旗（3 面留营 + 1 面北渡前哨）
         // ------------------------------------------------------------------
+        // 4C. 界藩山吉林崖筑城要塞 + 河西岸滞留重型车营偏厢车 + 军旗
+        // ------------------------------------------------------------------
+
+        private static void BuildJilinCliffAndStrandedWagons(Transform parent)
+        {
+            var wood = new MeshBatchBuilder();
+            var iron = new MeshBatchBuilder();
+            var rock = new MeshBatchBuilder();
+            int seed = 161904;
+
+            // 1. 河西岸滞留未渡的明军重型车营（8 辆双轮偏厢战车/炮车拥塞于浑河西岸渡口后方 (-58, -48)）
+            Vector2 wagonCenter = SarhuWorld.StrandedWagonsCenter;
+            for (int w = 0; w < 8; w++)
+            {
+                float wx = wagonCenter.x + (w % 3 - 1) * 8.5f + (Hash01(seed++, 11) - 0.5f) * 2.5f;
+                float wz = wagonCenter.y + (w / 3 - 1) * 7.5f + (Hash01(seed++, 17) - 0.5f) * 2.5f;
+                float wy = SarhuTerrainMath.SampleHeight(wx, wz);
+                Quaternion rot = Quaternion.Euler(0f, 75f + (Hash01(seed++, 23) - 0.5f) * 32f, 0f);
+                Vector3 pos = new Vector3(wx, wy, wz);
+
+                // 偏厢车木箱底盘与护板
+                AddCylinderSegment(wood, pos + rot * new Vector3(-0.9f, 0.65f, -1.5f), pos + rot * new Vector3(-0.9f, 0.65f, 1.8f), 0.08f, 6);
+                AddCylinderSegment(wood, pos + rot * new Vector3(0.9f, 0.65f, -1.5f), pos + rot * new Vector3(0.9f, 0.65f, 1.8f), 0.08f, 6);
+                AddQuad(wood,
+                    pos + rot * new Vector3(-0.95f, 1.55f, -1.3f),
+                    pos + rot * new Vector3(-0.95f, 1.55f, 1.3f),
+                    pos + rot * new Vector3(-0.95f, 0.65f, 1.3f),
+                    pos + rot * new Vector3(-0.95f, 0.65f, -1.3f), false);
+                AddQuad(wood,
+                    pos + rot * new Vector3(0.95f, 1.55f, 1.3f),
+                    pos + rot * new Vector3(0.95f, 1.55f, -1.3f),
+                    pos + rot * new Vector3(0.95f, 0.65f, -1.3f),
+                    pos + rot * new Vector3(0.95f, 0.65f, 1.3f), false);
+
+                // 重炮炮管滞留车上（佛郎机/大将军炮滞留河西未能过河）
+                AddTaperedSegment(iron, pos + rot * new Vector3(0f, 1.15f, -0.6f), pos + rot * new Vector3(0f, 1.28f, 1.45f), 0.14f, 0.10f, 8);
+            }
+
+            // 2. 苏子河东北岸 · 界藩山吉林崖要塞筑城石木胸墙 (132, -64)
+            Vector2 cliff = SarhuWorld.JilinCliffCenter;
+            for (int i = 0; i < 28; i++)
+            {
+                float ang = Mathf.Lerp(1.65f, 3.85f, (float)i / 27f); // 面向西南侧杜松过河先锋的半环高崖防线
+                float r = 24f + (Hash01(seed++, 31) - 0.5f) * 2.2f;
+                float cx = cliff.x + Mathf.Cos(ang) * r;
+                float cz = cliff.y + Mathf.Sin(ang) * r;
+                float cy = SarhuTerrainMath.SampleHeight(cx, cz);
+
+                AddSharpenedLog(wood, new Vector3(cx, cy - 0.4f, cz), Quaternion.Euler(8f, -ang * Mathf.Rad2Deg, 0f), 0.15f, 3.1f);
+                if (i % 2 == 0)
+                {
+                    AddFacetedRock(rock, new Vector3(cx, cy + 0.45f, cz), Quaternion.Euler(0f, i * 25f, 0f), new Vector3(1.6f, 1.1f, 1.4f), ref seed);
+                }
+            }
+
+            CreateBatchedObject("HistoricalWagonsAndJilinPalisade", parent, wood.ToMesh("WagonsAndJilinWood"), SarhuTextureFactory.GetWoodBarkMaterial(), true);
+            CreateBatchedObject("StrandedWagonCannonsIron", parent, iron.ToMesh("StrandedCannonIron"), SarhuTextureFactory.GetDarkIronMaterial(), true);
+            CreateBatchedObject("JilinCliffFortressRocks", parent, rock.ToMesh("JilinFortressRocks"), SarhuTextureFactory.GetRockMaterial(), true);
+        }
 
         private static void BuildAnimatedMingBanners(Transform parent, SarhuEnvironmentController ctrl)
         {
             var bannerCoords = new (Vector2 pos, float poleH, float yaw, float phase)[]
             {
-                (SarhuWorld.CampCenter + new Vector2(-3.5f,  4.0f), 6.8f, 38f, 0.0f), // 留营中军大旗
-                (SarhuWorld.CampCenter + new Vector2(18.0f, -6.5f), 5.6f, 44f, 1.4f), // 留营东营口旗
-                (SarhuWorld.CampCenter + new Vector2(-18.5f, 14.5f), 5.5f, 32f, 2.7f), // 留营西坡旗
-                (SarhuWorld.OutpostCenter + new Vector2(1.5f, -4.0f), 5.9f, 40f, 4.1f), // 北渡前哨军旗
+                (SarhuWorld.VanguardCenter + new Vector2(-6.0f,  0.0f), 7.2f, 82f, 0.0f), // 北岸杜松过河千人先锋帅旗
+                (SarhuWorld.VanguardCenter + new Vector2(10.0f, -28.0f), 6.0f, 76f, 1.1f), // 北岸王宣骑营左翼旗
+                (SarhuWorld.VanguardCenter + new Vector2(10.0f,  24.0f), 6.0f, 88f, 2.2f), // 北岸赵梦麟骑营右翼旗
+                (SarhuWorld.CampCenter + new Vector2(-3.5f,  4.0f), 6.8f, 38f, 3.1f),     // 南岸萨尔浒山大营中军旗
+                (SarhuWorld.CampCenter + new Vector2(18.0f, -6.5f), 5.6f, 44f, 4.2f),     // 南岸萨尔浒山大营东旗
+                (SarhuWorld.StrandedWagonsCenter + new Vector2(2.5f, 2.0f), 5.8f, 65f, 5.1f), // 河西滞留车营军旗
             };
 
             for (int i = 0; i < bannerCoords.Length; i++)
