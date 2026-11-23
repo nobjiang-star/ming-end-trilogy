@@ -4,6 +4,8 @@
 
 **当前方向（ADR-024）**：用户确认停止 Unity 开发，网页工程 `prototype/sarhu-camp-3d/` 为唯一开发主线。Unity 工程保留作历史参考。
 
+**Demo 优先（ADR-026，2026-11-23 20:34）**：先把第一关打磨成完整 Demo，冻结新关卡与剧情扩展。方案见 [docs/design/Demo画面与手感优化方案-v1.md](./docs/design/Demo画面与手感优化方案-v1.md)（待用户审）。
+
 ## 已核实
 
 - GitHub 个人账户 `nobjiang-star` 下的私有仓库：https://github.com/nobjiang-star/ming-end-trilogy 。创建时为空库（无 README / gitignore / license），不是组织库，也不是公开库。
