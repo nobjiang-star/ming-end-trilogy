@@ -26,7 +26,7 @@
 
 ## 当前阶段
 
-- **唯一活跃开发主线（ADR-024，2026-11-23 起）**：用户确认停止 Unity 开发，当前唯一开发主线为 WebGL2 / Three.js 网页工程 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)；原 Unity 6 工程 [unity/SarhuCamp/](./unity/SarhuCamp/)（曾完成 M1 / M2-Grand / ADR-021 垂直切片）保留作历史参考。
-- **Demo 优先路线（ADR-026 ~ ADR-028，2026-11-23 ~ 24）**：先将现有第一关（西路杜松军浑河—苏子河口血战）打磨成 8–12 分钟完整 Demo，在此之前冻结新战役关卡、新兵种与剧情扩展（优化方案见 [docs/design/Demo画面与手感优化方案-v1.md](./docs/design/Demo画面与手感优化方案-v1.md)）。
-- **最新进展（截至 2026-11-24）**：已完成 **第 0–2 阶段**（固定对比机位与 `?bench=1`、程序化 IBL/高度雾/三层远山/GTAO+ACES+SMAA、军阵分件 PBR/多变体/Morph 动画/无铠战马 4 毛色与缩校燕尾认旗/主旗），验收详情见 [docs/qa/阶段0与阶段1验收报告-2026-11-23.md](./docs/qa/阶段0与阶段1验收报告-2026-11-23.md) 与 [docs/qa/阶段2验收报告-2026-11-23.md](./docs/qa/阶段2验收报告-2026-11-23.md)，总进度看板见 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)。
+- **唯一活跃及后续开发主线（ADR-024 / ADR-036）**：唯一活跃开发与后续迭代工程为 WebGL2 / Three.js 网页版 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)；原 `unity/SarhuCamp/` 目录已按 ADR-036 从当前工作树移除，历史记录留存于 Git 提交。
+- **Demo 优先路线（ADR-026 ~ ADR-035）**：先将第一关（西路杜松军浑河—苏子河口 30 分钟慢速拉锯）及独立演武校场新手训练场打磨成完整 Demo，在此之前冻结新战役关卡、新兵种与剧情扩展（优化方案见 [docs/design/Demo画面与手感优化方案-v1.md](./docs/design/Demo画面与手感优化方案-v1.md) 与 [docs/design/第一关综合重设计方案-Gemini-v2.md](./docs/design/第一关综合重设计方案-Gemini-v2.md)）。
+- **最新进展（截至 2026-11-24）**：已完成 **第 0–2 阶段、ADR-029 性能止血与可玩性重塑、ADR-031 音效重构、ADR-033 30 分钟包 A 物理重构、ADR-035 独立新手演武校场地图、ADR-036 移除 Unity 工程目录**，当前进展详见 [STATUS.md](./STATUS.md) 与 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)。
 - **仍未锁定的正式版边界**：游戏正式名称（`ming-end-trilogy` 仅为工作名）、系列三部或五部规模、Steam 正式版最低/推荐硬件配置、预算工期、正式版约 500 人口径与炮兵可操性。

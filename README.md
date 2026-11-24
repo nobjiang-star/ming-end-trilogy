@@ -8,13 +8,13 @@
 
 这是一项以 **Steam 上架** 为目标的游戏开发工作。总体规划为 **明末三部曲**：用明末历史背景做一组相关作品。三部曲是推荐路线，**系列规模（是否扩为五部）尚未锁定**。
 
-用户已确认：**首作为萨尔浒之战**，关卡取其战役中的战斗，首张切片为 **「萨尔浒山留营受攻」**。目前已完成 **M1 Unity 6（`6000.6.10f1` + URP 3D）正式垂直切片**（见 [unity/SarhuCamp/](./unity/SarhuCamp/) 与 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)），前期 WebGL2 3D 原型保留于 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/) 作对照。
+用户已确认：**首作为萨尔浒之战**，当前开发主线为网页版 [prototype/sarhu-camp-3d/](./prototype/sarhu-camp-3d/)（WebGL2 / Three.js 实战 Demo，含第一关浑河—苏子河口血战与独立演武校场新手训练场，见 [docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)）。原 Unity 6 工程已按 ADR-036 从工作树移出（历史记录留存于 Git 提交），后续版本继续基于网页端开发。
 
 ## 当前文档
 
 - **总开发进度与里程碑**：[docs/开发进度与里程碑.md](./docs/开发进度与里程碑.md)（最直观总览）
 - **跨应用接手入口**：[START_HERE.md](./START_HERE.md)（先读）、[AGENTS.md](./AGENTS.md)（操作规范）、[docs/handoff/状态与交接.md](./docs/handoff/状态与交接.md)
-- **Unity 6 正式工程说明**：[unity/SarhuCamp/README.md](./unity/SarhuCamp/README.md)
+- **网页主线工程说明**：[prototype/sarhu-camp-3d/README.md](./prototype/sarhu-camp-3d/README.md)
 - 状态：[STATUS.md](./STATUS.md)
 - 设计：[docs/design/README.md](./docs/design/README.md)
 - 史顾策划与来源限制：[docs/history/README.md](./docs/history/README.md)
@@ -27,7 +27,7 @@
 
 ## 当前边界（已定与未定项摘要）
 
-- **已确认技术与切片范围**（ADR-017/018）：首张切片已启用明军少量火绳枪占位（含白灰硝烟与齐射音效）；正式开发引擎已锁定 **Unity 6 (`6000.6.10f1`) + URP 3D**（目标 Steam Desktop）。
+- **已确认技术与切片范围**（ADR-024 / ADR-026 / ADR-035 / ADR-036）：唯一活跃及后续开发主线为网页版 **WebGL2 / Three.js（`prototype/sarhu-camp-3d/`）**，优先打磨第一关浑河—苏子河口血战 Demo 与独立演武校场训练场（原 Unity 6 工程已按 ADR-036 移出目录树、仅留存于 Git 历史）。
 
 以下事项仍未锁定，不得当作已拍板的全部范围：
 

@@ -19,6 +19,7 @@ id_ed25519
 # Local tool / editor state
 .idea/
 .vscode/
+.workbuddy/
 *.swp
 *.swo
 .DS_Store
