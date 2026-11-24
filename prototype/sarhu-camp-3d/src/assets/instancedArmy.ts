@@ -15,7 +15,11 @@ import {
   UNIT_TYPE_TO_INDEX,
   decodeAlive,
   decodeAnimIndex,
+  decodeFaction,
+  decodeHitFlash,
   decodeUnitTypeIndex,
+  decodeUpperYawRad,
+  decodeWeaponState,
   type SoldierRenderBuffer,
 } from '../engine/renderBuffer';
 import {
@@ -28,6 +32,8 @@ import {
 } from '../shared/contracts';
 import type { AssetTextureSet } from './textures';
 import {
+  MELEE_CYCLE_SEC,
+  MELEE_TIME_STOPS,
   createSoldierRig,
   updateSoldierRig,
   type ArmyPbrTag,
@@ -45,8 +51,8 @@ const UNIT_TYPES: readonly UnitType[] = [
 ];
 
 const VARIANT_COUNT = 2;
-const ACTION_BUCKETS = 4; // 0=stand, 1=move(4f), 2=melee(3f), 3=brace/charge(3f)/ranged(3f)
-const BUCKET_COUNT = UNIT_TYPES.length * VARIANT_COUNT * ACTION_BUCKETS; // 56
+const ACTION_BUCKETS = 6; // 0..5 按兵种角色化动作桶（84 批次）
+const BUCKET_COUNT = UNIT_TYPES.length * VARIANT_COUNT * ACTION_BUCKETS; // 84
 const INITIAL_BUCKET_CAPACITY = 512;
 const INITIAL_SHADOW_CAPACITY = 1024;
 
@@ -181,6 +187,7 @@ function buildSnapshotForAnim(
   animTime: number,
   speedRatio = 0,
   inMelee = false,
+  weaponState: 0 | 1 = 0,
 ): SoldierSnapshot {
   return {
     id: 'bake',
@@ -201,6 +208,7 @@ function buildSnapshotForAnim(
     inFord: false,
     speedRatio,
     hitRecoil: 0,
+    weaponState,
   };
 }
 
@@ -229,9 +237,13 @@ function bakeRigToMergedGeometry(
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+    let upperBodyZone = 0;
     let p: THREE.Object3D | null = obj.parent;
     while (p) {
       if (!p.visible) return;
+      if (upperBodyZone === 0 && typeof p.userData?.upperBodyZone === 'number') {
+        upperBodyZone = p.userData.upperBodyZone as number;
+      }
       p = p.parent;
     }
 
@@ -321,7 +333,7 @@ function bakeRigToMergedGeometry(
     const count = posAttr.count;
     const colors = new Float32Array(count * 3);
     const roughMetal = new Float32Array(count * 2);
-    const partMask = new Float32Array(count * 3);
+    const partMask = new Float32Array(count * 4);
     const swaySpan = Math.max(0.4, maxHeight - 0.35);
 
     for (let v = 0; v < count; v++) {
@@ -329,7 +341,7 @@ function bakeRigToMergedGeometry(
       normVec.fromBufferAttribute(normAttr, v).normalize();
       normAttr.setXYZ(v, normVec.x, normVec.y, normVec.z);
 
-      const heightAo = 0.76 + 0.24 * Math.max(0, Math.min(1, posVec.y / maxHeight));
+      const heightAo = 0.74 + 0.26 * Math.max(0, Math.min(1, posVec.y / maxHeight));
       const skyMicroAo = 0.88 + 0.12 * Math.max(0, Math.min(1, normVec.y * 0.5 + 0.5));
       const ao = heightAo * skyMicroAo;
       colors[v * 3] = meshColor.r * ao;
@@ -340,14 +352,15 @@ function bakeRigToMergedGeometry(
       roughMetal[v * 2 + 1] = metal;
 
       const swayW = Math.max(0, Math.min(1, (posVec.y - 0.35) / swaySpan));
-      partMask[v * 3] = teamMask;
-      partMask[v * 3 + 1] = horseMask;
-      partMask[v * 3 + 2] = swayW;
+      partMask[v * 4] = teamMask;
+      partMask[v * 4 + 1] = horseMask;
+      partMask[v * 4 + 2] = swayW;
+      partMask[v * 4 + 3] = horseMask > 0.5 ? 0 : upperBodyZone;
     }
 
     workingGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     workingGeo.setAttribute('aRoughMetal', new THREE.BufferAttribute(roughMetal, 2));
-    workingGeo.setAttribute('aPartMask', new THREE.BufferAttribute(partMask, 3));
+    workingGeo.setAttribute('aPartMask', new THREE.BufferAttribute(partMask, 4));
     parts.push(workingGeo);
   });
 
@@ -399,47 +412,126 @@ function buildActionBucketFrames(unitType: UnitType, actionIdx: number): Soldier
   const isCav = isCavalryUnit(unitType);
   const ranged = isRangedUnit(unitType);
 
-  if (actionIdx === 0) {
-    return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false)];
-  }
-  if (actionIdx === 1) {
-    const freq = isCav ? 7.2 : 6.6;
-    const period = (Math.PI * 2) / freq;
-    const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 4; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'march', (k / 4) * period, 1.0, false));
+  // 后金八旗弓骑兵专属 6 桶（奔马驰射拉弓 / 奔马驰射撒放 / 拔刀冲锋 / 伏鞍斜劈）
+  if (unitType === 'laterjin_cavalry') {
+    const gallopPeriod = (Math.PI * 2) / 10.5;
+    switch (actionIdx) {
+      case 0:
+        return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false, 0)];
+      case 1: {
+        const frames: SoldierSnapshot[] = [];
+        for (let k = 0; k < 4; k++) {
+          frames.push(buildSnapshotForAnim(unitType, 'aim', (k / 4) * gallopPeriod, 1.15, false, 0));
+        }
+        return frames;
+      }
+      case 2: {
+        return [
+          buildSnapshotForAnim(unitType, 'fire', 0.04, 1.15, false, 0),
+          buildSnapshotForAnim(unitType, 'fire', 0.25 * gallopPeriod, 1.15, false, 0),
+          buildSnapshotForAnim(unitType, 'reload', 0.5 * gallopPeriod, 1.15, false, 0),
+          buildSnapshotForAnim(unitType, 'reload', 0.75 * gallopPeriod, 1.15, false, 0),
+        ];
+      }
+      case 3: {
+        const frames: SoldierSnapshot[] = [];
+        for (let k = 0; k < 4; k++) {
+          frames.push(buildSnapshotForAnim(unitType, 'charge', (k / 4) * gallopPeriod, 1.45, false, 1));
+        }
+        return frames;
+      }
+      case 4:
+        return MELEE_TIME_STOPS.map((stop) =>
+          buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0.85, true, 1),
+        );
+      default: {
+        const frames: SoldierSnapshot[] = [];
+        for (let k = 0; k < 4; k++) {
+          frames.push(buildSnapshotForAnim(unitType, 'rout', (k / 4) * gallopPeriod, 1.35, false, 0));
+        }
+        return frames;
+      }
     }
-    return frames;
-  }
-  if (actionIdx === 2) {
-    const period = (Math.PI * 2) / 5.8;
-    const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 3; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'melee', (k / 3) * period, 0, true));
-    }
-    return frames;
   }
 
-  if (ranged) {
-    return [
-      buildSnapshotForAnim(unitType, 'aim', 0.2, 0, false),
-      buildSnapshotForAnim(unitType, 'fire', 0.05, 0, false),
-      buildSnapshotForAnim(unitType, 'reload', 0.35, 0, false),
-    ];
-  }
+  // 明军辽东骑兵 6 桶
   if (unitType === 'ming_cavalry') {
-    const period = (Math.PI * 2) / 10.5;
-    const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 3; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'charge', (k / 3) * period, 1.25, false));
+    const trotPeriod = (Math.PI * 2) / 7.2;
+    const gallopPeriod = (Math.PI * 2) / 10.5;
+    switch (actionIdx) {
+      case 0:
+        return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false)];
+      case 1:
+        return [0, 1, 2, 3].map((k) =>
+          buildSnapshotForAnim(unitType, 'march', (k / 4) * trotPeriod, 1.0, false),
+        );
+      case 2:
+        return MELEE_TIME_STOPS.map((stop) =>
+          buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0.75, true),
+        );
+      case 3:
+        return [0, 1, 2, 3].map((k) =>
+          buildSnapshotForAnim(unitType, 'charge', (k / 4) * gallopPeriod, 1.35, false),
+        );
+      case 4:
+        return [
+          buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false),
+          buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false),
+        ];
+      default:
+        return [0, 1, 2, 3].map((k) =>
+          buildSnapshotForAnim(unitType, 'rout', (k / 4) * gallopPeriod, 1.3, false),
+        );
     }
-    return frames;
   }
-  return [buildSnapshotForAnim(unitType, 'brace', 0.2, 0, false)];
+
+  // 步兵（远程 / 近战）通用 6 桶
+  const walkPeriod = (Math.PI * 2) / 6.6;
+  const runPeriod = (Math.PI * 2) / 11.2;
+  switch (actionIdx) {
+    case 0:
+      return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false)];
+    case 1:
+      return [0, 1, 2, 3].map((k) =>
+        buildSnapshotForAnim(unitType, 'march', (k / 4) * walkPeriod, 1.0, false),
+      );
+    case 2: {
+      const ws: 0 | 1 = unitType === 'laterjin_archer' ? 1 : 0;
+      return MELEE_TIME_STOPS.map((stop) =>
+        buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0, true, ws),
+      );
+    }
+    case 3:
+      if (ranged) {
+        return [
+          buildSnapshotForAnim(unitType, 'aim', 0.2, 0, false, 0),
+          buildSnapshotForAnim(unitType, 'fire', 0.05, 0, false, 0),
+          buildSnapshotForAnim(unitType, 'reload', 0.35, 0, false, 0),
+        ];
+      }
+      return [
+        buildSnapshotForAnim(unitType, 'brace', 0.2, 0, false),
+        buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false),
+      ];
+    case 4:
+      if (ranged) {
+        return [
+          buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, 0),
+          buildSnapshotForAnim(unitType, 'draw_saber', 0.15, 0, false, 0),
+        ];
+      }
+      return [0, 1, 2, 3].map((k) =>
+        buildSnapshotForAnim(unitType, 'charge', (k / 4) * runPeriod, 1.2, false),
+      );
+    default:
+      return [0, 1, 2, 3].map((k) =>
+        buildSnapshotForAnim(unitType, 'rout', (k / 4) * runPeriod, isCav ? 1.3 : 1.25, false),
+      );
+  }
 }
 
 /**
- * 7 兵种 × 2 变体 × 4 动作桶 = 56 批次分材质硬件实例化大军团渲染器
+ * 7 兵种 × 2 变体 × 6 动作桶 = 84 批次分材质硬件实例化大军团渲染器
  */
 export class InstancedArmyRenderer {
   public readonly group = new THREE.Group();
@@ -452,9 +544,13 @@ export class InstancedArmyRenderer {
 
   private readonly buckets: THREE.InstancedMesh[] = new Array(BUCKET_COUNT);
   private readonly bucketInstAttrs: THREE.InstancedBufferAttribute[] = new Array(BUCKET_COUNT);
+  private readonly bucketInstAttrs2: THREE.InstancedBufferAttribute[] = new Array(BUCKET_COUNT);
   private readonly bucketMorphCounts = new Int32Array(BUCKET_COUNT);
   private readonly bucketCounts = new Int32Array(BUCKET_COUNT);
   private readonly bucketCapacities = new Int32Array(BUCKET_COUNT).fill(INITIAL_BUCKET_CAPACITY);
+  private readonly morphInfluencePool: number[][] = Array.from({ length: 8 }, (_, len) =>
+    new Array<number>(len).fill(0),
+  );
   private castShadowEnabled = false;
   private readonly initColor = new THREE.Color(1, 1, 1);
   private readonly initMat = new THREE.Matrix4();
@@ -487,7 +583,6 @@ export class InstancedArmyRenderer {
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpScale = new THREE.Vector3(1, 1, 1);
   private readonly tmpColor = new THREE.Color();
-  private readonly morphScratch = new Float32Array(8);
   private readonly morphDummy = { morphTargetInfluences: [] as number[] };
 
   constructor(textures: AssetTextureSet) {
@@ -526,7 +621,7 @@ export class InstancedArmyRenderer {
     this.shadowMesh.setMatrixAt(0, this.initMat);
     this.shadowMesh.count = 0;
     this.group.add(this.shadowMesh);
-    this.sharedMaterial.customProgramCacheKey = () => 'sarhu_army_pbr_v2';
+    this.sharedMaterial.customProgramCacheKey = () => 'sarhu_army_pbr_v3';
     this.sharedMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.shaderUniforms.uTime;
       shader.uniforms.uDetailMap = this.shaderUniforms.uDetailMap;
@@ -536,13 +631,27 @@ export class InstancedArmyRenderer {
           '#include <color_pars_vertex>',
           `#include <color_pars_vertex>
 attribute vec2 aRoughMetal;
-attribute vec3 aPartMask;
+attribute vec4 aPartMask;
 attribute vec4 aInstParams;
+attribute vec3 aInstParams2;
 uniform float uTime;
 varying vec3 vLocalPos;
 varying vec2 vRoughMetal;
-varying vec3 vPartMask;
-varying vec4 vInstParams;`,
+varying vec4 vPartMask;
+varying vec4 vInstParams;
+varying vec3 vInstParams2;`,
+        )
+        .replace(
+          '#include <beginnormal_vertex>',
+          `#include <beginnormal_vertex>
+if (aPartMask.w > 0.5 && abs(aInstParams2.x) > 0.01) {
+  float cN = cos(aInstParams2.x);
+  float sN = sin(aInstParams2.x);
+  float nx = objectNormal.x * cN + objectNormal.z * sN;
+  float nz = -objectNormal.x * sN + objectNormal.z * cN;
+  objectNormal.x = nx;
+  objectNormal.z = nz;
+}`,
         )
         .replace(
           '#include <morphtarget_vertex>',
@@ -551,6 +660,18 @@ vLocalPos = transformed;
 vRoughMetal = aRoughMetal;
 vPartMask = aPartMask;
 vInstParams = aInstParams;
+vInstParams2 = aInstParams2;
+if (aPartMask.w > 0.5 && abs(aInstParams2.x) > 0.01) {
+  float cY = cos(aInstParams2.x);
+  float sY = sin(aInstParams2.x);
+  vec3 pivot = aPartMask.w > 1.5 ? vec3(0.0, 1.52, -0.02) : vec3(0.0, 0.94, 0.0);
+  vec3 rel = transformed - pivot;
+  transformed.x = pivot.x + rel.x * cY + rel.z * sY;
+  transformed.z = pivot.z - rel.x * sY + rel.z * cY;
+}
+if (aInstParams2.y > 0.05) {
+  transformed.y *= 1.0 - min(0.06, aInstParams2.y * 0.045);
+}
 if (aInstParams.w > 0.001) {
   float breathPhase = aInstParams.w * 6.2831853 + uTime * 2.1;
   float sway = sin(breathPhase) * aPartMask.z;
@@ -567,8 +688,9 @@ if (aInstParams.w > 0.001) {
 uniform sampler2D uDetailMap;
 varying vec3 vLocalPos;
 varying vec2 vRoughMetal;
-varying vec3 vPartMask;
+varying vec4 vPartMask;
 varying vec4 vInstParams;
+varying vec3 vInstParams2;
 
 vec3 sarhuHueRotate(vec3 col, float angle) {
   const vec3 k = vec3(0.57735027);
@@ -614,6 +736,17 @@ roughnessFactor = clamp(vRoughMetal.x + roughMod, 0.18, 0.98);`,
           '#include <metalnessmap_fragment>',
           `#include <metalnessmap_fragment>
 metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `float fresnel = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.2);
+vec3 rimTint = mix(vec3(0.76, 0.72, 0.66), vec3(0.84, 0.78, 0.60), step(0.5, vInstParams2.z));
+float rimStrength = mix(0.18, 0.22, step(0.5, vInstParams2.z));
+outgoingLight += rimTint * fresnel * rimStrength * (0.55 + 0.45 * vRoughMetal.y);
+if (vInstParams2.y > 0.05) {
+  outgoingLight += vec3(0.24, 0.21, 0.18) * clamp(vInstParams2.y, 0.0, 1.0);
+}
+#include <opaque_fragment>`,
         );
     };
 
@@ -637,6 +770,13 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
           instParams.setUsage(THREE.DynamicDrawUsage);
           geo.setAttribute('aInstParams', instParams);
 
+          const instParams2 = new THREE.InstancedBufferAttribute(
+            new Float32Array(INITIAL_BUCKET_CAPACITY * 3),
+            3,
+          );
+          instParams2.setUsage(THREE.DynamicDrawUsage);
+          geo.setAttribute('aInstParams2', instParams2);
+
           const instMesh = new THREE.InstancedMesh(
             geo,
             this.sharedMaterial,
@@ -652,7 +792,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
 
           // 在 count=0 之前预分配完整 capacity 高度的 morphTexture
           if (morphCount > 0) {
-            this.morphDummy.morphTargetInfluences = new Array<number>(morphCount).fill(0);
+            this.morphDummy.morphTargetInfluences = this.getMorphInfluenceBuf(morphCount);
             instMesh.setMorphAt(0, this.morphDummy as unknown as THREE.Mesh);
             if (instMesh.morphTexture) instMesh.morphTexture.needsUpdate = true;
           }
@@ -660,6 +800,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
 
           this.buckets[bIdx] = instMesh;
           this.bucketInstAttrs[bIdx] = instParams;
+          this.bucketInstAttrs2[bIdx] = instParams2;
           this.bucketMorphCounts[bIdx] = morphCount;
           this.group.add(instMesh);
         }
@@ -667,9 +808,21 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     }
   }
 
+  private getMorphInfluenceBuf(morphCount: number): number[] {
+    let pool = this.morphInfluencePool[morphCount];
+    if (!pool) {
+      pool = new Array<number>(morphCount).fill(0);
+      this.morphInfluencePool[morphCount] = pool;
+    } else {
+      pool.fill(0);
+    }
+    return pool;
+  }
+
   private growBucket(bIdx: number, minCapacity: number): THREE.InstancedMesh {
     const oldMesh = this.buckets[bIdx];
     const oldAttr = this.bucketInstAttrs[bIdx];
+    const oldAttr2 = this.bucketInstAttrs2[bIdx];
     const morphCount = this.bucketMorphCounts[bIdx];
     const curCap = this.bucketCapacities[bIdx];
     const nextCap = Math.max(curCap * 2, minCapacity + 128);
@@ -679,12 +832,18 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
 
     const copyCount = Math.min(this.bucketCounts[bIdx], curCap);
     const nextParamsArr = new Float32Array(nextCap * 4);
+    const nextParams2Arr = new Float32Array(nextCap * 3);
     if (copyCount > 0) {
       nextParamsArr.set((oldAttr.array as Float32Array).subarray(0, copyCount * 4));
+      nextParams2Arr.set((oldAttr2.array as Float32Array).subarray(0, copyCount * 3));
     }
     const nextAttr = new THREE.InstancedBufferAttribute(nextParamsArr, 4);
     nextAttr.setUsage(THREE.DynamicDrawUsage);
     oldMesh.geometry.setAttribute('aInstParams', nextAttr);
+
+    const nextAttr2 = new THREE.InstancedBufferAttribute(nextParams2Arr, 3);
+    nextAttr2.setUsage(THREE.DynamicDrawUsage);
+    oldMesh.geometry.setAttribute('aInstParams2', nextAttr2);
 
     const newMesh = new THREE.InstancedMesh(oldMesh.geometry, this.sharedMaterial, nextCap);
     newMesh.name = oldMesh.name;
@@ -707,7 +866,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     if (newMesh.instanceColor) newMesh.instanceColor.needsUpdate = true;
 
     if (morphCount > 0) {
-      this.morphDummy.morphTargetInfluences = new Array<number>(morphCount).fill(0);
+      this.morphDummy.morphTargetInfluences = this.getMorphInfluenceBuf(morphCount);
       newMesh.setMorphAt(0, this.morphDummy as unknown as THREE.Mesh);
       if (copyCount > 0 && oldMesh.morphTexture && newMesh.morphTexture) {
         const stride = morphCount + 1;
@@ -723,6 +882,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     oldMesh.dispose();
     this.buckets[bIdx] = newMesh;
     this.bucketInstAttrs[bIdx] = nextAttr;
+    this.bucketInstAttrs2[bIdx] = nextAttr2;
     this.bucketCapacities[bIdx] = nextCap;
     this.group.add(newMesh);
     return newMesh;
@@ -791,13 +951,39 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     const f1 = (f0 + 1) % frameCount;
     const frac = fFloat - Math.floor(fFloat);
 
-    for (let i = 0; i < morphCount; i++) this.morphScratch[i] = 0;
-    if (f0 > 0 && f0 - 1 < morphCount) this.morphScratch[f0 - 1] = 1 - frac;
-    if (f1 > 0 && f1 - 1 < morphCount) this.morphScratch[f1 - 1] = frac;
+    const inf = this.getMorphInfluenceBuf(morphCount);
+    if (f0 > 0 && f0 - 1 < morphCount) inf[f0 - 1] = 1 - frac;
+    if (f1 > 0 && f1 - 1 < morphCount) inf[f1 - 1] = frac;
 
-    const inf = this.morphDummy.morphTargetInfluences;
-    inf.length = morphCount;
-    for (let i = 0; i < morphCount; i++) inf[i] = this.morphScratch[i];
+    this.morphDummy.morphTargetInfluences = inf;
+    mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+  }
+
+  private setNonUniformCyclicMorph(
+    mesh: THREE.InstancedMesh,
+    writeIdx: number,
+    morphCount: number,
+    timeStops: readonly number[],
+    phaseSec: number,
+    periodSec: number,
+  ): void {
+    if (morphCount <= 0) return;
+    const u = (((phaseSec / periodSec) % 1) + 1) % 1;
+    const lastSeg = timeStops.length - 2;
+    let k = 0;
+    while (k < lastSeg && u >= timeStops[k + 1]) {
+      k++;
+    }
+    const t0 = timeStops[k];
+    const t1 = timeStops[k + 1];
+    const span = Math.max(1e-4, t1 - t0);
+    const alpha = Math.max(0, Math.min(1, (u - t0) / span));
+
+    const inf = this.getMorphInfluenceBuf(morphCount);
+    if (k > 0 && k - 1 < morphCount) inf[k - 1] = 1 - alpha;
+    if (k < morphCount) inf[k] = alpha;
+
+    this.morphDummy.morphTargetInfluences = inf;
     mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
   }
 
@@ -824,6 +1010,10 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     uIdx: number,
     animIdx: number,
     alive: boolean,
+    isLaterJin: boolean,
+    weaponState: 0 | 1,
+    upperYawRad: number,
+    hitFlash: boolean,
     safeDt: number,
     doCull: boolean,
     shadowWriteIdx: number,
@@ -857,6 +1047,8 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     }
 
     const isCav = uIdx === 3 || uIdx === 6;
+    const isJinCav = uIdx === 6;
+    const isMingCav = uIdx === 3;
     const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6;
     const hash2 = (Math.imul(hash ^ 0x9e3779b9, 2246822519) >>> 0) & 0x7fffffff;
 
@@ -911,28 +1103,103 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
       const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
       this.tmpColor.setRGB(tone, tone * (1 - recoil * 0.08), tone * (1 - recoil * 0.12));
 
-      switch (animIdx) {
-        case 1: // march
-        case 8: // rout
-          actionIdx = 1;
-          break;
-        case 3: // melee
-          actionIdx = 2;
-          break;
-        case 4: // aim
-        case 5: // fire
-        case 6: // reload
-          actionIdx = ranged ? 3 : 0;
-          break;
-        case 7: // charge
-          actionIdx = uIdx === 3 ? 3 : 1;
-          break;
-        case 2: // brace
-          actionIdx = !isCav && !ranged ? 3 : 0;
-          break;
-        default:
-          actionIdx = 0;
-          break;
+      if (isJinCav) {
+        switch (animIdx) {
+          case 8: // rout
+            actionIdx = 5;
+            break;
+          case 3: // melee (saber)
+            actionIdx = 4;
+            break;
+          case 7: // charge (raised saber)
+            actionIdx = 3;
+            break;
+          case 11: // draw_saber
+            actionIdx = weaponState === 1 ? 3 : 1;
+            break;
+          case 5: // fire (mounted archery)
+          case 6: // reload
+            actionIdx = 2;
+            break;
+          case 4: // aim (mounted archery)
+          case 1: // march (trotting/running with bow ready or saber)
+            actionIdx = weaponState === 1 ? 3 : 1;
+            break;
+          case 10: // hit_stagger
+            actionIdx = weaponState === 1 ? 3 : 5;
+            break;
+          default:
+            actionIdx = 0;
+            break;
+        }
+      } else if (isMingCav) {
+        switch (animIdx) {
+          case 1:
+            actionIdx = 1;
+            break;
+          case 3:
+            actionIdx = 2;
+            break;
+          case 7:
+            actionIdx = 3;
+            break;
+          case 10:
+            actionIdx = 4;
+            break;
+          case 8:
+            actionIdx = 5;
+            break;
+          default:
+            actionIdx = 0;
+            break;
+        }
+      } else if (ranged) {
+        switch (animIdx) {
+          case 1:
+          case 7:
+            actionIdx = 1;
+            break;
+          case 3:
+            actionIdx = 2;
+            break;
+          case 4:
+          case 5:
+          case 6:
+            actionIdx = 3;
+            break;
+          case 10:
+          case 11:
+            actionIdx = 4;
+            break;
+          case 8:
+            actionIdx = 5;
+            break;
+          default:
+            actionIdx = 0;
+            break;
+        }
+      } else {
+        switch (animIdx) {
+          case 1:
+            actionIdx = 1;
+            break;
+          case 3:
+            actionIdx = 2;
+            break;
+          case 2:
+          case 10:
+            actionIdx = 3;
+            break;
+          case 7:
+            actionIdx = 4;
+            break;
+          case 8:
+            actionIdx = 5;
+            break;
+          default:
+            actionIdx = 0;
+            break;
+        }
       }
     }
 
@@ -956,53 +1223,98 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     pArr[pBase + 2] = horseVar;
     pArr[pBase + 3] = instPhase;
 
+    const pArr2 = this.bucketInstAttrs2[bIdx].array as Float32Array;
+    const pBase2 = writeIdx * 3;
+    const twistRad = !isDead && Math.abs(upperYawRad) > 0.01 ? upperYawRad : 0;
+    pArr2[pBase2] = twistRad;
+    pArr2[pBase2 + 1] = !isDead && (hitFlash || hitRecoilRaw > 0.65) ? 1.0 : 0.0;
+    pArr2[pBase2 + 2] = isLaterJin ? 1.0 : 0.0;
+
     const morphCount = this.bucketMorphCounts[bIdx];
     if (morphCount > 0) {
       const phaseOffset = (hash % 97) * 0.031;
-      if (actionIdx === 1) {
-        const freq = isCav ? 7.2 : 6.6;
-        const speedScale = animIdx === 8 || animIdx === 7 ? 1.45 : 1.0;
-        this.setCyclicMorph(
-          mesh,
-          writeIdx,
-          morphCount,
-          4,
-          (animTime + phaseOffset) * speedScale,
-          (Math.PI * 2) / freq,
-        );
-      } else if (actionIdx === 2) {
-        this.setCyclicMorph(
-          mesh,
-          writeIdx,
-          morphCount,
-          3,
-          animTime + phaseOffset,
-          (Math.PI * 2) / 5.8,
-        );
-      } else if (actionIdx === 3) {
-        if (uIdx === 3) {
+      if (isJinCav) {
+        if (actionIdx === 4) {
+          this.setNonUniformCyclicMorph(
+            mesh,
+            writeIdx,
+            morphCount,
+            MELEE_TIME_STOPS,
+            animTime + phaseOffset,
+            MELEE_CYCLE_SEC,
+          );
+        } else {
+          const period = (Math.PI * 2) / 10.5;
+          const speedScale = actionIdx === 3 || actionIdx === 5 ? 1.1 : 1.0;
           this.setCyclicMorph(
             mesh,
             writeIdx,
             morphCount,
-            3,
+            4,
+            (animTime + phaseOffset) * speedScale,
+            period,
+          );
+        }
+      } else if (actionIdx === 2) {
+        this.setNonUniformCyclicMorph(
+          mesh,
+          writeIdx,
+          morphCount,
+          MELEE_TIME_STOPS,
+          animTime + phaseOffset,
+          MELEE_CYCLE_SEC,
+        );
+      } else if (actionIdx === 1 || actionIdx === 4 || actionIdx === 5) {
+        if (ranged && actionIdx === 4) {
+          const inf = this.getMorphInfluenceBuf(morphCount);
+          inf[0] = animIdx === 11 ? 1 : 0;
+          this.morphDummy.morphTargetInfluences = inf;
+          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+        } else if (isMingCav && actionIdx === 4) {
+          const inf = this.getMorphInfluenceBuf(morphCount);
+          inf[0] = animIdx === 10 ? 0 : 1;
+          this.morphDummy.morphTargetInfluences = inf;
+          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+        } else {
+          const freq = isCav
+            ? actionIdx === 5
+              ? 10.5
+              : 7.2
+            : actionIdx === 4 || actionIdx === 5
+              ? 11.2
+              : 6.6;
+          this.setCyclicMorph(
+            mesh,
+            writeIdx,
+            morphCount,
+            4,
+            animTime + phaseOffset,
+            (Math.PI * 2) / freq,
+          );
+        }
+      } else if (actionIdx === 3) {
+        if (isMingCav) {
+          this.setCyclicMorph(
+            mesh,
+            writeIdx,
+            morphCount,
+            4,
             animTime + phaseOffset,
             (Math.PI * 2) / 10.5,
           );
         } else if (ranged) {
-          const inf = this.morphDummy.morphTargetInfluences;
-          inf.length = morphCount;
+          const inf = this.getMorphInfluenceBuf(morphCount);
           if (animIdx === 5) {
-            const recoil = Math.exp(-((animTime % 0.65) * 9.5));
-            inf[0] = recoil;
-            if (morphCount > 1) inf[1] = 0;
-          } else if (animIdx === 6) {
-            inf[0] = 0;
-            if (morphCount > 1) inf[1] = 1;
-          } else {
-            inf[0] = 0;
-            if (morphCount > 1) inf[1] = 0;
+            inf[0] = Math.exp(-((animTime % 0.65) * 9.5));
+          } else if (animIdx === 6 && morphCount > 1) {
+            inf[1] = 1;
           }
+          this.morphDummy.morphTargetInfluences = inf;
+          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+        } else {
+          const inf = this.getMorphInfluenceBuf(morphCount);
+          inf[0] = animIdx === 10 ? 1 : 0;
+          this.morphDummy.morphTargetInfluences = inf;
           mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
         }
       }
@@ -1050,6 +1362,12 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
         pAttr.clearUpdateRanges();
         pAttr.addUpdateRange(0, count * 4);
         pAttr.needsUpdate = true;
+
+        const pAttr2 = this.bucketInstAttrs2[b];
+        pAttr2.clearUpdateRanges();
+        pAttr2.addUpdateRange(0, count * 3);
+        pAttr2.needsUpdate = true;
+
         if (mesh.morphTexture) mesh.morphTexture.needsUpdate = true;
       }
     }
@@ -1097,6 +1415,10 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
         decodeUnitTypeIndex(fl),
         decodeAnimIndex(fl),
         decodeAlive(fl),
+        decodeFaction(fl) === 'laterjin',
+        decodeWeaponState(fl),
+        decodeUpperYawRad(fl),
+        decodeHitFlash(fl),
         safeDt,
         doCull,
         shadowWriteIdx,
@@ -1132,6 +1454,10 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
         UNIT_TYPE_TO_INDEX[s.unitType],
         ANIM_STATE_TO_INDEX[s.anim],
         s.alive,
+        s.faction === 'laterjin',
+        s.weaponState ?? 0,
+        s.upperYawRad ?? 0,
+        s.hitFlash ?? false,
         safeDt,
         doCull,
         shadowWriteIdx,

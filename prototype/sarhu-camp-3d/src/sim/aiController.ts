@@ -31,7 +31,12 @@ export type JinAiMode =
   | 'VOLLEY_PRESSURE'
   | 'MELEE_CHARGE'
   | 'FLANK_MANEUVER'
-  | 'PURSUIT_CUTOFF';
+  | 'PURSUIT_CUTOFF'
+  | 'SKIRMISH_ORBIT'
+  | 'PARTHIAN_KITE'
+  | 'FLANK_HARASS'
+  | 'SABER_CHARGE'
+  | 'DISENGAGE_REGROUP';
 
 export interface AiSquadView {
   id: string;
@@ -52,6 +57,8 @@ export interface AiSquadView {
   onWithdrawalPath: boolean;
   meleeRatio: number;
   isVanguardPlayer?: boolean;
+  quiverRatio?: number;
+  meleeBoggedSec?: number;
 }
 
 export interface JinSquadSpawnSpec {
@@ -76,6 +83,8 @@ export interface AiSquadDirective {
   facing: number;
   preferMelee: boolean;
   targetSquadId: string | null;
+  weaponMode?: 0 | 1;
+  orbitSpeedMul?: number;
 }
 
 export interface AiUpdateResult {
@@ -92,6 +101,9 @@ interface JinSquadMemory {
   spawnZ: number;
   volleysFired: number;
   chargeCommitTimer: number;
+  cavStateTimer: number;
+  orbitAngle: number;
+  orbitDir: 1 | -1;
   targetSquadId: string | null;
   flankSign: number;
 }
@@ -269,12 +281,15 @@ export class LaterJinAIController {
     const flankSign = spec.spawnZ >= 0 || spec.role === 'east_flank' ? 1 : -1;
     this.memories.set(spec.id, {
       role: spec.role,
-      mode: spec.activationDelaySec > 0 ? 'HOLD_IN_FOREST' : 'ADVANCE_SKIRMISH',
+      mode: spec.activationDelaySec > 0 ? 'HOLD_IN_FOREST' : spec.unitType === 'laterjin_cavalry' ? 'SKIRMISH_ORBIT' : 'ADVANCE_SKIRMISH',
       activationTimeSec: nowSec + spec.activationDelaySec,
       spawnX: spec.spawnX,
       spawnZ: spec.spawnZ,
       volleysFired: 0,
       chargeCommitTimer: 0,
+      cavStateTimer: 0,
+      orbitAngle: Math.atan2(spec.spawnZ, spec.spawnX),
+      orbitDir: 1,
       targetSquadId: null,
       flankSign,
     });
@@ -364,12 +379,15 @@ export class LaterJinAIController {
       if (!mem) {
         mem = {
           role: 'front_harass',
-          mode: 'ADVANCE_SKIRMISH',
+          mode: jin.unitType === 'laterjin_cavalry' ? 'SKIRMISH_ORBIT' : 'ADVANCE_SKIRMISH',
           activationTimeSec: 0,
           spawnX: jin.centerX,
           spawnZ: jin.centerZ,
           volleysFired: 0,
           chargeCommitTimer: 0,
+          cavStateTimer: 0,
+          orbitAngle: 0,
+          orbitDir: 1,
           targetSquadId: null,
           flankSign: 1,
         };
@@ -379,6 +397,7 @@ export class LaterJinAIController {
       if (mem.chargeCommitTimer > 0) {
         mem.chargeCommitTimer = Math.max(0, mem.chargeCommitTimer - dt);
       }
+      mem.cavStateTimer += dt;
 
       if (jin.orderState === 'ROUTED') {
         mem.chargeCommitTimer = 0;
@@ -449,6 +468,90 @@ export class LaterJinAIController {
     };
   }
 
+  private switchMode(mem: JinSquadMemory, nextMode: JinAiMode): void {
+    if (mem.mode !== nextMode) {
+      mem.mode = nextMode;
+      mem.cavStateTimer = 0;
+    }
+  }
+
+  private findNearestCavalryThreat(
+    jin: AiSquadView,
+    mingActive: readonly AiSquadView[],
+  ): AiSquadView | null {
+    let best: AiSquadView | null = null;
+    let bestDist = Infinity;
+    for (const m of mingActive) {
+      if (m.orderState === 'ROUTED') continue;
+      const d = hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
+      const isBracedSpearThreat =
+        m.unitType === 'ming_spearman' &&
+        (m.command === 'HOLD_FORMATION' || m.command === 'STOP') &&
+        d < 23.0;
+      const isCavChargeThreat = m.unitType === 'ming_cavalry' && d < 19.0;
+      if ((isBracedSpearThreat || isCavChargeThreat) && d < bestDist) {
+        bestDist = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  private isTargetIsolated(target: AiSquadView, mingActive: readonly AiSquadView[]): boolean {
+    for (const m of mingActive) {
+      if (m.id === target.id || m.orderState === 'ROUTED') continue;
+      if (
+        m.unitType === 'ming_spearman' ||
+        m.unitType === 'ming_shield_guard' ||
+        m.unitType === 'ming_cavalry'
+      ) {
+        if (hypot(m.centerX - target.centerX, m.centerZ - target.centerZ) < 16.0) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private computeOrbitWaypoint(
+    jin: AiSquadView,
+    mem: JinSquadMemory,
+    target: AiSquadView,
+    ux: number,
+    uz: number,
+    dist: number,
+    desiredRadius: number,
+  ): { x: number; z: number } {
+    const radialErr = dist - desiredRadius;
+    const leadArc = 16.0;
+    const tryDir = (dir: 1 | -1) => {
+      const txDir = uz * dir;
+      const tzDir = -ux * dir;
+      const rawX = jin.centerX + txDir * leadArc - ux * Math.max(-10, Math.min(10, radialErr * 0.72));
+      const rawZ = jin.centerZ + tzDir * leadArc - uz * Math.max(-10, Math.min(10, radialErr * 0.72));
+      return nudgeToSafeTerrain(rawX, rawZ, 1.3);
+    };
+
+    const primary = tryDir(mem.orbitDir);
+    if (hypot(primary.x - jin.centerX, primary.z - jin.centerZ) >= 6.0) {
+      return primary;
+    }
+
+    const flipped: 1 | -1 = mem.orbitDir === 1 ? -1 : 1;
+    const secondary = tryDir(flipped);
+    if (hypot(secondary.x - jin.centerX, secondary.z - jin.centerZ) >= 6.0) {
+      mem.orbitDir = flipped;
+      return secondary;
+    }
+
+    const fallbackAway = nudgeToSafeTerrain(
+      target.centerX + ux * desiredRadius,
+      target.centerZ + uz * desiredRadius,
+      1.3,
+    );
+    return fallbackAway;
+  }
+
   private planCavalryManeuver(
     jin: AiSquadView,
     mem: JinSquadMemory,
@@ -461,55 +564,84 @@ export class LaterJinAIController {
     const dx = target.centerX - jin.centerX;
     const dz = target.centerZ - jin.centerZ;
     const dist = hypot(dx, dz);
-    const facing = safeAtan2(dx, dz, jin.facing);
+    const toTargetFacing = safeAtan2(dx, dz, jin.facing);
+
+    const toJinX = jin.centerX - target.centerX;
+    const toJinZ = jin.centerZ - target.centerZ;
+    const invLen = dist > 0.01 ? 1 / dist : 0;
+    const ux = invLen > 0 ? toJinX * invLen : -Math.sin(toTargetFacing);
+    const uz = invLen > 0 ? toJinZ * invLen : -Math.cos(toTargetFacing);
+
+    const tFwdX = Math.sin(target.facing);
+    const tFwdZ = Math.cos(target.facing);
+    const inFrontDot = tFwdX * ux + tFwdZ * uz;
 
     const targetBracedSpear =
       target.unitType === 'ming_spearman' &&
       target.orderState !== 'ROUTED' &&
       (target.command === 'HOLD_FORMATION' || target.command === 'STOP');
+    const frontalBracedSpear = targetBracedSpear && inFrontDot > 0.2;
 
-    if (targetBracedSpear && jin.meleeRatio < 0.25) {
-      const toJinX = jin.centerX - target.centerX;
-      const toJinZ = jin.centerZ - target.centerZ;
-      const toJinLen = hypot(toJinX, toJinZ);
-      const invLen = toJinLen > 0.01 ? 1 / toJinLen : 0;
-      const tFwdX = Math.sin(target.facing);
-      const tFwdZ = Math.cos(target.facing);
-      const inFrontDot = tFwdX * (toJinX * invLen) + tFwdZ * (toJinZ * invLen);
+    const quiverRatio = jin.quiverRatio ?? 1.0;
+    const boggedSec = jin.meleeBoggedSec ?? 0;
+    const nearestThreat = this.findNearestCavalryThreat(jin, mingActive);
+    const targetIsolated = this.isTargetIsolated(target, mingActive);
 
-      if (inFrontDot > 0.22 && dist > 6.5) {
-        mem.mode = 'FLANK_MANEUVER';
-        const tRightX = Math.cos(target.facing);
-        const tRightZ = -Math.sin(target.facing);
-        const rawX = target.centerX + tRightX * (20 * mem.flankSign) - tFwdX * 12;
-        const rawZ = target.centerZ + tRightZ * (20 * mem.flankSign) - tFwdZ * 12;
-        const safeFlank = nudgeToSafeTerrain(rawX, rawZ, 1.2);
+    // 1. 脱离重整态（带滞回退出）
+    const shouldEnterDisengage =
+      (boggedSec >= 7.0 && target.morale > 45) || (jin.morale < 35 && jin.meleeRatio >= 0.15);
+    const shouldStayDisengage =
+      mem.mode === 'DISENGAGE_REGROUP' &&
+      mem.cavStateTimer < 9.0 &&
+      (dist <= 32 || jin.morale <= 45 || mem.cavStateTimer < 1.5);
 
-        return {
-          squadId: jin.id,
-          mode: 'FLANK_MANEUVER',
-          command: 'MOVE',
-          targetX: safeFlank.x,
-          targetZ: safeFlank.z,
-          facing: safeAtan2(safeFlank.x - jin.centerX, safeFlank.z - jin.centerZ, facing),
-          preferMelee: false,
-          targetSquadId: target.id,
-        };
-      }
+    if (shouldEnterDisengage || shouldStayDisengage) {
+      this.switchMode(mem, 'DISENGAGE_REGROUP');
+      mem.chargeCommitTimer = 0;
+      const sx = mem.spawnX - jin.centerX;
+      const sz = mem.spawnZ - jin.centerZ;
+      const sLen = hypot(sx, sz);
+      const escX = sLen > 1 ? sx / sLen : ux;
+      const escZ = sLen > 1 ? sz / sLen : uz;
+      const safeRetreat = nudgeToSafeTerrain(
+        jin.centerX + (ux * 0.7 + escX * 0.3) * 24,
+        jin.centerZ + (uz * 0.7 + escZ * 0.3) * 24,
+        1.4,
+      );
+      return {
+        squadId: jin.id,
+        mode: 'DISENGAGE_REGROUP',
+        command: 'MOVE',
+        targetX: safeRetreat.x,
+        targetZ: safeRetreat.z,
+        facing: safeAtan2(safeRetreat.x - jin.centerX, safeRetreat.z - jin.centerZ, jin.facing),
+        preferMelee: false,
+        targetSquadId: target.id,
+        weaponMode: 0,
+        orbitSpeedMul: 1.28,
+      };
     }
 
-    const juicyTarget =
-      target.unitType === 'ming_matchlock' ||
-      target.orderState === 'WAVERING' ||
-      target.orderState === 'ROUTED' ||
-      target.command === 'WITHDRAW' ||
-      !targetBracedSpear;
+    // 2. 归弓拔刀决死突击态（严格过滤正面拒马长枪，确保只抓侧背/动摇/孤立/耗尽弹药机会）
+    const chargeOpportunity =
+      !frontalBracedSpear &&
+      (target.morale < 42 ||
+        target.orderState === 'WAVERING' ||
+        target.orderState === 'ROUTED' ||
+        (target.unitType === 'ming_matchlock' && targetIsolated && dist < 34) ||
+        (!targetBracedSpear && inFrontDot < -0.25 && dist < 32) ||
+        quiverRatio <= 0.15 ||
+        jin.meleeRatio >= 0.32);
+    const staySaberCharge =
+      mem.mode === 'SABER_CHARGE' &&
+      mem.chargeCommitTimer > 0 &&
+      !(frontalBracedSpear && jin.meleeRatio < 0.25);
 
-    if (juicyTarget || jin.meleeRatio >= 0.2 || mem.chargeCommitTimer > 0 || dist < 14) {
-      mem.mode = 'MELEE_CHARGE';
-      if (mem.chargeCommitTimer <= 0) mem.chargeCommitTimer = 8.5;
+    if (chargeOpportunity || staySaberCharge) {
+      this.switchMode(mem, 'SABER_CHARGE');
+      if (mem.chargeCommitTimer <= 0) mem.chargeCommitTimer = 6.5;
 
-      const sideLead = dist > 14 && dist < 55 ? 8.0 * mem.flankSign : 0;
+      const sideLead = dist > 14 && dist < 52 ? 6.0 * mem.flankSign : 0;
       const perpX = dist > 0.1 ? -dz / dist : 0;
       const perpZ = dist > 0.1 ? dx / dist : 0;
       const safeCharge = nudgeToSafeTerrain(
@@ -520,34 +652,103 @@ export class LaterJinAIController {
 
       return {
         squadId: jin.id,
-        mode: 'MELEE_CHARGE',
-        command: 'MOVE',
+        mode: 'SABER_CHARGE',
+        command: 'CHARGE',
         targetX: safeCharge.x,
         targetZ: safeCharge.z,
-        facing,
+        facing: toTargetFacing,
         preferMelee: true,
         targetSquadId: target.id,
+        weaponMode: 1,
+        orbitSpeedMul: 1.56,
       };
     }
 
-    mem.mode = 'ADVANCE_SKIRMISH';
-    const nx = dist > 0.1 ? dx / dist : 0;
-    const nz = dist > 0.1 ? dz / dist : 1;
-    const safeSkirm = nudgeToSafeTerrain(
-      target.centerX - nx * 21 - nz * (12 * mem.flankSign),
-      target.centerZ - nz * 21 + nx * (12 * mem.flankSign),
-      1.2,
-    );
+    // 3. 遇枪后撤盘马回射（带 26m / 2s 滞回）
+    const shouldEnterKite =
+      quiverRatio > 0.08 &&
+      (frontalBracedSpear && dist < 23.0 ||
+        nearestThreat !== null ||
+        (dist < 14.0 && target.orderState !== 'ROUTED'));
+    const shouldStayKite =
+      mem.mode === 'PARTHIAN_KITE' &&
+      quiverRatio > 0.08 &&
+      (dist < 26.0 || mem.cavStateTimer < 2.0);
+
+    if (shouldEnterKite || shouldStayKite) {
+      this.switchMode(mem, 'PARTHIAN_KITE');
+      const refThreat = nearestThreat ?? target;
+      const rx = jin.centerX - refThreat.centerX;
+      const rz = jin.centerZ - refThreat.centerZ;
+      const rLen = Math.max(0.1, hypot(rx, rz));
+      const rux = rx / rLen;
+      const ruz = rz / rLen;
+      const primaryX = jin.centerX + rux * 18 + ruz * 9 * mem.orbitDir;
+      const primaryZ = jin.centerZ + ruz * 18 - rux * 9 * mem.orbitDir;
+      let safeKite = nudgeToSafeTerrain(primaryX, primaryZ, 1.3);
+      if (hypot(safeKite.x - jin.centerX, safeKite.z - jin.centerZ) < 6.0) {
+        mem.orbitDir = mem.orbitDir === 1 ? -1 : 1;
+        safeKite = nudgeToSafeTerrain(
+          jin.centerX + rux * 18 + ruz * 9 * mem.orbitDir,
+          jin.centerZ + ruz * 18 - rux * 9 * mem.orbitDir,
+          1.3,
+        );
+      }
+
+      return {
+        squadId: jin.id,
+        mode: 'PARTHIAN_KITE',
+        command: 'MOVE',
+        targetX: safeKite.x,
+        targetZ: safeKite.z,
+        facing: safeAtan2(safeKite.x - jin.centerX, safeKite.z - jin.centerZ, jin.facing),
+        preferMelee: false,
+        targetSquadId: target.id,
+        weaponMode: 0,
+        orbitSpeedMul: 1.18,
+      };
+    }
+
+    // 4. 侧翼高速穿插掠射（鸟铳/长枪侧背暴露时压制射界）
+    if (quiverRatio > 0.15 && inFrontDot < 0.25 && dist <= 34.0) {
+      this.switchMode(mem, 'FLANK_HARASS');
+      const flankPt = this.computeOrbitWaypoint(jin, mem, target, ux, uz, dist, 20.0);
+      return {
+        squadId: jin.id,
+        mode: 'FLANK_HARASS',
+        command: 'MOVE',
+        targetX: flankPt.x,
+        targetZ: flankPt.z,
+        facing: safeAtan2(flankPt.x - jin.centerX, flankPt.z - jin.centerZ, jin.facing),
+        preferMelee: false,
+        targetSquadId: target.id,
+        weaponMode: 0,
+        orbitSpeedMul: 1.22,
+      };
+    }
+
+    // 5. 默认主态：左倾绕阵游射（目标落在马体左侧 45°..125° 最佳射界）
+    this.switchMode(mem, 'SKIRMISH_ORBIT');
+    const orbitPt =
+      dist > 34.0
+        ? nudgeToSafeTerrain(
+            target.centerX + ux * 24 + uz * 10 * mem.orbitDir,
+            target.centerZ + uz * 24 - ux * 10 * mem.orbitDir,
+            1.3,
+          )
+        : this.computeOrbitWaypoint(jin, mem, target, ux, uz, dist, 25.0);
 
     return {
       squadId: jin.id,
-      mode: 'ADVANCE_SKIRMISH',
+      mode: 'SKIRMISH_ORBIT',
       command: 'MOVE',
-      targetX: safeSkirm.x,
-      targetZ: safeSkirm.z,
-      facing,
+      targetX: orbitPt.x,
+      targetZ: orbitPt.z,
+      facing: safeAtan2(orbitPt.x - jin.centerX, orbitPt.z - jin.centerZ, jin.facing),
       preferMelee: false,
       targetSquadId: target.id,
+      weaponMode: 0,
+      orbitSpeedMul: 1.08,
     };
   }
 
@@ -701,6 +902,8 @@ export class LaterJinAIController {
         facing: safeAtan2(blocker.centerX - jin.centerX, blocker.centerZ - jin.centerZ, jin.facing),
         preferMelee: true,
         targetSquadId: blocker.id,
+        weaponMode: 1,
+        orbitSpeedMul: 1.4,
       };
     }
 
@@ -725,6 +928,8 @@ export class LaterJinAIController {
       target.orderState === 'WAVERING' ||
       target.orderState === 'ROUTED' ||
       target.unitType === 'ming_matchlock';
+    const cavCloseOrDry =
+      jin.unitType === 'laterjin_cavalry' && ((jin.quiverRatio ?? 1) <= 0.15 || dist < 16);
 
     return {
       squadId: jin.id,
@@ -733,8 +938,10 @@ export class LaterJinAIController {
       targetX: intercept.x,
       targetZ: intercept.z,
       facing: safeAtan2(target.centerX - jin.centerX, target.centerZ - jin.centerZ, jin.facing),
-      preferMelee,
+      preferMelee: jin.unitType === 'laterjin_cavalry' ? cavCloseOrDry : preferMelee,
       targetSquadId: target.id,
+      weaponMode: cavCloseOrDry || jin.unitType !== 'laterjin_cavalry' ? 1 : 0,
+      orbitSpeedMul: 1.38,
     };
   }
 

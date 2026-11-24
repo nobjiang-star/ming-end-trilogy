@@ -33,8 +33,12 @@ import {
   UNIT_TYPE_LIST,
   decodeAlive,
   decodeAnimIndex,
+  decodeAttackVariant,
   decodeFaction,
+  decodeHitFlash,
   decodeUnitTypeIndex,
+  decodeUpperYawRad,
+  decodeWeaponState,
   type SoldierRenderBuffer,
 } from './engine/renderBuffer';
 import { getScenarioConfig } from './engine/scenarioRegistry';
@@ -1369,7 +1373,18 @@ class SarhuBattleApp {
     snap.anim = ANIM_STATE_LIST[decodeAnimIndex(fl)] ?? 'idle';
     snap.animTime = floats[fBase + 4];
     snap.hitRecoil = floats[fBase + 5];
-    snap.speedRatio = snap.anim === 'march' || snap.anim === 'charge' ? 1 : 0;
+    snap.speedRatio =
+      snap.anim === 'march' ||
+      snap.anim === 'charge' ||
+      snap.anim === 'rout' ||
+      (snap.unitType === 'laterjin_cavalry' &&
+        (snap.anim === 'aim' || snap.anim === 'fire' || snap.anim === 'reload'))
+        ? 1
+        : 0;
+    snap.weaponState = decodeWeaponState(fl);
+    snap.attackVariant = decodeAttackVariant(fl);
+    snap.upperYawRad = decodeUpperYawRad(fl);
+    snap.hitFlash = decodeHitFlash(fl);
 
     return { keyIdx, snapshot: snap };
   }

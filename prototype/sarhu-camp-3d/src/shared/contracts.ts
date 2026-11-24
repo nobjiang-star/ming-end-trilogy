@@ -67,7 +67,9 @@ export type SoldierAnimState =
   | 'reload'
   | 'charge'
   | 'rout'
-  | 'dead';
+  | 'dead'
+  | 'hit_stagger'
+  | 'draw_saber';
 
 export interface Vec2 {
   x: number;
@@ -93,6 +95,14 @@ export interface SoldierSnapshot {
   inFord: boolean;
   speedRatio: number;
   hitRecoil: number; // 0..1 受击后仰硬直
+  /** 0=主武器(后金持弓/明军主械), 1=副武器(后金腰刀) */
+  weaponState?: 0 | 1;
+  /** 0=常规攻击, 1=重击/冲锋, 2=拒马/格挡, 3=拔刀/装填过渡 */
+  attackVariant?: number;
+  /** 上身相对马体/下身朝向偏转角（弧度，>0 为马体左侧射界） */
+  upperYawRad?: number;
+  /** 受击高光闪边标志 */
+  hitFlash?: boolean;
 }
 
 export interface SquadSnapshot {

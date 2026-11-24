@@ -20,8 +20,12 @@ import {
   createSoldierRenderBuffer,
   decodeAlive,
   decodeAnimIndex,
+  decodeAttackVariant,
   decodeFaction,
+  decodeHitFlash,
   decodeUnitTypeIndex,
+  decodeUpperYawRad,
+  decodeWeaponState,
   type SoldierRenderBuffer,
 } from './renderBuffer';
 import { getScenarioConfig } from './scenarioRegistry';
@@ -431,6 +435,10 @@ export class WorkerSimulationClient implements ISimulationClient {
         inFord: false,
         speedRatio: 1,
         hitRecoil: floats[fBase + 5],
+        weaponState: decodeWeaponState(fl),
+        attackVariant: decodeAttackVariant(fl),
+        upperYawRad: decodeUpperYawRad(fl),
+        hitFlash: decodeHitFlash(fl),
       };
     }
 

@@ -14,7 +14,7 @@ export const UNIT_TYPE_LIST: readonly UnitType[] = [
 ];
 
 /**
- * 与 SoldierAnimState 对齐的动作枚举表（4 bits: 0..9）。
+ * 与 SoldierAnimState 对齐的动作枚举表（4 bits: 0..11，前 10 项严格保持不变）。
  */
 export const ANIM_STATE_LIST: readonly SoldierAnimState[] = [
   'idle',
@@ -27,6 +27,8 @@ export const ANIM_STATE_LIST: readonly SoldierAnimState[] = [
   'charge',
   'rout',
   'dead',
+  'hit_stagger',
+  'draw_saber',
 ];
 
 export const UNIT_TYPE_TO_INDEX: Record<UnitType, number> = {
@@ -50,7 +52,46 @@ export const ANIM_STATE_TO_INDEX: Record<SoldierAnimState, number> = {
   charge: 7,
   rout: 8,
   dead: 9,
+  hit_stagger: 10,
+  draw_saber: 11,
 };
+
+const DEG_TO_RAD = Math.PI / 180;
+
+/**
+ * 3-bit 上身相对下身/马体偏转角查表（+X 左侧骑射占 4 档高精度，右侧占 3 档，0 为正前方）。
+ */
+export const UPPER_YAW_OCTANT_RAD: readonly number[] = [
+  0.0,
+  40 * DEG_TO_RAD,
+  82 * DEG_TO_RAD,
+  118 * DEG_TO_RAD,
+  148 * DEG_TO_RAD,
+  -38 * DEG_TO_RAD,
+  -78 * DEG_TO_RAD,
+  -122 * DEG_TO_RAD,
+];
+
+export function quantizeUpperYawOctant(rad: number): number {
+  if (!Number.isFinite(rad) || Math.abs(rad) < 0.16) return 0;
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  let bestIdx = 0;
+  let bestDiff = Math.abs(a);
+  for (let i = 1; i < UPPER_YAW_OCTANT_RAD.length; i++) {
+    const diff = Math.abs(a - UPPER_YAW_OCTANT_RAD[i]);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+export function dequantizeUpperYawOctant(octant: number): number {
+  return UPPER_YAW_OCTANT_RAD[octant & 0x7] ?? 0;
+}
 
 /**
  * SoA 连续浮点步长：[x, y, z, facing, animTime, hitRecoil]
@@ -113,12 +154,20 @@ export function encodeSoldierFlags(
   animIdx: number,
   alive: boolean,
   faction: Faction,
+  weaponState: 0 | 1 = 0,
+  attackVariant = 0,
+  upperYawOctant = 0,
+  hitFlash = false,
 ): number {
   return (
     (unitTypeIdx & 0x7) |
     ((animIdx & 0xf) << 3) |
     (alive ? 0x80 : 0) |
-    (faction === 'laterjin' ? 0x100 : 0)
+    (faction === 'laterjin' ? 0x100 : 0) |
+    ((weaponState & 0x1) << 9) |
+    ((attackVariant & 0x3) << 10) |
+    ((upperYawOctant & 0x7) << 12) |
+    (hitFlash ? 0x8000 : 0)
   );
 }
 
@@ -136,6 +185,26 @@ export function decodeAlive(flag: number): boolean {
 
 export function decodeFaction(flag: number): Faction {
   return (flag & 0x100) !== 0 ? 'laterjin' : 'ming';
+}
+
+export function decodeWeaponState(flag: number): 0 | 1 {
+  return ((flag >>> 9) & 0x1) as 0 | 1;
+}
+
+export function decodeAttackVariant(flag: number): number {
+  return (flag >>> 10) & 0x3;
+}
+
+export function decodeUpperYawOctant(flag: number): number {
+  return (flag >>> 12) & 0x7;
+}
+
+export function decodeUpperYawRad(flag: number): number {
+  return dequantizeUpperYawOctant((flag >>> 12) & 0x7);
+}
+
+export function decodeHitFlash(flag: number): boolean {
+  return (flag & 0x8000) !== 0;
 }
 
 /**
@@ -169,6 +238,10 @@ export function packSnapshotsToRenderBuffer(
       ANIM_STATE_TO_INDEX[s.anim],
       s.alive,
       s.faction,
+      s.weaponState ?? 0,
+      s.attackVariant ?? 0,
+      s.upperYawRad !== undefined ? quantizeUpperYawOctant(s.upperYawRad) : 0,
+      s.hitFlash ?? false,
     );
     indices[i] = i;
     squadIndices[i] = squadIndexMap ? (squadIndexMap.get(s.squadId) ?? 255) : 255;

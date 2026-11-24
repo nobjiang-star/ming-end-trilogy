@@ -6,14 +6,22 @@ import {
   ANIM_STATE_LIST,
   SOLDIER_FLOAT_STRIDE,
   UNIT_TYPE_LIST,
+  UPPER_YAW_OCTANT_RAD,
   createSoldierRenderBuffer,
   decodeAlive,
   decodeAnimIndex,
+  decodeAttackVariant,
   decodeFaction,
+  decodeHitFlash,
   decodeUnitTypeIndex,
+  decodeUpperYawOctant,
+  decodeUpperYawRad,
+  decodeWeaponState,
+  dequantizeUpperYawOctant,
   encodeSoldierFlags,
   ensureRenderBufferCapacity,
   packSnapshotsToRenderBuffer,
+  quantizeUpperYawOctant,
 } from '../src/engine/renderBuffer';
 import { SCENARIO_REGISTRY, getScenarioConfig } from '../src/engine/scenarioRegistry';
 import type { Faction, SoldierSnapshot } from '../src/shared/contracts';
@@ -149,4 +157,92 @@ test('ScenarioRegistry provides consistent configs for sarhu and training scenar
   assert.ok(training.minimapHalfSpan < sarhu.minimapHalfSpan);
   assert.ok(sarhu.defaultSelectedSquadIds.length >= 1);
   assert.ok(training.defaultSelectedSquadIds.length >= 1);
+});
+
+test('16-bit SoldierRenderBuffer flags round-trip all V2.1a fields without bit collisions', () => {
+  for (let u = 0; u < UNIT_TYPE_LIST.length; u++) {
+    for (let a = 0; a < ANIM_STATE_LIST.length; a++) {
+      for (const alive of [false, true]) {
+        for (const faction of ['ming', 'laterjin'] as const) {
+          for (const weaponState of [0, 1] as const) {
+            for (let variant = 0; variant < 4; variant++) {
+              for (let octant = 0; octant < 8; octant++) {
+                for (const hitFlash of [false, true]) {
+                  const fl = encodeSoldierFlags(
+                    u,
+                    a,
+                    alive,
+                    faction,
+                    weaponState,
+                    variant,
+                    octant,
+                    hitFlash
+                  );
+                  assert.equal(decodeUnitTypeIndex(fl), u);
+                  assert.equal(decodeAnimIndex(fl), a);
+                  assert.equal(decodeAlive(fl), alive);
+                  assert.equal(decodeFaction(fl), faction);
+                  assert.equal(decodeWeaponState(fl), weaponState);
+                  assert.equal(decodeAttackVariant(fl), variant);
+                  assert.equal(decodeUpperYawOctant(fl), octant);
+                  assert.ok(Math.abs(decodeUpperYawRad(fl) - UPPER_YAW_OCTANT_RAD[octant]) < 1e-6);
+                  assert.equal(decodeHitFlash(fl), hitFlash);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  assert.equal(quantizeUpperYawOctant(0.05), 0);
+  assert.equal(quantizeUpperYawOctant(-0.08), 0);
+  assert.equal(quantizeUpperYawOctant(0.75), 1);
+  assert.equal(quantizeUpperYawOctant(1.45), 2);
+  assert.equal(quantizeUpperYawOctant(2.05), 3);
+  assert.equal(quantizeUpperYawOctant(2.62), 4);
+  assert.equal(quantizeUpperYawOctant(-0.68), 5);
+  assert.equal(quantizeUpperYawOctant(-1.35), 6);
+  assert.equal(quantizeUpperYawOctant(-2.15), 7);
+  assert.ok(dequantizeUpperYawOctant(2) > 1.3 && dequantizeUpperYawOctant(7) < -2.0);
+
+  const buf = createSoldierRenderBuffer(4);
+  packSnapshotsToRenderBuffer(
+    [
+      {
+        id: 'jin-cav-0',
+        squadId: 'jin-cav',
+        faction: 'laterjin',
+        unitType: 'laterjin_cavalry',
+        isCavalry: true,
+        x: 10,
+        y: 2,
+        z: -5,
+        facing: 0.4,
+        alive: true,
+        hpRatio: 0.9,
+        anim: 'aim',
+        animTime: 0.25,
+        inMelee: false,
+        slope: 0.1,
+        inForest: false,
+        inFord: false,
+        speedRatio: 0.85,
+        hitRecoil: 0,
+        weaponState: 1,
+        attackVariant: 3,
+        upperYawRad: 1.43,
+        hitFlash: true,
+      },
+    ],
+    buf,
+    new Map([['jin-cav', 0]])
+  );
+  const packedFl = buf.flags[0];
+  assert.equal(decodeWeaponState(packedFl), 1);
+  assert.equal(decodeAttackVariant(packedFl), 3);
+  assert.equal(decodeUpperYawOctant(packedFl), 2);
+  assert.equal(decodeHitFlash(packedFl), true);
+  assert.ok(Math.abs(buf.floats[4] - 0.25) < 1e-6);
 });

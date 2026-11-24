@@ -15,6 +15,7 @@ import {
   UNIT_TYPE_TO_INDEX,
   encodeSoldierFlags,
   ensureRenderBufferCapacity,
+  quantizeUpperYawOctant,
   type SoldierRenderBuffer,
 } from '../engine/renderBuffer';
 import {
@@ -54,6 +55,7 @@ import {
   REINFORCEMENT_WAVES,
   type AiSquadDirective,
   type AiSquadView,
+  type JinAiMode,
   type JinSquadSpawnSpec,
 } from './aiController';
 import {
@@ -124,6 +126,13 @@ interface InternalSoldier {
   knockVx: number;
   knockVz: number;
   knockHeavy: boolean;
+  weaponState: 0 | 1;
+  weaponSwitchTimer: number;
+  arrowsLeft: number;
+  shootCooldown: number;
+  upperYawRad: number;
+  attackVariant: number;
+  hitFlashTimer: number;
 }
 
 interface InternalSquad {
@@ -173,8 +182,17 @@ interface InternalSquad {
   meleeRatio: number;
   clashEventCooldown: number;
   chargeEventCooldown: number;
+  aiMode: JinAiMode;
   aiPreferMelee: boolean;
+  aiWeaponMode: 0 | 1;
+  aiOrbitSpeedMul: number;
   aiTargetSquadId: string | null;
+  quiverRatio: number;
+  meleeBoggedSec: number;
+  cavalryVolleyBatchTimer: number;
+  cavalryPendingVolleyShots: number;
+  cavalryPendingVolleyTargetId: string | null;
+  cavalryPendingAccuracySum: number;
   isVanguardPlayer: boolean;
   slotUpdateTick: number;
   members: InternalSoldier[];
@@ -190,11 +208,11 @@ interface PendingVolleyImpact {
   attackerZ: number;
   targetSquadId: string;
   shooterCount: number;
+  accuracyMul?: number;
 }
 
 const MATCHLOCK_RELOAD_SEC = 11.5;
 const JIN_ARCHER_COOLDOWN_SEC = 5.8;
-const JIN_CAVALRY_BOW_COOLDOWN_SEC = 6.8;
 const ROUT_RALLY_THRESHOLD = 34;
 const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
 const CAV_CHARGE_EVENT_CD = 10.0;
@@ -1058,6 +1076,10 @@ export class BattleSimulation {
         ANIM_STATE_TO_INDEX[s.anim],
         s.alive,
         s.faction,
+        s.weaponState,
+        s.attackVariant,
+        quantizeUpperYawOctant(s.upperYawRad),
+        s.hitFlashTimer > 0,
       );
       indices[write] = s.simIndex;
       sqIndices[write] = s.squadRef.squadIndex;
@@ -1096,6 +1118,10 @@ export class BattleSimulation {
       snap.inFord = s.inFord;
       snap.speedRatio = s.alive ? clamp(s.speedRatio, 0, 1.6) : 0;
       snap.hitRecoil = s.alive ? clamp(s.hitRecoil, 0, 1) : 0;
+      snap.weaponState = s.weaponState;
+      snap.attackVariant = s.attackVariant;
+      snap.upperYawRad = s.upperYawRad;
+      snap.hitFlash = s.alive && s.hitFlashTimer > 0;
       sWrite++;
     }
     this.soldiersOutCache.length = sWrite;
@@ -1255,8 +1281,17 @@ export class BattleSimulation {
       meleeRatio: 0,
       clashEventCooldown: 0,
       chargeEventCooldown: 0,
+      aiMode: unitType === 'laterjin_cavalry' ? 'SKIRMISH_ORBIT' : 'ADVANCE_SKIRMISH',
       aiPreferMelee: unitType === 'laterjin_heavy_melee',
+      aiWeaponMode: unitType === 'laterjin_heavy_melee' ? 1 : 0,
+      aiOrbitSpeedMul: 1.0,
       aiTargetSquadId: null,
+      quiverRatio: unitType === 'laterjin_cavalry' || unitType === 'laterjin_archer' ? 1.0 : 0,
+      meleeBoggedSec: 0,
+      cavalryVolleyBatchTimer: 0,
+      cavalryPendingVolleyShots: 0,
+      cavalryPendingVolleyTargetId: null,
+      cavalryPendingAccuracySum: 0,
       isVanguardPlayer: faction === 'ming' && isVanguardPlayer,
       slotUpdateTick: this.squads.length & 3,
       members: [],
@@ -1336,6 +1371,13 @@ export class BattleSimulation {
         knockVx: 0,
         knockVz: 0,
         knockHeavy: false,
+        weaponState: 0,
+        weaponSwitchTimer: 0,
+        arrowsLeft: unitType === 'laterjin_cavalry' ? 24 : unitType === 'laterjin_archer' ? 30 : 0,
+        shootCooldown: unitType === 'laterjin_cavalry' ? this.nextRand() * 2.2 : 0,
+        upperYawRad: 0,
+        attackVariant: braceInit ? 2 : 0,
+        hitFlashTimer: 0,
       };
       this.soldiers.push(soldier);
       squad.members.push(soldier);
@@ -1452,14 +1494,48 @@ export class BattleSimulation {
           sq.facing = -1.57;
         }
       } else if (sq.id === 'train-jin-cav') {
-        if (mingCrossedMid || this.timeSec >= 18 || underAttack || dist <= 28) {
+        const shouldSaberCharge =
+          (dist <= 13.5 && sq.quiverRatio <= 0.88) ||
+          tgt.orderState === 'WAVERING' ||
+          tgt.orderState === 'ROUTED' ||
+          sq.meleeRatio >= 0.25 ||
+          this.timeSec >= 32;
+
+        if (shouldSaberCharge) {
+          sq.aiMode = 'SABER_CHARGE';
+          sq.aiWeaponMode = 1;
+          sq.aiOrbitSpeedMul = 1.48;
           sq.command = 'CHARGE';
           sq.aiPreferMelee = true;
           sq.aiTargetSquadId = tgt.id;
           sq.targetX = tgt.centerX;
           sq.targetZ = tgt.centerZ;
           sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, -1.65);
+        } else if (mingCrossedMid || this.timeSec >= 8 || underAttack || dist <= 32) {
+          // 训练场巡哨轻骑先行左倾绕射，体现游射机动感后再伺机拔刀冲阵
+          const rx = sq.centerX - tgt.centerX;
+          const rz = sq.centerZ - tgt.centerZ;
+          const rLen = Math.max(0.1, hypot(rx, rz));
+          const ux = rx / rLen;
+          const uz = rz / rLen;
+          const orbitGoal = nudgeToSafeTerrain(
+            sq.centerX + uz * 14 - ux * ((dist - 22) * 0.5),
+            sq.centerZ - ux * 14 - uz * ((dist - 22) * 0.5),
+            1.0,
+          );
+          sq.aiMode = 'SKIRMISH_ORBIT';
+          sq.aiWeaponMode = 0;
+          sq.aiOrbitSpeedMul = 1.08;
+          sq.command = 'MOVE';
+          sq.aiPreferMelee = false;
+          sq.aiTargetSquadId = tgt.id;
+          sq.targetX = orbitGoal.x;
+          sq.targetZ = orbitGoal.z;
+          sq.facing = safeAtan2(orbitGoal.x - sq.centerX, orbitGoal.z - sq.centerZ, -1.65);
         } else {
+          sq.aiMode = 'SKIRMISH_ORBIT';
+          sq.aiWeaponMode = 0;
+          sq.aiOrbitSpeedMul = 1.0;
           sq.command = 'HOLD_FORMATION';
           sq.aiPreferMelee = false;
           sq.aiTargetSquadId = null;
@@ -1501,6 +1577,8 @@ export class BattleSimulation {
       v.onWithdrawalPath = sq.onWithdrawalPath;
       v.meleeRatio = sq.meleeRatio;
       v.isVanguardPlayer = sq.isVanguardPlayer;
+      v.quiverRatio = sq.quiverRatio;
+      v.meleeBoggedSec = sq.meleeBoggedSec;
     }
 
     const result = this.ai.update(
@@ -1524,12 +1602,15 @@ export class BattleSimulation {
   }
 
   private applyDirective(sq: InternalSquad, dir: AiSquadDirective): void {
-    sq.command = dir.mode === 'MELEE_CHARGE' ? 'CHARGE' : dir.command;
+    sq.aiMode = dir.mode;
+    sq.command = dir.mode === 'MELEE_CHARGE' || dir.mode === 'SABER_CHARGE' ? 'CHARGE' : dir.command;
     sq.targetX = dir.targetX;
     sq.targetZ = dir.targetZ;
     sq.facing = dir.facing;
     sq.aiPreferMelee = dir.preferMelee;
     sq.aiTargetSquadId = dir.targetSquadId;
+    if (dir.weaponMode !== undefined) sq.aiWeaponMode = dir.weaponMode;
+    if (dir.orbitSpeedMul !== undefined) sq.aiOrbitSpeedMul = dir.orbitSpeedMul;
   }
 
   // ==================== 撤离通路导航 ====================
@@ -1855,6 +1936,8 @@ export class BattleSimulation {
       if (s.chargeAnimTimer > 0) s.chargeAnimTimer = Math.max(0, s.chargeAnimTimer - dt);
       if (s.chargeMomentumTimer > 0) s.chargeMomentumTimer = Math.max(0, s.chargeMomentumTimer - dt);
       if (s.hitstunTimer > 0) s.hitstunTimer = Math.max(0, s.hitstunTimer - dt);
+      if (s.weaponSwitchTimer > 0) s.weaponSwitchTimer = Math.max(0, s.weaponSwitchTimer - dt);
+      if (s.hitFlashTimer > 0) s.hitFlashTimer = Math.max(0, s.hitFlashTimer - dt);
       if (s.hitRecoil > 0) s.hitRecoil = Math.max(0, s.hitRecoil - dt * 3.8);
       if (s.knockVx !== 0 || s.knockVz !== 0) {
         const kDecay = Math.exp((s.knockHeavy ? -5.8 : -8.0) * dt);
@@ -1885,6 +1968,32 @@ export class BattleSimulation {
 
       const wasInMelee = s.inMelee;
       s.inMelee = nearbyEnemy !== null && nearbyDist <= profile.meleeRange + 0.6;
+
+      // 后金弓骑/弓步双武器切换（0=弓，1=腰刀；0.40s 拔刀硬直 / 0.45s 归弓 + 滞回防抖）
+      if (s.unitType === 'laterjin_cavalry') {
+        let wantWeapon: 0 | 1 = s.weaponState;
+        if (s.inMelee || sq.aiWeaponMode === 1 || nearbyDist < 7.0) {
+          wantWeapon = 1;
+        } else if (
+          nearbyDist > 11.5 &&
+          sq.aiWeaponMode === 0 &&
+          s.arrowsLeft > 0
+        ) {
+          wantWeapon = 0;
+        } else if (s.arrowsLeft <= 0 && nearbyDist < 24.0) {
+          wantWeapon = 1;
+        }
+        if (wantWeapon !== s.weaponState && s.weaponSwitchTimer <= 0) {
+          s.weaponState = wantWeapon;
+          s.weaponSwitchTimer = wantWeapon === 1 ? 0.4 : 0.45;
+          if (wantWeapon === 1) {
+            s.fireAnimTimer = 0;
+            s.aimAnimTimer = 0;
+          }
+        }
+      } else if (s.unitType === 'laterjin_archer') {
+        s.weaponState = s.inMelee || s.meleeWindupTimer > 0 ? 1 : 0;
+      }
 
       let goalX = s.slotX;
       let goalZ = s.slotZ;
@@ -1988,18 +2097,25 @@ export class BattleSimulation {
       else if (sq.orderState === 'WAVERING') stateSpeedMul *= 0.8;
       stateSpeedMul *= 1 - 0.16 * sq.fatigue;
 
+      if (s.unitType === 'laterjin_cavalry' && sq.orderState !== 'ROUTED') {
+        stateSpeedMul *= sq.aiOrbitSpeedMul;
+      }
+
       const chargingApproach =
         s.isCavalry &&
         sq.orderState !== 'ROUTED' &&
         sq.command !== 'WITHDRAW' &&
+        (s.faction !== 'laterjin' || s.weaponState === 1) &&
         ((nearbyEnemy !== null && !s.inMelee && nearbyDist <= 14 && s.speedRatio >= CHARGE_SPEED_RATIO_THRESHOLD) ||
           (sq.command === 'CHARGE' && s.speedRatio >= 0.65 && !s.inMelee));
       if (chargingApproach && sq.command !== 'CHARGE') stateSpeedMul *= 1.25;
 
       const hardSpeedCap = s.isCavalry
         ? sq.command === 'CHARGE'
-          ? 6.2
-          : 4.4
+          ? 6.1
+          : s.unitType === 'laterjin_cavalry' && sq.aiWeaponMode === 0
+            ? 4.95
+            : 4.4
         : sq.command === 'CHARGE'
           ? 2.55
           : 2.15;
@@ -2080,33 +2196,81 @@ export class BattleSimulation {
       s.inFord = isInRiverFord(s.x, s.z);
 
       let desiredFacing = sq.facing;
-      if (nearbyEnemy && sq.orderState !== 'ROUTED') {
+      const isJinCavSkirmishing =
+        s.unitType === 'laterjin_cavalry' &&
+        sq.aiWeaponMode === 0 &&
+        !s.inMelee &&
+        sq.orderState !== 'ROUTED';
+
+      if (isJinCavSkirmishing) {
+        if (actualSpeed > 0.24) {
+          desiredFacing = safeAtan2(s.x - prevX, s.z - prevZ, sq.facing);
+        }
+      } else if (nearbyEnemy && sq.orderState !== 'ROUTED') {
         desiredFacing = safeAtan2(nearbyEnemy.x - s.x, nearbyEnemy.z - s.z, s.facing);
       } else if (actualSpeed > 0.24) {
         desiredFacing = safeAtan2(s.x - prevX, s.z - prevZ, s.facing);
       }
-      const turnRate = s.inMelee ? 5.2 : s.isCavalry ? 2.6 : 3.4;
+      const turnRate = s.inMelee ? 5.2 : s.isCavalry ? 3.2 : 3.4;
       s.facing = lerpAngle(s.facing, desiredFacing, turnRate * dt);
 
-      if (sq.orderState === 'ROUTED') s.anim = 'rout';
-      else if (
+      if (s.unitType !== 'laterjin_cavalry' || s.weaponState === 1 || sq.orderState === 'ROUTED') {
+        s.upperYawRad = dampUpperYaw(s.upperYawRad, 0, dt);
+      }
+
+      if (sq.orderState === 'ROUTED') {
+        s.anim = 'rout';
+        s.attackVariant = 0;
+      } else if (s.unitType === 'laterjin_cavalry' && s.weaponSwitchTimer > 0 && !s.inMelee) {
+        s.anim = 'draw_saber';
+        s.attackVariant = 3;
+      } else if (
         s.chargeAnimTimer > 0 ||
         chargingApproach ||
-        (sq.command === 'CHARGE' && !s.inMelee && actualSpeed > profile.moveSpeed * 1.02)
+        (sq.command === 'CHARGE' &&
+          !s.inMelee &&
+          (s.unitType !== 'laterjin_cavalry' || s.weaponState === 1) &&
+          actualSpeed > profile.moveSpeed * 1.02)
       ) {
         s.anim = 'charge';
-      } else if (s.inMelee || s.meleeWindupTimer > 0) s.anim = 'melee';
-      else if (s.fireAnimTimer > 0) s.anim = 'fire';
-      else if (s.aimAnimTimer > 0) s.anim = 'aim';
-      else if (actualSpeed > 0.22) s.anim = 'march';
-      else if (s.unitType === 'ming_matchlock' && sq.volleyReady < 0.84) s.anim = 'reload';
-      else if (
+        s.attackVariant = 1;
+      } else if (s.inMelee || s.meleeWindupTimer > 0) {
+        s.anim = 'melee';
+        s.attackVariant = s.unitType === 'laterjin_heavy_melee' ? 1 : 0;
+      } else if (s.hitstunTimer > 0 && s.hitRecoil > 0.45) {
+        s.anim = 'hit_stagger';
+        s.attackVariant = 0;
+      } else if (s.fireAnimTimer > 0) {
+        s.anim = 'fire';
+        s.attackVariant = 0;
+      } else if (
+        s.aimAnimTimer > 0 ||
+        (s.unitType === 'laterjin_cavalry' &&
+          s.weaponState === 0 &&
+          sq.aiWeaponMode === 0 &&
+          s.arrowsLeft > 0 &&
+          actualSpeed > 0.35 &&
+          (sq.aiMode === 'SKIRMISH_ORBIT' ||
+            sq.aiMode === 'PARTHIAN_KITE' ||
+            sq.aiMode === 'FLANK_HARASS'))
+      ) {
+        s.anim = 'aim';
+        s.attackVariant = 0;
+      } else if (actualSpeed > 0.22) {
+        s.anim = 'march';
+        s.attackVariant = 0;
+      } else if (s.unitType === 'ming_matchlock' && sq.volleyReady < 0.84) {
+        s.anim = 'reload';
+        s.attackVariant = 3;
+      } else if (
         (s.unitType === 'ming_spearman' || s.unitType === 'ming_shield_guard') &&
         sq.command === 'HOLD_FORMATION'
       ) {
         s.anim = 'brace';
+        s.attackVariant = 2;
       } else {
         s.anim = 'idle';
+        s.attackVariant = 0;
       }
     }
   }
@@ -2125,7 +2289,7 @@ export class BattleSimulation {
             ? 5.2
             : 8.5;
       case 'laterjin_cavalry':
-        return sq.aiPreferMelee ? 10.5 : 3.8;
+        return sq.aiPreferMelee || sq.aiWeaponMode === 1 ? 10.5 : 3.8;
       case 'laterjin_heavy_melee':
         return 6.2;
       case 'laterjin_archer':
@@ -2135,15 +2299,120 @@ export class BattleSimulation {
     }
   }
 
-  // ==================== 远程齐射 ====================
+  // ==================== 远程齐射（含后金移动单骑错峰骑射） ====================
 
   private updateRangedCombat(dt: number): void {
     for (const sq of this.squads) {
       if (sq.evacuated || sq.aliveCount <= 0 || sq.orderState === 'ROUTED') continue;
       if (sq.unitType === 'ming_matchlock') {
         this.updateMatchlockSquad(sq, dt);
-      } else if (sq.unitType === 'laterjin_archer' || sq.unitType === 'laterjin_cavalry') {
+      } else if (sq.unitType === 'laterjin_archer') {
         this.updateJinRangedSquad(sq, dt);
+      } else if (sq.unitType === 'laterjin_cavalry') {
+        this.updateJinCavalryArchery(sq, dt);
+      }
+    }
+  }
+
+  private updateJinCavalryArchery(sq: InternalSquad, dt: number): void {
+    sq.cavalryVolleyBatchTimer += dt;
+    const prof = UNIT_PROFILES.laterjin_cavalry;
+    const target =
+      sq.aiTargetSquadId
+        ? (() => {
+            const locked = this.squadMap.get(sq.aiTargetSquadId);
+            if (locked && !locked.evacuated && locked.aliveCount > 0) {
+              const d = hypot(locked.centerX - sq.centerX, locked.centerZ - sq.centerZ);
+              if (d >= prof.rangedMinRange && d <= prof.rangedRange) return locked;
+            }
+            return this.findBestRangedTarget(sq, prof.rangedMinRange, prof.rangedRange);
+          })()
+        : this.findBestRangedTarget(sq, prof.rangedMinRange, prof.rangedRange);
+
+    const aliveList = this.collectAliveFromSquad(sq);
+    const canShootMode = sq.aiWeaponMode === 0 && !sq.aiPreferMelee;
+
+    for (let i = 0; i < aliveList.length; i++) {
+      const s = aliveList[i];
+      if (s.shootCooldown > 0) s.shootCooldown = Math.max(0, s.shootCooldown - dt);
+
+      if (!target || !canShootMode || s.weaponState === 1 || s.weaponSwitchTimer > 0 || s.inMelee || s.arrowsLeft <= 0) {
+        s.upperYawRad = dampUpperYaw(s.upperYawRad, 0, dt);
+        continue;
+      }
+
+      const tx = target.centerX - s.x;
+      const tz = target.centerZ - s.z;
+      const d = hypot(tx, tz);
+      if (d < prof.rangedMinRange || d > prof.rangedRange + 3.0) {
+        s.upperYawRad = dampUpperYaw(s.upperYawRad, 0, dt);
+        continue;
+      }
+
+      const aimFacing = safeAtan2(tx, tz, s.facing);
+      const relYaw = normalizeAngle(aimFacing - s.facing);
+      // 限制骑手上身扭转物理舒适区 [-145°, +155°]
+      const clampedRelYaw = clamp(relYaw, -2.53, 2.71);
+      s.upperYawRad = dampUpperYaw(s.upperYawRad, clampedRelYaw, dt);
+
+      if (s.shootCooldown <= 0.45 && s.shootCooldown > 0) {
+        s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.25);
+      }
+
+      if (s.shootCooldown <= 0) {
+        // 右侧逆手盲区 (-150° ~ -20°) 命中衰减 -45%，左侧与左后驰射全精度
+        const inLeftOrFrontArc = relYaw >= -0.35 && relYaw <= 2.65;
+        const acc = inLeftOrFrontArc ? 1.0 : 0.55;
+        s.arrowsLeft = Math.max(0, s.arrowsLeft - 1);
+        s.fireAnimTimer = 0.45;
+        s.shootCooldown = 2.8 + this.nextRand() * 0.55;
+
+        sq.cavalryPendingVolleyShots += 1;
+        sq.cavalryPendingAccuracySum += acc;
+        sq.cavalryPendingVolleyTargetId = target.id;
+      }
+    }
+
+    if (
+      sq.cavalryVolleyBatchTimer >= 0.35 &&
+      sq.cavalryPendingVolleyShots > 0 &&
+      sq.cavalryPendingVolleyTargetId
+    ) {
+      const batchTarget = this.squadMap.get(sq.cavalryPendingVolleyTargetId);
+      const shots = sq.cavalryPendingVolleyShots;
+      const avgAcc = clamp(sq.cavalryPendingAccuracySum / shots, 0.45, 1.0);
+      sq.cavalryVolleyBatchTimer = 0;
+      sq.cavalryPendingVolleyShots = 0;
+      sq.cavalryPendingAccuracySum = 0;
+      sq.cavalryPendingVolleyTargetId = null;
+
+      if (batchTarget && !batchTarget.evacuated && batchTarget.aliveCount > 0) {
+        const dist = hypot(batchTarget.centerX - sq.centerX, batchTarget.centerZ - sq.centerZ);
+        this.ai.notifyVolleyFired(sq.id);
+        this.frameEvents.push({
+          type: 'arrow_volley',
+          x: sq.centerX,
+          y: sq.centerY + 2.0,
+          z: sq.centerZ,
+          targetX: batchTarget.centerX,
+          targetY: batchTarget.centerY + 1.0,
+          targetZ: batchTarget.centerZ,
+          faction: 'laterjin',
+          count: shots,
+          squadId: sq.id,
+        });
+        this.pendingImpacts.push({
+          remainingSec: clamp(dist / 26, 0.35, 1.45),
+          kind: 'arrow',
+          attackerSquadId: sq.id,
+          attackerFaction: 'laterjin',
+          attackerX: sq.centerX,
+          attackerY: sq.centerY,
+          attackerZ: sq.centerZ,
+          targetSquadId: batchTarget.id,
+          shooterCount: shots,
+          accuracyMul: avgAcc,
+        });
       }
     }
   }
@@ -2265,7 +2534,7 @@ export class BattleSimulation {
       }
       if (shooters === 0) return;
 
-      const baseCd = sq.isCavalry ? JIN_CAVALRY_BOW_COOLDOWN_SEC : JIN_ARCHER_COOLDOWN_SEC;
+      const baseCd = JIN_ARCHER_COOLDOWN_SEC;
       sq.volleyCooldown = baseCd + (this.nextRand() - 0.5) * 0.65;
       this.ai.notifyVolleyFired(sq.id);
 
@@ -2380,6 +2649,9 @@ export class BattleSimulation {
           shock += 4.5;
           targetSq.gunShockCooldown = 6.0;
         }
+        if (targetSq.unitType === 'laterjin_cavalry' && atkDist <= 35.0 && hits >= 2) {
+          shock += 6.5;
+        }
         if (targetSq.unitType === 'laterjin_heavy_melee') shock *= 0.85;
         if (isFlankOrRear) shock *= 1.3;
         if (targetSq.command === 'HOLD_FORMATION') shock *= 0.75;
@@ -2417,8 +2689,9 @@ export class BattleSimulation {
           shapeArrowCover *
           holdCover *
           shieldScreenMul *
-          nightTorchBonus,
-        0.1,
+          nightTorchBonus *
+          (imp.accuracyMul ?? 1.0),
+        0.08,
         0.65,
       );
       let hits = 0;
@@ -2625,9 +2898,14 @@ export class BattleSimulation {
       attacker.chargeMomentumTimer = 0;
       attacker.chargeRearmTimer = 0;
       attacker.chargeAnimTimer = 0.72;
+      attacker.attackVariant = 1;
       const wedgeBonus = atkSq.formationShape === 'special' ? 1.35 : 1.0;
       const momentumScale = 0.55 + 0.45 * clamp(vCav / 5.5, 0.45, 1.3);
       dmg += profile.chargePower * wedgeBonus * momentumScale;
+      // 后金骑兵拔刀高速冲锋破甲加成（ADR-038 V2.1b）
+      if (attacker.unitType === 'laterjin_cavalry' && attacker.weaponState === 1 && vCav >= 4.55) {
+        dmg += 15.0;
+      }
 
       defender.hitRecoil = 1.0;
       defender.hitstunTimer = Math.max(defender.hitstunTimer, 0.24);
@@ -2757,6 +3035,10 @@ export class BattleSimulation {
         ? damage * (soldier.faction === 'ming' ? 0.68 : 1.18)
         : damage;
     soldier.hp -= dmg;
+    if (soldier.hp > 0) {
+      soldier.hitFlashTimer = 0.12;
+      return;
+    }
     if (soldier.hp <= 0) {
       soldier.hp = 0;
       soldier.alive = false;
@@ -2796,6 +3078,10 @@ export class BattleSimulation {
       const prof = UNIT_PROFILES[sq.unitType];
       sq.timeSinceDamage += dt;
       sq.lossRate4s *= lossDecay;
+      sq.meleeBoggedSec =
+        sq.meleeRatio >= 0.25
+          ? sq.meleeBoggedSec + dt
+          : Math.max(0, sq.meleeBoggedSec - dt * 1.5);
       if (sq.gunShockCooldown > 0) sq.gunShockCooldown = Math.max(0, sq.gunShockCooldown - dt);
       if (sq.orderStateLockTimer > 0) {
         sq.orderStateLockTimer = Math.max(0, sq.orderStateLockTimer - dt);
@@ -3013,6 +3299,7 @@ export class BattleSimulation {
       let meleeCnt = 0;
       let fordCnt = 0;
       let chargeReadyCnt = 0;
+      let arrowsSum = 0;
       this.cohesionSamplesScratch.length = 0;
 
       for (let i = 0; i < sq.members.length; i++) {
@@ -3021,6 +3308,7 @@ export class BattleSimulation {
         alive++;
         sumX += s.x;
         sumZ += s.z;
+        arrowsSum += s.arrowsLeft;
         if (s.inMelee) meleeCnt++;
         if (s.inFord) fordCnt++;
         if (s.chargeImpactReady) chargeReadyCnt++;
@@ -3045,11 +3333,18 @@ export class BattleSimulation {
         sq.cohesion = computeSquadCohesion(this.cohesionSamplesScratch);
         sq.meleeRatio = meleeCnt / alive;
         sq.chargeReadyRatio = sq.isCavalry ? chargeReadyCnt / alive : 0;
+        sq.quiverRatio =
+          sq.unitType === 'laterjin_cavalry'
+            ? clamp(arrowsSum / Math.max(1, alive * 24), 0, 1)
+            : sq.unitType === 'laterjin_archer'
+              ? clamp(arrowsSum / Math.max(1, alive * 30), 0, 1)
+              : 0;
       } else {
         sq.selected = false;
         sq.cohesion = 0;
         sq.meleeRatio = 0;
         sq.chargeReadyRatio = 0;
+        sq.quiverRatio = 0;
         sq.inFord = false;
       }
     }
@@ -3316,4 +3611,9 @@ export class BattleSimulation {
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
     return this.rngState / 0x100000000;
   }
+}
+
+function dampUpperYaw(current: number, target: number, dt: number): number {
+  const diff = normalizeAngle(target - current);
+  return normalizeAngle(current + diff * (1 - Math.exp(-8.5 * dt)));
 }
