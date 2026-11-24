@@ -1,4 +1,10 @@
 import {
+  SOLDIER_FLOAT_STRIDE,
+  decodeAlive,
+  decodeAnimIndex,
+  type SoldierRenderBuffer,
+} from '../engine/renderBuffer';
+import {
   isInRiverFord,
   sampleRiverSignedDist,
   type BattleEvent,
@@ -6,6 +12,7 @@ import {
   type FormationShape,
   type OrderState,
   type SimulationState,
+  type SoldierSnapshot,
   type SquadCommand,
 } from '../shared/contracts';
 
@@ -367,7 +374,11 @@ export class BattleSoundEngine {
    * 零 GC 连续战场声景更新：依据相机焦距/风沙/河岸浅滩/近战密度/骑兵与步兵机动驱动底层环境音床，
    * 并自动完成阶段切曲（Vanguard -> Night Siege）与暂停音量退让。
    */
-  public updateBattlefieldBeds(_dt: number, state: SimulationState): void {
+  public updateBattlefieldBeds(
+    _dt: number,
+    state: Omit<SimulationState, 'soldiers'> & { soldiers?: readonly SoldierSnapshot[] },
+    renderBuffer?: SoldierRenderBuffer,
+  ): void {
     if (this.disposed || !this.ctx || !this.wantAmbience) return;
 
     const paused = state.paused;
@@ -394,17 +405,39 @@ export class BattleSoundEngine {
 
     let fordWaders = 0;
     let meleeCount = 0;
-    const soldiers = state.soldiers;
-    for (let i = 0; i < soldiers.length; i++) {
-      const s = soldiers[i];
-      if (!s.alive) continue;
-      const dSq =
-        (s.x - this.listenerX) * (s.x - this.listenerX) +
-        (s.z - this.listenerZ) * (s.z - this.listenerZ);
-      if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
-      const w = 1 - Math.sqrt(dSq) / 80;
-      if (s.inMelee) meleeCount += w;
-      if (s.inFord && s.speedRatio > 0.15) fordWaders += w;
+    if (renderBuffer) {
+      const floats = renderBuffer.floats;
+      const flags = renderBuffer.flags;
+      for (let i = 0; i < renderBuffer.count; i++) {
+        const fl = flags[i];
+        if (!decodeAlive(fl)) continue;
+        const fBase = i * SOLDIER_FLOAT_STRIDE;
+        const sx = floats[fBase];
+        const sz = floats[fBase + 2];
+        const dSq =
+          (sx - this.listenerX) * (sx - this.listenerX) +
+          (sz - this.listenerZ) * (sz - this.listenerZ);
+        if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
+        const w = 1 - Math.sqrt(dSq) / 80;
+        const animIdx = decodeAnimIndex(fl);
+        if (animIdx === 3) meleeCount += w;
+        if ((animIdx === 1 || animIdx === 7 || animIdx === 8) && isInRiverFord(sx, sz)) {
+          fordWaders += w;
+        }
+      }
+    } else if (state.soldiers) {
+      const soldiers = state.soldiers;
+      for (let i = 0; i < soldiers.length; i++) {
+        const s = soldiers[i];
+        if (!s.alive) continue;
+        const dSq =
+          (s.x - this.listenerX) * (s.x - this.listenerX) +
+          (s.z - this.listenerZ) * (s.z - this.listenerZ);
+        if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
+        const w = 1 - Math.sqrt(dSq) / 80;
+        if (s.inMelee) meleeCount += w;
+        if (s.inFord && s.speedRatio > 0.15) fordWaders += w;
+      }
     }
 
     let cavMoveWeight = 0;
@@ -785,6 +818,9 @@ export class BattleSoundEngine {
       this.ctx = null;
     }
 
+    this.masterCompressor?.disconnect();
+    this.reverbWetBus?.disconnect();
+    this.musicBus?.disconnect();
     this.masterGain = null;
     this.masterCompressor = null;
     this.sfxDryBus = null;

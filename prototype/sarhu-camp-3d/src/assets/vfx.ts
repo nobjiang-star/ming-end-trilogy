@@ -1532,7 +1532,11 @@ transformed.y -= fx * fx * 0.055;`,
     }
   }
 
-  public update(dt: number, state: SimulationState, camPos?: THREE.Vector3): void {
+  public update(
+    dt: number,
+    state: Omit<SimulationState, 'soldiers'>,
+    camPos?: THREE.Vector3,
+  ): void {
     const safeDt = Math.max(0.001, Math.min(dt, 0.1));
     this.clock += safeDt;
     this.flagShaderUniforms.uTime.value = this.clock;

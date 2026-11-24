@@ -15,11 +15,16 @@ npm run dev
 
 浏览器打开 Vite 本地地址（默认 `http://127.0.0.1:5173/`；联调演示亦可指定端口如 `5181`）。
 
-生产类型检查与打包验证：
+生产类型检查、单元测试、仿真基准与打包验证：
 
 ```bash
+npm run typecheck
+npm test
+npm run bench:sim
 npm run build
 ```
+
+可在 URL 叠加 `?worker=0` 强制退回主线程确定性同步仿真（`?shot=`、`?ff=`、`?bench=1` 亦自动启用同步模式；默认采用 ES Module Web Worker 后台仿真 + Transferable SoA 渲染缓冲）。
 
 ---
 
@@ -85,13 +90,17 @@ npm run build
 
 ---
 
-## Demo 优化进度与实测结论（ADR-026 ~ ADR-036）
+## Demo 优化进度与实测结论（ADR-026 ~ ADR-037）
 
-按 [Demo画面与手感优化方案-v1.md](../../docs/design/Demo画面与手感优化方案-v1.md) 推进第 0–2 阶段与 **ADR-029 / ADR-031** 后，已依 [第一关综合重设计方案 v2](../../docs/design/第一关综合重设计方案-Gemini-v2.md) 完成 **ADR-033**、**ADR-034**、**ADR-035（独立新手训练场地图与攻寨教学）** 与 **ADR-036（移出 Unity 工程、纯网页端续研）**：
+按 [Demo画面与手感优化方案-v1.md](../../docs/design/Demo画面与手感优化方案-v1.md) 与 [V2架构调研与重构方案.md](../../docs/design/V2架构调研与重构方案.md) 推进后，现已在 `v1.0.0` 基线完成 **ADR-035（独立新手训练场地图与攻寨教学）**、**ADR-036（移出 Unity 工程）** 与 **ADR-037（V2 `2.0.0-alpha.1` 引擎架构重构一期）**：
+
+- **已完成 ADR-037「V2 引擎架构重构一期（Worker 离主线程 + SoA 缓冲 + 引擎核解耦）」**：
+  - 抽离 `src/engine/` 8 个纯引擎模块（`TypedEventBus`、`FixedTimestepClock`、`ScenarioRegistry`、`SoldierRenderBuffer`、`RtsCameraController`、`RtsInputController`、`simWorker.ts`、`simClient.ts`）与 `src/sim/unitProfiles.ts`；[`instancedArmy.ts`](./src/assets/instancedArmy.ts) 与 [`soundEngine.ts`](./src/audio/soundEngine.ts) 接入零分配 `TypedArray` 更新与 `sampleTerrainNormalInto`；启用 TS `noUnusedLocals/noUnusedParameters`、Vite `vendor-three` 分包及 `tests/*.test.ts` 自动化回归与 `bench:sim`。
+  - **已实测验证（2026-11-24）**：`npm run build` 0 错 0 警告（`2.76s`，主应用 `408.08 kB` / gzip `125.73 kB` + `vendor-three` `639.50 kB` + `simWorker` `100.25 kB`）；`npm test` `7/7` 通过；`npm run bench:sim`（300 步）`0.5x` 提速 **`39.7%`**（`8.489 -> 5.122 ms/step`）；内置浏览器实测默认 `Worker` 模式（含训练场 `1440×900` / `1280×720` 全 HUD `0` 重叠、5 步攻寨夺旗、跳转萨尔浒与不暂停键位速查表）及 `?worker=0&shot=1` `Sync` 兜底模式全程 `0` 报错，并完成实机截图看图复核。
 
 - **已完成 ADR-035「独立新手训练场地图（辽东演武校场 · 攻寨教学）」（替代 ADR-034 战场内叠加引导）**：
   - 将新手引导从萨尔浒主战场剥离为独立 `ScenarioId`（`'sarhu' | 'training'`）：新增 [`buildTrainingEnvironment`](./src/assets/terrainAndProps.ts)、[`TRAINING_WORLD`](./src/shared/contracts.ts)、[`invalidateTerrainCache`](./src/sim/formations.ts)、[`TRAINING_DISPATCHES`](./src/shared/dispatches.ts)、专属 4 营明军方阵 vs 3 队木寨守军与东侧木寨旗台占领机制（`trainingCampCapture` -> `TRAINING_VICTORY`），并在萨尔浒主战场将 `F1`/`引导` 收敛为不暂停战局的 2×2 键位速查表。
-  - **已实测验证（2026-11-24）**：`npm run build`（`tsc --noEmit && vite build`）0 报错通过（2.00s，`dist/assets/index-CYjSbUZE.js` `1,028.89 kB / gzip 306.39 kB`）；1619 史料红线扫描（`tutorial.ts` / `hud.ts` / `dispatches.ts`）无新增违规词；无头双场景仿真测试通过（`'training'` @ `0.5` 缩放 `77.85s` / `1557` 步达成 `TRAINING_VICTORY` 占领 `100%`，`0` NaN、`0` 深水违规；切回 `'sarhu'` 后 `0.5x` `501/120/261`、`1.0x` `1000/240/520` 编制完整无损）。注：本轮提交前用户指示直接收口入库，训练场 3D 实机浏览器画面与 UI 交互留待提交后在真实浏览器复核。
+  - **已实测验证（2026-11-24）**：`npm run build`（`tsc --noEmit && vite build`）0 报错通过；1619 史料红线扫描无新增违规词；无头双场景仿真测试通过（`'training'` @ `0.5` 缩放 `77.85s` / `1557` 步达成 `TRAINING_VICTORY` 占领 `100%`，`0` NaN、`0` 深水违规；切回 `'sarhu'` 后 `0.5x` `501/120/261`、`1.0x` `1000/240/520` 编制完整无损），并已于 V2 浏览器实机完成 `1440×900` / `1280×720` 零重叠、5 步攻寨夺旗与截图看图复核。
 
 - **已完成 ADR-034「6 步实时互动新手引导与键位速查表」**：
   - 新增 [`src/ui/tutorial.ts`](./src/ui/tutorial.ts)、顶栏 `引导`（`F1`）入口、战前简报引导/跳过分流、古铜编钟轻柔步进音效（`playTutorialStep`）、世界旗牌与 HUD 聚光脉冲及 2×2 键位速查表，并支持 `?tutorial=1|0` 与 `localStorage` 首次记忆（`sarhu_tutorial_done_v1`）。

@@ -10,9 +10,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  ANIM_STATE_TO_INDEX,
+  SOLDIER_FLOAT_STRIDE,
+  UNIT_TYPE_TO_INDEX,
+  decodeAlive,
+  decodeAnimIndex,
+  decodeUnitTypeIndex,
+  type SoldierRenderBuffer,
+} from '../engine/renderBuffer';
+import {
   isCavalryUnit,
   sampleTerrainHeight,
-  sampleTerrainNormal,
+  sampleTerrainNormalInto,
   type SoldierAnimState,
   type SoldierSnapshot,
   type UnitType,
@@ -152,25 +161,6 @@ function createArmyDetailTexture(): THREE.DataTexture {
   tex.colorSpace = THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
-}
-
-function unitTypeToIndex(unitType: UnitType): number {
-  switch (unitType) {
-    case 'ming_spearman':
-      return 0;
-    case 'ming_shield_guard':
-      return 1;
-    case 'ming_matchlock':
-      return 2;
-    case 'ming_cavalry':
-      return 3;
-    case 'laterjin_archer':
-      return 4;
-    case 'laterjin_heavy_melee':
-      return 5;
-    case 'laterjin_cavalry':
-      return 6;
-  }
 }
 
 function isRangedUnit(unitType: UnitType): boolean {
@@ -481,9 +471,10 @@ export class InstancedArmyRenderer {
   private readonly projScreenMatrix = new THREE.Matrix4();
   private readonly cullSphere = new THREE.Sphere(new THREE.Vector3(), 14.0);
 
-  // 平滑死亡倒地状态跟踪（按 soldier.id 追踪由活转死的 0.48-0.62s 倒地进度）
-  private readonly seenAliveIds = new Set<string>();
-  private readonly deathTimers = new Map<string, number>();
+  // 零 GC 平滑死亡倒地状态跟踪（按稳定整数索引追踪由活转死的 0.48-0.62s 倒地进度）
+  private seenAlive = new Uint8Array(2800);
+  private deathTimers = new Float32Array(2800).fill(-1);
+  private readonly tmpTerrainNormal = { x: 0, y: 1, z: 0 };
 
   // 零堆分配复用的数学临时对象
   private readonly tmpMat = new THREE.Matrix4();
@@ -759,8 +750,22 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
   }
 
   public resetTransientState(): void {
-    this.seenAliveIds.clear();
-    this.deathTimers.clear();
+    this.seenAlive.fill(0);
+    this.deathTimers.fill(-1);
+  }
+
+  private ensureTrackerCapacity(keyIdx: number): void {
+    if (keyIdx < this.seenAlive.length) return;
+    let nextCap = this.seenAlive.length;
+    while (nextCap <= keyIdx) nextCap *= 2;
+    const nextSeen = new Uint8Array(nextCap);
+    nextSeen.set(this.seenAlive);
+    this.seenAlive = nextSeen;
+
+    const nextTimers = new Float32Array(nextCap);
+    nextTimers.fill(-1);
+    nextTimers.set(this.deathTimers);
+    this.deathTimers = nextTimers;
   }
 
   public setCastShadow(enabled: boolean): void {
@@ -796,230 +801,238 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
   }
 
-  public update(
-    soldiers: readonly SoldierSnapshot[],
-    hiddenSoldierId: string | null,
-    dt = 0.016,
-    timeSec = 0,
-    camera?: THREE.Camera,
-  ): void {
-    const safeDt = Math.max(0, Math.min(dt, 0.1));
+  private beginFrame(timeSec: number, camera?: THREE.Camera): boolean {
     this.shaderUniforms.uTime.value = timeSec;
     this.bucketCounts.fill(0);
-
     const doCull = camera !== undefined;
     if (camera) {
       camera.updateMatrixWorld();
       this.projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
     }
+    return doCull;
+  }
 
-    let shadowWriteIdx = 0;
+  private renderSoldierInstance(
+    keyIdx: number,
+    x: number,
+    y: number,
+    z: number,
+    facingRaw: number,
+    animTime: number,
+    hitRecoilRaw: number,
+    uIdx: number,
+    animIdx: number,
+    alive: boolean,
+    safeDt: number,
+    doCull: boolean,
+    shadowWriteIdx: number,
+  ): number {
+    this.ensureTrackerCapacity(keyIdx);
+    const isDead = !alive || animIdx === 9;
+    const hash = (Math.imul(keyIdx + 1, 2654435761) >>> 0) & 0x7fffffff;
+    let deathDur = 1.0;
 
-    for (let i = 0; i < soldiers.length; i++) {
-      const s = soldiers[i];
-      if (hiddenSoldierId !== null && s.id === hiddenSoldierId) continue;
-
-      const isDead = !s.alive || s.anim === 'dead';
-      const hash = (Math.imul(i + 1, 2654435761) >>> 0) & 0x7fffffff;
-      let deathDur = 1.0;
-
-      if (isDead) {
-        let cur = this.deathTimers.get(s.id);
-        if (cur === undefined) {
-          cur = this.seenAliveIds.has(s.id) ? 0 : 1.0;
-          this.deathTimers.set(s.id, cur);
-        } else {
-          const speedMult = 1 / (0.48 + (hash % 15) * 0.01);
-          cur = Math.min(1.0, cur + safeDt * speedMult);
-          this.deathTimers.set(s.id, cur);
-        }
-        deathDur = cur;
+    if (isDead) {
+      let cur = this.deathTimers[keyIdx];
+      if (cur < 0) {
+        cur = this.seenAlive[keyIdx] === 1 ? 0 : 1.0;
+        this.deathTimers[keyIdx] = cur;
       } else {
-        this.seenAliveIds.add(s.id);
-        this.deathTimers.delete(s.id);
+        const speedMult = 1 / (0.48 + (hash % 15) * 0.01);
+        cur = Math.min(1.0, cur + safeDt * speedMult);
+        this.deathTimers[keyIdx] = cur;
       }
+      deathDur = cur;
+    } else {
+      this.seenAlive[keyIdx] = 1;
+      this.deathTimers[keyIdx] = -1;
+    }
 
-      if (doCull) {
-        this.cullSphere.center.set(s.x, s.y + 1.0, s.z);
-        if (!this.frustum.intersectsSphere(this.cullSphere)) {
-          continue;
-        }
+    if (doCull) {
+      this.cullSphere.center.set(x, y + 1.0, z);
+      if (!this.frustum.intersectsSphere(this.cullSphere)) {
+        return shadowWriteIdx;
       }
+    }
 
-      const uIdx = unitTypeToIndex(s.unitType);
-      const isCav = uIdx === 3 || uIdx === 6;
-      const ranged = isRangedUnit(s.unitType);
-      const hash2 = (Math.imul(hash ^ 0x9e3779b9, 2246822519) >>> 0) & 0x7fffffff;
+    const isCav = uIdx === 3 || uIdx === 6;
+    const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6;
+    const hash2 = (Math.imul(hash ^ 0x9e3779b9, 2246822519) >>> 0) & 0x7fffffff;
 
-      const equipVariant = hash & 1;
-      const isRout = s.anim === 'rout';
+    const equipVariant = hash & 1;
+    const isRout = animIdx === 8;
 
-      const jitterSpan = isDead || isRout ? (isCav ? 0.32 : 0.44) : isCav ? 0.16 : 0.24;
-      const jx = s.x + (((hash % 201) / 100 - 1) * jitterSpan);
-      const jz = s.z + (((hash2 % 201) / 100 - 1) * jitterSpan);
-      const jy = sampleTerrainHeight(jx, jz);
+    const jitterSpan = isDead || isRout ? (isCav ? 0.32 : 0.44) : isCav ? 0.16 : 0.24;
+    const jx = x + ((hash % 201) / 100 - 1) * jitterSpan;
+    const jz = z + ((hash2 % 201) / 100 - 1) * jitterSpan;
+    const jy = sampleTerrainHeight(jx, jz);
 
-      const yawJitterMax = isDead || isRout ? 0.28 : 0.14;
-      const yawJitter = ((hash >>> 8) % 201) / 100 - 1;
-      const facing = s.facing + yawJitter * yawJitterMax;
+    const yawJitterMax = isDead || isRout ? 0.28 : 0.14;
+    const yawJitter = ((hash >>> 8) % 201) / 100 - 1;
+    const facing = facingRaw + yawJitter * yawJitterMax;
 
-      const scaleY = 0.94 + ((hash >>> 12) % 101) * 0.0012;
-      const scaleXZ = scaleY * (0.96 + ((hash2 >>> 10) % 101) * 0.0008);
+    const scaleY = 0.94 + ((hash >>> 12) % 101) * 0.0012;
+    const scaleXZ = scaleY * (0.96 + ((hash2 >>> 10) % 101) * 0.0008);
 
-      const hueShift = (((hash >>> 16) % 201) / 100 - 1) * 0.078;
-      const valueMul = 0.88 + ((hash2 >>> 14) % 101) * 0.0022;
-      const horseVar = (hash >>> 3) & 3;
-      const phaseSeed = 0.1 + (hash2 % 900) / 1000;
+    const hueShift = (((hash >>> 16) % 201) / 100 - 1) * 0.078;
+    const valueMul = 0.88 + ((hash2 >>> 14) % 101) * 0.0022;
+    const horseVar = (hash >>> 3) & 3;
+    const phaseSeed = 0.1 + (hash2 % 900) / 1000;
 
-      let actionIdx = 0;
-      let instPhase = phaseSeed;
+    let actionIdx = 0;
+    let instPhase = phaseSeed;
 
-      if (isDead) {
-        instPhase = 0;
-        const ease = 1 - Math.pow(1 - deathDur, 3);
-        const normal = sampleTerrainNormal(jx, jz);
-        const rawSlope = Math.atan2(
-          normal.x * Math.sin(facing) + normal.z * Math.cos(facing),
-          normal.y,
+    if (isDead) {
+      instPhase = 0;
+      const ease = 1 - Math.pow(1 - deathDur, 3);
+      sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
+      const rawSlope = Math.atan2(
+        this.tmpTerrainNormal.x * Math.sin(facing) + this.tmpTerrainNormal.z * Math.cos(facing),
+        this.tmpTerrainNormal.y,
+      );
+      const forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
+      const rollSign = (hash & 2) === 0 ? 1 : -1;
+      const targetPitch = isCav ? 0 : ((hash & 4) === 0 ? 1.44 : -1.42) + forwardSlope * 0.82;
+      const targetRoll = isCav ? rollSign * 1.48 : rollSign * (0.16 + (hash2 % 12) * 0.02);
+      const sinkY = isCav ? 0.18 : 0.13;
+
+      this.tmpPos.set(jx, jy + sinkY * ease, jz);
+      this.tmpEuler.set(targetPitch * ease, facing, targetRoll * ease, 'YXZ');
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      const deadTint = 0.68 + (hash % 7) * 0.015;
+      this.tmpColor.setRGB(deadTint, deadTint * 0.96, deadTint * 0.92);
+      actionIdx = 0;
+    } else {
+      const recoil = Math.max(0, Math.min(1, hitRecoilRaw));
+      this.tmpPos.set(jx, jy, jz);
+      this.tmpEuler.set(-recoil * 0.34, facing, 0, 'YXZ');
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
+      this.tmpColor.setRGB(tone, tone * (1 - recoil * 0.08), tone * (1 - recoil * 0.12));
+
+      switch (animIdx) {
+        case 1: // march
+        case 8: // rout
+          actionIdx = 1;
+          break;
+        case 3: // melee
+          actionIdx = 2;
+          break;
+        case 4: // aim
+        case 5: // fire
+        case 6: // reload
+          actionIdx = ranged ? 3 : 0;
+          break;
+        case 7: // charge
+          actionIdx = uIdx === 3 ? 3 : 1;
+          break;
+        case 2: // brace
+          actionIdx = !isCav && !ranged ? 3 : 0;
+          break;
+        default:
+          actionIdx = 0;
+          break;
+      }
+    }
+
+    this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
+    this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+
+    const bIdx = bucketIndex(uIdx, equipVariant, actionIdx);
+    const writeIdx = this.bucketCounts[bIdx];
+    const mesh =
+      writeIdx >= this.bucketCapacities[bIdx]
+        ? this.growBucket(bIdx, writeIdx + 1)
+        : this.buckets[bIdx];
+
+    mesh.setMatrixAt(writeIdx, this.tmpMat);
+    mesh.setColorAt(writeIdx, this.tmpColor);
+
+    const pArr = this.bucketInstAttrs[bIdx].array as Float32Array;
+    const pBase = writeIdx * 4;
+    pArr[pBase] = hueShift;
+    pArr[pBase + 1] = valueMul;
+    pArr[pBase + 2] = horseVar;
+    pArr[pBase + 3] = instPhase;
+
+    const morphCount = this.bucketMorphCounts[bIdx];
+    if (morphCount > 0) {
+      const phaseOffset = (hash % 97) * 0.031;
+      if (actionIdx === 1) {
+        const freq = isCav ? 7.2 : 6.6;
+        const speedScale = animIdx === 8 || animIdx === 7 ? 1.45 : 1.0;
+        this.setCyclicMorph(
+          mesh,
+          writeIdx,
+          morphCount,
+          4,
+          (animTime + phaseOffset) * speedScale,
+          (Math.PI * 2) / freq,
         );
-        const forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
-        const rollSign = (hash & 2) === 0 ? 1 : -1;
-        const targetPitch = isCav ? 0 : ((hash & 4) === 0 ? 1.44 : -1.42) + forwardSlope * 0.82;
-        const targetRoll = isCav ? rollSign * 1.48 : rollSign * (0.16 + (hash2 % 12) * 0.02);
-        const sinkY = isCav ? 0.18 : 0.13;
-
-        this.tmpPos.set(jx, jy + sinkY * ease, jz);
-        this.tmpEuler.set(targetPitch * ease, facing, targetRoll * ease, 'YXZ');
-        this.tmpQuat.setFromEuler(this.tmpEuler);
-        const deadTint = 0.68 + (hash % 7) * 0.015;
-        this.tmpColor.setRGB(deadTint, deadTint * 0.96, deadTint * 0.92);
-        actionIdx = 0;
-      } else {
-        const recoil = Math.max(0, Math.min(1, s.hitRecoil ?? 0));
-        this.tmpPos.set(jx, jy, jz);
-        this.tmpEuler.set(-recoil * 0.34, facing, 0, 'YXZ');
-        this.tmpQuat.setFromEuler(this.tmpEuler);
-        const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
-        this.tmpColor.setRGB(tone, tone * (1 - recoil * 0.08), tone * (1 - recoil * 0.12));
-
-        switch (s.anim) {
-          case 'march':
-          case 'rout':
-            actionIdx = 1;
-            break;
-          case 'melee':
-            actionIdx = 2;
-            break;
-          case 'aim':
-          case 'fire':
-          case 'reload':
-            actionIdx = ranged ? 3 : 0;
-            break;
-          case 'charge':
-            actionIdx = s.unitType === 'ming_cavalry' ? 3 : 1;
-            break;
-          case 'brace':
-            actionIdx = !isCav && !ranged ? 3 : 0;
-            break;
-          default:
-            actionIdx = 0;
-            break;
-        }
-      }
-
-      this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-
-      const bIdx = bucketIndex(uIdx, equipVariant, actionIdx);
-      const writeIdx = this.bucketCounts[bIdx];
-      const mesh =
-        writeIdx >= this.bucketCapacities[bIdx]
-          ? this.growBucket(bIdx, writeIdx + 1)
-          : this.buckets[bIdx];
-
-      mesh.setMatrixAt(writeIdx, this.tmpMat);
-      mesh.setColorAt(writeIdx, this.tmpColor);
-
-      const pArr = this.bucketInstAttrs[bIdx].array as Float32Array;
-      const pBase = writeIdx * 4;
-      pArr[pBase] = hueShift;
-      pArr[pBase + 1] = valueMul;
-      pArr[pBase + 2] = horseVar;
-      pArr[pBase + 3] = instPhase;
-
-      const morphCount = this.bucketMorphCounts[bIdx];
-      if (morphCount > 0) {
-        const phaseOffset = (hash % 97) * 0.031;
-        if (actionIdx === 1) {
-          const freq = isCav ? 7.2 : 6.6;
-          const speedScale = s.anim === 'rout' || s.anim === 'charge' ? 1.45 : 1.0;
-          this.setCyclicMorph(
-            mesh,
-            writeIdx,
-            morphCount,
-            4,
-            (s.animTime + phaseOffset) * speedScale,
-            (Math.PI * 2) / freq,
-          );
-        } else if (actionIdx === 2) {
+      } else if (actionIdx === 2) {
+        this.setCyclicMorph(
+          mesh,
+          writeIdx,
+          morphCount,
+          3,
+          animTime + phaseOffset,
+          (Math.PI * 2) / 5.8,
+        );
+      } else if (actionIdx === 3) {
+        if (uIdx === 3) {
           this.setCyclicMorph(
             mesh,
             writeIdx,
             morphCount,
             3,
-            s.animTime + phaseOffset,
-            (Math.PI * 2) / 5.8,
+            animTime + phaseOffset,
+            (Math.PI * 2) / 10.5,
           );
-        } else if (actionIdx === 3) {
-          if (s.unitType === 'ming_cavalry') {
-            this.setCyclicMorph(
-              mesh,
-              writeIdx,
-              morphCount,
-              3,
-              s.animTime + phaseOffset,
-              (Math.PI * 2) / 10.5,
-            );
-          } else if (ranged) {
-            const inf = this.morphDummy.morphTargetInfluences;
-            inf.length = morphCount;
-            if (s.anim === 'fire') {
-              const recoil = Math.exp(-((s.animTime % 0.65) * 9.5));
-              inf[0] = recoil;
-              if (morphCount > 1) inf[1] = 0;
-            } else if (s.anim === 'reload') {
-              inf[0] = 0;
-              if (morphCount > 1) inf[1] = 1;
-            } else {
-              inf[0] = 0;
-              if (morphCount > 1) inf[1] = 0;
-            }
-            mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+        } else if (ranged) {
+          const inf = this.morphDummy.morphTargetInfluences;
+          inf.length = morphCount;
+          if (animIdx === 5) {
+            const recoil = Math.exp(-((animTime % 0.65) * 9.5));
+            inf[0] = recoil;
+            if (morphCount > 1) inf[1] = 0;
+          } else if (animIdx === 6) {
+            inf[0] = 0;
+            if (morphCount > 1) inf[1] = 1;
+          } else {
+            inf[0] = 0;
+            if (morphCount > 1) inf[1] = 0;
           }
+          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
         }
-      }
-
-      this.bucketCounts[bIdx] = writeIdx + 1;
-
-      if (!this.castShadowEnabled && (!isDead || deathDur < 0.85)) {
-        const normal = sampleTerrainNormal(jx, jz);
-        this.tmpNormal.set(normal.x, normal.y, normal.z).normalize();
-        this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNormal);
-        this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facing);
-        this.tmpQuat.multiplyQuaternions(this.tmpAlignQuat, this.tmpYawQuat);
-        this.tmpPos.set(jx, jy + 0.055, jz);
-        this.tmpScale.set(isCav ? 1.35 : 0.92, 1, isCav ? 1.9 : 0.92);
-        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-        const sm =
-          shadowWriteIdx >= this.shadowCapacity
-            ? this.growShadowMesh(shadowWriteIdx + 1)
-            : this.shadowMesh;
-        sm.setMatrixAt(shadowWriteIdx, this.tmpMat);
-        shadowWriteIdx++;
       }
     }
 
+    this.bucketCounts[bIdx] = writeIdx + 1;
+
+    if (!this.castShadowEnabled && (!isDead || deathDur < 0.85)) {
+      sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
+      this.tmpNormal
+        .set(this.tmpTerrainNormal.x, this.tmpTerrainNormal.y, this.tmpTerrainNormal.z)
+        .normalize();
+      this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNormal);
+      this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facing);
+      this.tmpQuat.multiplyQuaternions(this.tmpAlignQuat, this.tmpYawQuat);
+      this.tmpPos.set(jx, jy + 0.055, jz);
+      this.tmpScale.set(isCav ? 1.35 : 0.92, 1, isCav ? 1.9 : 0.92);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      const sm =
+        shadowWriteIdx >= this.shadowCapacity
+          ? this.growShadowMesh(shadowWriteIdx + 1)
+          : this.shadowMesh;
+      sm.setMatrixAt(shadowWriteIdx, this.tmpMat);
+      shadowWriteIdx++;
+    }
+
+    return shadowWriteIdx;
+  }
+
+  private endFrame(shadowWriteIdx: number): void {
     for (let b = 0; b < BUCKET_COUNT; b++) {
       const count = this.bucketCounts[b];
       const mesh = this.buckets[b];
@@ -1048,6 +1061,84 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
       this.shadowMesh.instanceMatrix.addUpdateRange(0, shadowWriteIdx * 16);
       this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
+  }
+
+  /**
+   * V2 零 GC 主渲染路径：直接线性消费来自 Worker/Sync 仿真引擎的 SoA TypedArray 缓冲。
+   */
+  public updateFromBuffer(
+    buf: SoldierRenderBuffer,
+    hiddenSoldierKeyIdx = -1,
+    dt = 0.016,
+    timeSec = 0,
+    camera?: THREE.Camera,
+  ): void {
+    const safeDt = Math.max(0, Math.min(dt, 0.1));
+    const doCull = this.beginFrame(timeSec, camera);
+    let shadowWriteIdx = 0;
+
+    const floats = buf.floats;
+    const flags = buf.flags;
+    const keyIndices = buf.soldierIndices;
+
+    for (let i = 0; i < buf.count; i++) {
+      const keyIdx = keyIndices[i];
+      if (hiddenSoldierKeyIdx >= 0 && keyIdx === hiddenSoldierKeyIdx) continue;
+      const fBase = i * SOLDIER_FLOAT_STRIDE;
+      const fl = flags[i];
+      shadowWriteIdx = this.renderSoldierInstance(
+        keyIdx,
+        floats[fBase],
+        floats[fBase + 1],
+        floats[fBase + 2],
+        floats[fBase + 3],
+        floats[fBase + 4],
+        floats[fBase + 5],
+        decodeUnitTypeIndex(fl),
+        decodeAnimIndex(fl),
+        decodeAlive(fl),
+        safeDt,
+        doCull,
+        shadowWriteIdx,
+      );
+    }
+
+    this.endFrame(shadowWriteIdx);
+  }
+
+  /** 兼容旧快照数组渲染路径 */
+  public update(
+    soldiers: readonly SoldierSnapshot[],
+    hiddenSoldierId: string | null,
+    dt = 0.016,
+    timeSec = 0,
+    camera?: THREE.Camera,
+  ): void {
+    const safeDt = Math.max(0, Math.min(dt, 0.1));
+    const doCull = this.beginFrame(timeSec, camera);
+    let shadowWriteIdx = 0;
+
+    for (let i = 0; i < soldiers.length; i++) {
+      const s = soldiers[i];
+      if (hiddenSoldierId !== null && s.id === hiddenSoldierId) continue;
+      shadowWriteIdx = this.renderSoldierInstance(
+        i,
+        s.x,
+        s.y,
+        s.z,
+        s.facing,
+        s.animTime,
+        s.hitRecoil ?? 0,
+        UNIT_TYPE_TO_INDEX[s.unitType],
+        ANIM_STATE_TO_INDEX[s.anim],
+        s.alive,
+        safeDt,
+        doCull,
+        shadowWriteIdx,
+      );
+    }
+
+    this.endFrame(shadowWriteIdx);
   }
 
   public dispose(): void {

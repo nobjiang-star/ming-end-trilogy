@@ -1,0 +1,210 @@
+import {
+  setActiveScenario,
+  type BattleEvent,
+  type FormationShape,
+  type ScenarioId,
+  type SimulationState,
+  type SquadCommand,
+  type Vec2,
+} from '../shared/contracts';
+import { invalidateTerrainCache } from '../sim/formations';
+import { BattleSimulation } from '../sim/simulation';
+import { createSoldierRenderBuffer, type SoldierRenderBuffer } from './renderBuffer';
+
+export type WorkerSimAction =
+  | { kind: 'selectSquads'; ids: string[]; additive: boolean }
+  | { kind: 'selectAllMingSquads' }
+  | { kind: 'issueMove'; worldX: number; worldZ: number; facing?: number }
+  | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
+  | { kind: 'issueCommand'; cmd: SquadCommand }
+  | { kind: 'issueAttackSquad'; targetSquadId: string; forceCharge?: boolean }
+  | { kind: 'setFormationShape'; shape: FormationShape }
+  | { kind: 'toggleFireAtWill' }
+  | { kind: 'setPaused'; paused: boolean }
+  | { kind: 'togglePause' }
+  | { kind: 'reset'; scaleRatio: number; scenario: ScenarioId; defaultSelected?: string[] };
+
+export type SimWorkerRequest =
+  | {
+      type: 'INIT';
+      scaleRatio: number;
+      scenario: ScenarioId;
+      epoch: number;
+      defaultSelected?: string[];
+    }
+  | {
+      type: 'STEP';
+      steps: number;
+      fixedDt: number;
+      epoch: number;
+    }
+  | {
+      type: 'CMD';
+      epoch: number;
+      action: WorkerSimAction;
+    }
+  | {
+      type: 'RECYCLE_BUFFER';
+      floats: ArrayBuffer;
+      flags: ArrayBuffer;
+      soldierIndices: ArrayBuffer;
+      squadIndices: ArrayBuffer;
+    };
+
+export interface SimWorkerFrameResponse {
+  type: 'FRAME';
+  epoch: number;
+  simMs: number;
+  meta: Omit<SimulationState, 'soldiers'>;
+  events: BattleEvent[];
+  count: number;
+  capacity: number;
+  floats: ArrayBuffer;
+  flags: ArrayBuffer;
+  soldierIndices: ArrayBuffer;
+  squadIndices: ArrayBuffer;
+}
+
+const workerScope = self as unknown as {
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+  onmessage: ((ev: MessageEvent<SimWorkerRequest>) => void) | null;
+};
+
+let sim: BattleSimulation | null = null;
+let currentEpoch = 0;
+const spareBuffers: SoldierRenderBuffer[] = [];
+
+function acquireBuffer(): SoldierRenderBuffer {
+  const reused = spareBuffers.pop();
+  if (reused && reused.floats.buffer.byteLength > 0) {
+    return reused;
+  }
+  return createSoldierRenderBuffer(2600);
+}
+
+function sendFrame(simMs: number, events: BattleEvent[]): void {
+  if (!sim) return;
+  const buf = acquireBuffer();
+  sim.packRenderBuffer(buf);
+  const meta = sim.getMetaStateWithoutSoldiers();
+  const msg: SimWorkerFrameResponse = {
+    type: 'FRAME',
+    epoch: currentEpoch,
+    simMs,
+    meta,
+    events,
+    count: buf.count,
+    capacity: buf.capacity,
+    floats: buf.floats.buffer as ArrayBuffer,
+    flags: buf.flags.buffer as ArrayBuffer,
+    soldierIndices: buf.soldierIndices.buffer as ArrayBuffer,
+    squadIndices: buf.squadIndices.buffer as ArrayBuffer,
+  };
+  workerScope.postMessage(msg, [
+    msg.floats,
+    msg.flags,
+    msg.soldierIndices,
+    msg.squadIndices,
+  ]);
+}
+
+workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
+  const msg = ev.data;
+  if (msg.type === 'RECYCLE_BUFFER') {
+    if (
+      msg.floats.byteLength > 0 &&
+      msg.flags.byteLength > 0 &&
+      msg.soldierIndices.byteLength > 0 &&
+      msg.squadIndices.byteLength > 0 &&
+      spareBuffers.length < 3
+    ) {
+      spareBuffers.push({
+        count: 0,
+        capacity: msg.flags.byteLength >>> 1,
+        floats: new Float32Array(msg.floats),
+        flags: new Uint16Array(msg.flags),
+        soldierIndices: new Uint32Array(msg.soldierIndices),
+        squadIndices: new Uint8Array(msg.squadIndices),
+      });
+    }
+    return;
+  }
+
+  if (msg.type === 'INIT') {
+    currentEpoch = msg.epoch;
+    setActiveScenario(msg.scenario);
+    invalidateTerrainCache();
+    sim = new BattleSimulation(undefined, msg.scaleRatio, msg.scenario);
+    if (msg.defaultSelected && msg.defaultSelected.length > 0) {
+      sim.selectSquads(msg.defaultSelected, false);
+    }
+    sendFrame(0, []);
+    return;
+  }
+
+  if (!sim) return;
+  if (msg.epoch !== currentEpoch && !(msg.type === 'CMD' && msg.action.kind === 'reset')) {
+    return;
+  }
+
+  if (msg.type === 'STEP') {
+    const t0 = performance.now();
+    const collectedEvents: BattleEvent[] = [];
+    for (let i = 0; i < msg.steps; i++) {
+      const stepEvents = sim.stepOnly(msg.fixedDt);
+      for (let j = 0; j < stepEvents.length; j++) {
+        collectedEvents.push(stepEvents[j]);
+      }
+      if (sim.getOutcome() !== 'ONGOING') break;
+    }
+    const simMs = performance.now() - t0;
+    sendFrame(simMs, collectedEvents);
+    return;
+  }
+
+  if (msg.type === 'CMD') {
+    const a = msg.action;
+    switch (a.kind) {
+      case 'selectSquads':
+        sim.selectSquads(a.ids, a.additive);
+        break;
+      case 'selectAllMingSquads':
+        sim.selectAllMingSquads();
+        break;
+      case 'issueMove':
+        sim.issueMove(a.worldX, a.worldZ, a.facing);
+        break;
+      case 'issueMoveLine':
+        sim.issueMoveLine(a.start, a.end);
+        break;
+      case 'issueCommand':
+        sim.issueCommand(a.cmd);
+        break;
+      case 'issueAttackSquad':
+        sim.issueAttackSquad(a.targetSquadId, a.forceCharge);
+        break;
+      case 'setFormationShape':
+        sim.setFormationShape(a.shape);
+        break;
+      case 'toggleFireAtWill':
+        sim.toggleFireAtWill();
+        break;
+      case 'setPaused':
+        sim.setPaused(a.paused);
+        break;
+      case 'togglePause':
+        sim.togglePause();
+        break;
+      case 'reset':
+        currentEpoch = msg.epoch;
+        setActiveScenario(a.scenario);
+        invalidateTerrainCache();
+        sim.reset(a.scaleRatio, a.scenario);
+        if (a.defaultSelected && a.defaultSelected.length > 0) {
+          sim.selectSquads(a.defaultSelected, false);
+        }
+        break;
+    }
+    sendFrame(0, []);
+  }
+};

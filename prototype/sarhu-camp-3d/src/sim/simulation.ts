@@ -10,6 +10,14 @@
  *  4. 支持右键拖拽拉阵型线（issueMoveLine）与全选先锋（selectAllMingSquads）。
  */
 import {
+  ANIM_STATE_TO_INDEX,
+  SOLDIER_FLOAT_STRIDE,
+  UNIT_TYPE_TO_INDEX,
+  encodeSoldierFlags,
+  ensureRenderBufferCapacity,
+  type SoldierRenderBuffer,
+} from '../engine/renderBuffer';
+import {
   TRAINING_WORLD,
   WORLD,
   isCavalryUnit,
@@ -72,190 +80,10 @@ import {
   type SeparationBody,
   type SquadMoveTarget,
 } from './formations';
-
-interface UnitProfile {
-  maxHp: number;
-  moveSpeed: number;
-  mass: number;
-  armor: number;
-  armorPen: number;
-  shieldBlockProb: number;
-  shieldHalfAngleCos: number;
-  shieldBlockRed: number;
-  meleeDamage: number;
-  meleeWindupSec: number;
-  meleeInterval: number;
-  meleeRange: number;
-  rangedRange: number;
-  rangedMinRange: number;
-  rangedDamage: number;
-  chargePower: number;
-  antiCavMultiplier: number;
-  moraleBase: number;
-  fatigueRate: number;
-  fordSpeedMul: number;
-}
-
-const DEG_TO_RAD = Math.PI / 180;
-
-const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
-  ming_spearman: {
-    maxHp: 135,
-    moveSpeed: 1.55,
-    mass: 78,
-    armor: 14,
-    armorPen: 0.18,
-    shieldBlockProb: 0.12,
-    shieldHalfAngleCos: Math.cos(45 * DEG_TO_RAD),
-    shieldBlockRed: 0.45,
-    meleeDamage: 12.5,
-    meleeWindupSec: 0.58,
-    meleeInterval: 2.35,
-    meleeRange: 2.65,
-    rangedRange: 0,
-    rangedMinRange: 0,
-    rangedDamage: 0,
-    chargePower: 14.0,
-    antiCavMultiplier: 2.35,
-    moraleBase: 72,
-    fatigueRate: 1.0,
-    fordSpeedMul: 0.7,
-  },
-  ming_shield_guard: {
-    maxHp: 158,
-    moveSpeed: 1.62,
-    mass: 86,
-    armor: 20,
-    armorPen: 0.14,
-    shieldBlockProb: 0.64,
-    shieldHalfAngleCos: Math.cos(72 * DEG_TO_RAD),
-    shieldBlockRed: 0.72,
-    meleeDamage: 12.0,
-    meleeWindupSec: 0.48,
-    meleeInterval: 2.18,
-    meleeRange: 2.1,
-    rangedRange: 0,
-    rangedMinRange: 0,
-    rangedDamage: 0,
-    chargePower: 11.5,
-    antiCavMultiplier: 1.1,
-    moraleBase: 76,
-    fatigueRate: 1.08,
-    fordSpeedMul: 0.72,
-  },
-  ming_matchlock: {
-    maxHp: 90,
-    moveSpeed: 1.45,
-    mass: 68,
-    armor: 6,
-    armorPen: 0.62,
-    shieldBlockProb: 0,
-    shieldHalfAngleCos: 1,
-    shieldBlockRed: 0,
-    meleeDamage: 6.0,
-    meleeWindupSec: 0.62,
-    meleeInterval: 2.6,
-    meleeRange: 1.65,
-    rangedRange: 44.0,
-    rangedMinRange: 6.0,
-    rangedDamage: 32.0,
-    chargePower: 3.0,
-    antiCavMultiplier: 0.85,
-    moraleBase: 64,
-    fatigueRate: 0.92,
-    fordSpeedMul: 0.65,
-  },
-  ming_cavalry: {
-    maxHp: 178,
-    moveSpeed: 3.45,
-    mass: 365,
-    armor: 16,
-    armorPen: 0.24,
-    shieldBlockProb: 0.18,
-    shieldHalfAngleCos: Math.cos(40 * DEG_TO_RAD),
-    shieldBlockRed: 0.5,
-    meleeDamage: 15.5,
-    meleeWindupSec: 0.46,
-    meleeInterval: 2.05,
-    meleeRange: 2.7,
-    rangedRange: 0,
-    rangedMinRange: 0,
-    rangedDamage: 0,
-    chargePower: 26.0,
-    antiCavMultiplier: 1.0,
-    moraleBase: 76,
-    fatigueRate: 1.25,
-    fordSpeedMul: 0.62,
-  },
-  laterjin_archer: {
-    maxHp: 112,
-    moveSpeed: 1.8,
-    mass: 72,
-    armor: 10,
-    armorPen: 0.22,
-    shieldBlockProb: 0.08,
-    shieldHalfAngleCos: Math.cos(35 * DEG_TO_RAD),
-    shieldBlockRed: 0.4,
-    meleeDamage: 10.5,
-    meleeWindupSec: 0.52,
-    meleeInterval: 2.25,
-    meleeRange: 1.9,
-    rangedRange: 31.0,
-    rangedMinRange: 6.5,
-    rangedDamage: 12.5,
-    chargePower: 5.5,
-    antiCavMultiplier: 0.95,
-    moraleBase: 70,
-    fatigueRate: 0.98,
-    fordSpeedMul: 0.72,
-  },
-  laterjin_heavy_melee: {
-    maxHp: 175,
-    moveSpeed: 1.42,
-    mass: 96,
-    armor: 28,
-    armorPen: 0.32,
-    shieldBlockProb: 0.36,
-    shieldHalfAngleCos: Math.cos(55 * DEG_TO_RAD),
-    shieldBlockRed: 0.62,
-    meleeDamage: 16.5,
-    meleeWindupSec: 0.55,
-    meleeInterval: 2.3,
-    meleeRange: 2.25,
-    rangedRange: 0,
-    rangedMinRange: 0,
-    rangedDamage: 0,
-    chargePower: 20.0,
-    antiCavMultiplier: 1.25,
-    moraleBase: 84,
-    fatigueRate: 1.28,
-    fordSpeedMul: 0.64,
-  },
-  laterjin_cavalry: {
-    maxHp: 168,
-    moveSpeed: 3.7,
-    mass: 350,
-    armor: 12,
-    armorPen: 0.25,
-    shieldBlockProb: 0.15,
-    shieldHalfAngleCos: Math.cos(45 * DEG_TO_RAD),
-    shieldBlockRed: 0.45,
-    meleeDamage: 15.0,
-    meleeWindupSec: 0.44,
-    meleeInterval: 2.02,
-    meleeRange: 2.65,
-    rangedRange: 24.0,
-    rangedMinRange: 5.5,
-    rangedDamage: 11.5,
-    chargePower: 28.0,
-    antiCavMultiplier: 1.0,
-    moraleBase: 80,
-    fatigueRate: 1.22,
-    fordSpeedMul: 0.64,
-  },
-};
+import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
+  simIndex: number;
   id: string;
   squadId: string;
   squadRef: InternalSquad;
@@ -299,6 +127,7 @@ interface InternalSoldier {
 }
 
 interface InternalSquad {
+  squadIndex: number;
   id: string;
   name: string;
   faction: Faction;
@@ -523,6 +352,14 @@ export class BattleSimulation {
 
   public setPaused(p: boolean): void {
     this.paused = p;
+  }
+
+  public getPaused(): boolean {
+    return this.paused;
+  }
+
+  public getOutcome(): BattleOutcome {
+    return this.outcome;
   }
 
   public selectAllMingSquads(): void {
@@ -857,18 +694,29 @@ export class BattleSimulation {
     }
   }
 
-  public step(dt: number): SimulationState {
+  public stepOnly(dt: number): readonly BattleEvent[] {
     this.frameEvents.length = 0;
     const safeDt = Number.isNaN(dt) || !Number.isFinite(dt) ? 0 : clamp(dt, 0, 0.05);
 
     if (this.paused || this.outcome !== 'ONGOING' || safeDt <= 0) {
-      return this.getState();
+      return this.frameEvents;
     }
 
     if (this.scenario === 'training') {
-      return this.stepTraining(safeDt);
+      this.stepTrainingInternal(safeDt);
+      return this.frameEvents;
     }
 
+    this.stepSarhuInternal(safeDt);
+    return this.frameEvents;
+  }
+
+  public step(dt: number): SimulationState {
+    this.stepOnly(dt);
+    return this.getState();
+  }
+
+  private stepSarhuInternal(safeDt: number): void {
     this.timeSec += safeDt;
 
     // 评估目标 1（破敌前哨）与动态触发第 2 波援军
@@ -962,11 +810,9 @@ export class BattleSimulation {
     this.updateMoraleAndOrder(safeDt);
     this.refreshSquadStats();
     this.evaluateOutcome();
-
-    return this.getState();
   }
 
-  private stepTraining(safeDt: number): SimulationState {
+  private stepTrainingInternal(safeDt: number): void {
     this.timeSec += safeDt;
     this.battleStage = 2;
     this.windSandIntensity = 0;
@@ -983,8 +829,6 @@ export class BattleSimulation {
     this.refreshSquadStats();
     this.updateTrainingCampCapture(safeDt);
     this.evaluateTrainingOutcome();
-
-    return this.getState();
   }
 
   private writeSquadSnapshotInto(sq: InternalSquad, target?: SquadSnapshot): SquadSnapshot {
@@ -1026,7 +870,7 @@ export class BattleSimulation {
     return this.writeSquadSnapshotInto(sq);
   }
 
-  public getState(): SimulationState {
+  private computeMetaState(): Omit<SimulationState, 'soldiers'> {
     let mingAlive = 0;
     let halfCrossingAlive = 0;
     let jinAlive = 0;
@@ -1054,37 +898,6 @@ export class BattleSimulation {
 
       this.squadsOutCache[i] = this.writeSquadSnapshotInto(sq, this.squadsOutCache[i]);
     }
-
-    let sWrite = 0;
-    for (let i = 0; i < this.soldiers.length; i++) {
-      const s = this.soldiers[i];
-      if (s.squadRef.evacuated) continue;
-      let snap = this.soldiersOutCache[sWrite];
-      if (!snap) {
-        snap = {} as SoldierSnapshot;
-        this.soldiersOutCache[sWrite] = snap;
-      }
-      snap.id = s.id;
-      snap.squadId = s.squadId;
-      snap.faction = s.faction;
-      snap.unitType = s.unitType;
-      snap.x = s.x;
-      snap.y = s.y;
-      snap.z = s.z;
-      snap.facing = s.facing;
-      snap.alive = s.alive;
-      snap.hpRatio = s.alive && s.maxHp > 0 ? clamp(s.hp / s.maxHp, 0, 1) : 0;
-      snap.anim = s.anim;
-      snap.animTime = s.animTime;
-      snap.inMelee = s.inMelee;
-      snap.slope = s.slope;
-      snap.inForest = s.inForest;
-      snap.inFord = s.inFord;
-      snap.speedRatio = s.alive ? clamp(s.speedRatio, 0, 1.6) : 0;
-      snap.hitRecoil = s.alive ? clamp(s.hitRecoil, 0, 1) : 0;
-      sWrite++;
-    }
-    this.soldiersOutCache.length = sWrite;
 
     let battleRating: BattleRating = '丙';
     const [o1, o2, o3] = this.objectivesCache;
@@ -1211,9 +1024,85 @@ export class BattleSimulation {
       objectives: this.objectivesCache,
       battleRating,
       squads: this.squadsOutCache,
-      soldiers: this.soldiersOutCache,
       reports: [...this.triggeredReports],
       events: [...this.frameEvents],
+    };
+  }
+
+  public getMetaStateWithoutSoldiers(): Omit<SimulationState, 'soldiers'> {
+    return this.computeMetaState();
+  }
+
+  public packRenderBuffer(out: SoldierRenderBuffer): SoldierRenderBuffer {
+    const len = this.soldiers.length;
+    ensureRenderBufferCapacity(out, len);
+    const floats = out.floats;
+    const flags = out.flags;
+    const indices = out.soldierIndices;
+    const sqIndices = out.squadIndices;
+
+    let write = 0;
+    for (let i = 0; i < len; i++) {
+      const s = this.soldiers[i];
+      if (s.squadRef.evacuated) continue;
+      const fBase = write * SOLDIER_FLOAT_STRIDE;
+      floats[fBase] = s.x;
+      floats[fBase + 1] = s.y;
+      floats[fBase + 2] = s.z;
+      floats[fBase + 3] = s.facing;
+      floats[fBase + 4] = s.animTime;
+      floats[fBase + 5] = s.hitRecoil;
+
+      flags[write] = encodeSoldierFlags(
+        UNIT_TYPE_TO_INDEX[s.unitType],
+        ANIM_STATE_TO_INDEX[s.anim],
+        s.alive,
+        s.faction,
+      );
+      indices[write] = s.simIndex;
+      sqIndices[write] = s.squadRef.squadIndex;
+      write++;
+    }
+    out.count = write;
+    return out;
+  }
+
+  public getState(): SimulationState {
+    const meta = this.computeMetaState();
+    let sWrite = 0;
+    for (let i = 0; i < this.soldiers.length; i++) {
+      const s = this.soldiers[i];
+      if (s.squadRef.evacuated) continue;
+      let snap = this.soldiersOutCache[sWrite];
+      if (!snap) {
+        snap = {} as SoldierSnapshot;
+        this.soldiersOutCache[sWrite] = snap;
+      }
+      snap.id = s.id;
+      snap.squadId = s.squadId;
+      snap.faction = s.faction;
+      snap.unitType = s.unitType;
+      snap.x = s.x;
+      snap.y = s.y;
+      snap.z = s.z;
+      snap.facing = s.facing;
+      snap.alive = s.alive;
+      snap.hpRatio = s.alive && s.maxHp > 0 ? clamp(s.hp / s.maxHp, 0, 1) : 0;
+      snap.anim = s.anim;
+      snap.animTime = s.animTime;
+      snap.inMelee = s.inMelee;
+      snap.slope = s.slope;
+      snap.inForest = s.inForest;
+      snap.inFord = s.inFord;
+      snap.speedRatio = s.alive ? clamp(s.speedRatio, 0, 1.6) : 0;
+      snap.hitRecoil = s.alive ? clamp(s.hitRecoil, 0, 1) : 0;
+      sWrite++;
+    }
+    this.soldiersOutCache.length = sWrite;
+
+    return {
+      ...meta,
+      soldiers: this.soldiersOutCache,
     };
   }
 
@@ -1320,6 +1209,7 @@ export class BattleSimulation {
     const startMorale = clamp(profile.moraleBase + (faction === 'ming' ? 10 : 8), 55, 95);
 
     const squad: InternalSquad = {
+      squadIndex: this.squads.length,
       id,
       name,
       faction,
@@ -1405,6 +1295,7 @@ export class BattleSimulation {
       const slot = this.formationSlotsScratch[i];
       const sy = sampleTerrainHeight(slot.x, slot.z);
       const soldier: InternalSoldier = {
+        simIndex: this.soldiers.length,
         id: `${id}-s${i + 1}`,
         squadId: id,
         squadRef: squad,

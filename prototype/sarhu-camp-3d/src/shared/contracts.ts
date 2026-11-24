@@ -818,16 +818,24 @@ export function sampleTerrainHeight(x: number, z: number): number {
   return h0 + (h1 - h0) * fz;
 }
 
-export function sampleTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
+export function sampleTerrainNormalInto(
+  x: number,
+  z: number,
+  out: { x: number; y: number; z: number },
+): void {
   if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
   const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   const iz = clampRange(Math.round((z - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   const idx = iz * LUT_SIZE + ix;
-  return {
-    x: normalXLut[idx],
-    y: normalYLut[idx],
-    z: normalZLut[idx],
-  };
+  out.x = normalXLut[idx];
+  out.y = normalYLut[idx];
+  out.z = normalZLut[idx];
+}
+
+export function sampleTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
+  const out = { x: 0, y: 1, z: 0 };
+  sampleTerrainNormalInto(x, z, out);
+  return out;
 }
 
 export function sampleTerrainSlope(x: number, z: number): number {

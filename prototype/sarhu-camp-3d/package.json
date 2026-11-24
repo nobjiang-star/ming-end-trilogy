@@ -1,13 +1,16 @@
 {
   "name": "sarhu-camp-3d",
-  "version": "0.1.0",
+  "version": "2.0.0-alpha.1",
   "private": true,
-  "description": "1619 萨尔浒之战首张切片「萨尔浒山留营受攻」3D 交战 Demo（预制作原型，ADR-017）",
+  "description": "1619 萨尔浒之战与独立演武校场 WebGL2 / Three.js V2 架构主线",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
+    "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --port 4173"
+    "preview": "vite preview --port 4173",
+    "test": "node scripts/run-tests.mjs",
+    "bench:sim": "node scripts/bench-sim.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

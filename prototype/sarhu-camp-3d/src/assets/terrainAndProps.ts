@@ -23,7 +23,6 @@ import {
   isInForestZone,
   isInRiverFord,
   isOnJilinCliff,
-  isOnWithdrawalPath,
   sampleHunRiverCenterZ,
   sampleHunRiverHalfWidth,
   sampleRiverSignedDist,
@@ -31,7 +30,6 @@ import {
   sampleSuziRiverCenterX,
   sampleSuziRiverHalfWidth,
   sampleTerrainHeight,
-  sampleTerrainNormal,
   sampleTerrainSlope,
 } from '../shared/contracts';
 import { getAssetTextures, type AssetTextureSet } from './textures';

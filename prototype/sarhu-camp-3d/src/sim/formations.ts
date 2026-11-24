@@ -20,9 +20,7 @@ import {
   isInRiverFord,
   isOnWithdrawalPath,
   pushOutOfRiver,
-  sampleHunSignedDist,
   sampleRiverSignedDist,
-  sampleSuziSignedDist,
   sampleTerrainHeight,
   sampleTerrainNormal,
   sampleTerrainSlope,
@@ -152,14 +150,6 @@ export function fastIsInForest(x: number, z: number): boolean {
   const ix = clamp(Math.round((x + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
   const iz = clamp(Math.round((z + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
   return (cachedFlags[iz * CACHE_DIM + ix] & 1) !== 0;
-}
-
-function fastIsHighCliff(x: number, z: number): boolean {
-  ensureTerrainCache();
-  if (Number.isNaN(x) || Number.isNaN(z)) return false;
-  const ix = clamp(Math.round((x + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
-  const iz = clamp(Math.round((z + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
-  return (cachedFlags[iz * CACHE_DIM + ix] & 2) !== 0;
 }
 
 // ==================== 零 GC O(N) 空间哈希网格 ====================

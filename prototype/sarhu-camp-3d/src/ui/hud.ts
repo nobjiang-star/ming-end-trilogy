@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
   TRAINING_WORLD,
   WORLD,
@@ -92,7 +93,9 @@ function formatClock(sec: number): string {
   return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
-function getStageLabel(state: SimulationState): string {
+type HudSimulationState = Omit<SimulationState, 'soldiers'>;
+
+function getStageLabel(state: HudSimulationState): string {
   if (state.scenario === 'training') {
     return '辽东校场·攻寨';
   }
@@ -958,11 +961,12 @@ export class HudController {
 
   public setScenarioMode(scenario: ScenarioId): void {
     this.currentScenario = scenario;
+    const cfg = getScenarioConfig(scenario);
     const isTraining = scenario === 'training';
     this.root.dataset.scenario = scenario;
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
 
-    this.elTopbarTitle.textContent = isTraining ? '辽东校场 · 新军演武' : '1619 萨尔浒·浑河';
+    this.elTopbarTitle.textContent = cfg.title;
     this.elTopbarBadge.textContent = isTraining ? '新手训练场' : '玩法改编';
     this.elMingLabel.textContent = isTraining ? '我军' : '先锋';
     this.elHalfItem.classList.toggle('hidden', isTraining);
@@ -975,11 +979,11 @@ export class HudController {
       ? '定位东侧敌军木寨 [G]'
       : '定位浑河—苏子河交汇渡口与西岸重炮 [G]';
     this.elFocusCampBtn.classList.toggle('hidden', isTraining);
-    this.elEnterBattleBtn.classList.toggle('hidden', !isTraining);
+    this.elEnterBattleBtn.classList.toggle('hidden', !cfg.showEnterBattleBtn);
 
-    this.elRailTitle.textContent = isTraining ? '演武四营' : '先锋九营';
+    this.elRailTitle.textContent = cfg.squadRailTitle;
     this.elMinimapTitle.textContent = isTraining ? '演武校场舆图' : '萨尔浒—界藩舆图';
-    this.elMinimapScale.textContent = isTraining ? '192m · 北↑' : '360m · 北↑';
+    this.elMinimapScale.textContent = `${cfg.minimapHalfSpan * 2}m · 北↑`;
     this.elLegendMingLabel.textContent = isTraining ? '我军' : '先锋';
     this.elLegendAlly.classList.toggle('hidden', isTraining);
     this.elLegendJinLabel.textContent = isTraining ? '守军' : '八旗';
@@ -987,7 +991,7 @@ export class HudController {
 
     const withdrawSub = this.cmdButtons.WITHDRAW.querySelector('.cmd-subkey');
     if (withdrawSub) {
-      withdrawSub.textContent = isTraining ? '正式战场可用' : '回抚顺关【改编】';
+      withdrawSub.textContent = cfg.allowWithdraw ? '回抚顺关【改编】' : '正式战场可用';
     }
   }
 
@@ -1031,7 +1035,7 @@ export class HudController {
   }
 
   public update(
-    state: SimulationState,
+    state: HudSimulationState,
     camera: THREE.PerspectiveCamera,
     perfInfo: HudPerfInfo,
     force = false,
@@ -1115,7 +1119,7 @@ export class HudController {
     }
   }
 
-  private updateObjectivesBar(state: SimulationState): void {
+  private updateObjectivesBar(state: HudSimulationState): void {
     this.elObjectivesBar.innerHTML = state.objectives
       .map((obj) => {
         const mark = obj.status === 'done' ? '✓' : obj.status === 'failed' ? '✕' : '○';
@@ -1129,7 +1133,7 @@ export class HudController {
   }
 
   private updateWorldBanners(
-    state: SimulationState,
+    state: HudSimulationState,
     camera: THREE.PerspectiveCamera,
     perfInfo: HudPerfInfo,
   ): void {
@@ -1472,7 +1476,7 @@ export class HudController {
     }
   }
 
-  private updateReports(state: SimulationState): void {
+  private updateReports(state: HudSimulationState): void {
     this.elReportCount.textContent = `${state.reports.length}`;
     let newestReport = null as SimulationState['reports'][number] | null;
     for (const rep of state.reports) {
@@ -1515,11 +1519,10 @@ export class HudController {
     }
   }
 
-  private drawMinimap(state: SimulationState, camera: THREE.PerspectiveCamera): void {
+  private drawMinimap(state: HudSimulationState, camera: THREE.PerspectiveCamera): void {
     const ctx = this.minimapCtx;
     const size = this.elMinimapCanvas.width;
-    const mapHalf =
-      state.scenario === 'training' ? TRAINING_WORLD.minimapHalf : WORLD.half;
+    const mapHalf = getScenarioConfig(state.scenario).minimapHalfSpan;
     ctx.drawImage(this.minimapBaseCanvas, 0, 0);
 
     if (state.scenario === 'training' && state.trainingCampCapture > 0.01) {
@@ -1639,7 +1642,7 @@ export class HudController {
   }
 
   private renderOutcomeModal(
-    state: SimulationState,
+    state: HudSimulationState,
     displayOutcome: SimulationState['outcome'],
   ): void {
     if (displayOutcome === 'ONGOING') {

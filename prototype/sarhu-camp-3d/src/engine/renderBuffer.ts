@@ -1,0 +1,177 @@
+import type { Faction, SoldierAnimState, SoldierSnapshot, UnitType } from '../shared/contracts';
+
+/**
+ * 与 InstancedArmyRenderer 桶顺序严格对齐的兵种枚举表（3 bits: 0..6）。
+ */
+export const UNIT_TYPE_LIST: readonly UnitType[] = [
+  'ming_spearman',
+  'ming_shield_guard',
+  'ming_matchlock',
+  'ming_cavalry',
+  'laterjin_archer',
+  'laterjin_heavy_melee',
+  'laterjin_cavalry',
+];
+
+/**
+ * 与 SoldierAnimState 对齐的动作枚举表（4 bits: 0..9）。
+ */
+export const ANIM_STATE_LIST: readonly SoldierAnimState[] = [
+  'idle',
+  'march',
+  'brace',
+  'melee',
+  'aim',
+  'fire',
+  'reload',
+  'charge',
+  'rout',
+  'dead',
+];
+
+export const UNIT_TYPE_TO_INDEX: Record<UnitType, number> = {
+  ming_spearman: 0,
+  ming_shield_guard: 1,
+  ming_matchlock: 2,
+  ming_cavalry: 3,
+  laterjin_archer: 4,
+  laterjin_heavy_melee: 5,
+  laterjin_cavalry: 6,
+};
+
+export const ANIM_STATE_TO_INDEX: Record<SoldierAnimState, number> = {
+  idle: 0,
+  march: 1,
+  brace: 2,
+  melee: 3,
+  aim: 4,
+  fire: 5,
+  reload: 6,
+  charge: 7,
+  rout: 8,
+  dead: 9,
+};
+
+/**
+ * SoA 连续浮点步长：[x, y, z, facing, animTime, hitRecoil]
+ */
+export const SOLDIER_FLOAT_STRIDE = 6;
+
+/**
+ * V2 数据导向二进制渲染缓冲（可直接在 Web Worker 与主线程之间零拷贝 Transfer）。
+ */
+export interface SoldierRenderBuffer {
+  count: number;
+  capacity: number;
+  floats: Float32Array;
+  flags: Uint16Array;
+  soldierIndices: Uint32Array;
+  squadIndices: Uint8Array;
+}
+
+export function createSoldierRenderBuffer(initialCapacity = 2600): SoldierRenderBuffer {
+  const cap = Math.max(64, initialCapacity | 0);
+  return {
+    count: 0,
+    capacity: cap,
+    floats: new Float32Array(cap * SOLDIER_FLOAT_STRIDE),
+    flags: new Uint16Array(cap),
+    soldierIndices: new Uint32Array(cap),
+    squadIndices: new Uint8Array(cap),
+  };
+}
+
+export function ensureRenderBufferCapacity(
+  buf: SoldierRenderBuffer,
+  needed: number,
+): SoldierRenderBuffer {
+  if (needed <= buf.capacity) return buf;
+  let nextCap = Math.max(64, buf.capacity);
+  while (nextCap < needed) {
+    nextCap = Math.ceil(nextCap * 1.5);
+  }
+  const nextFloats = new Float32Array(nextCap * SOLDIER_FLOAT_STRIDE);
+  const nextFlags = new Uint16Array(nextCap);
+  const nextIndices = new Uint32Array(nextCap);
+  const nextSquadIndices = new Uint8Array(nextCap);
+  if (buf.count > 0) {
+    nextFloats.set(buf.floats.subarray(0, buf.count * SOLDIER_FLOAT_STRIDE));
+    nextFlags.set(buf.flags.subarray(0, buf.count));
+    nextIndices.set(buf.soldierIndices.subarray(0, buf.count));
+    nextSquadIndices.set(buf.squadIndices.subarray(0, buf.count));
+  }
+  buf.capacity = nextCap;
+  buf.floats = nextFloats;
+  buf.flags = nextFlags;
+  buf.soldierIndices = nextIndices;
+  buf.squadIndices = nextSquadIndices;
+  return buf;
+}
+
+export function encodeSoldierFlags(
+  unitTypeIdx: number,
+  animIdx: number,
+  alive: boolean,
+  faction: Faction,
+): number {
+  return (
+    (unitTypeIdx & 0x7) |
+    ((animIdx & 0xf) << 3) |
+    (alive ? 0x80 : 0) |
+    (faction === 'laterjin' ? 0x100 : 0)
+  );
+}
+
+export function decodeUnitTypeIndex(flag: number): number {
+  return flag & 0x7;
+}
+
+export function decodeAnimIndex(flag: number): number {
+  return (flag >>> 3) & 0xf;
+}
+
+export function decodeAlive(flag: number): boolean {
+  return (flag & 0x80) !== 0;
+}
+
+export function decodeFaction(flag: number): Faction {
+  return (flag & 0x100) !== 0 ? 'laterjin' : 'ming';
+}
+
+/**
+ * 将快照数组打包为 SoA 二进制渲染缓冲（兼容旧路径与单元测试）。
+ */
+export function packSnapshotsToRenderBuffer(
+  soldiers: readonly SoldierSnapshot[],
+  out: SoldierRenderBuffer,
+  squadIndexMap?: ReadonlyMap<string, number>,
+): SoldierRenderBuffer {
+  const n = soldiers.length;
+  ensureRenderBufferCapacity(out, n);
+  out.count = n;
+  const floats = out.floats;
+  const flags = out.flags;
+  const indices = out.soldierIndices;
+  const squadIndices = out.squadIndices;
+
+  for (let i = 0; i < n; i++) {
+    const s = soldiers[i];
+    const fBase = i * SOLDIER_FLOAT_STRIDE;
+    floats[fBase] = s.x;
+    floats[fBase + 1] = s.y;
+    floats[fBase + 2] = s.z;
+    floats[fBase + 3] = s.facing;
+    floats[fBase + 4] = s.animTime;
+    floats[fBase + 5] = s.hitRecoil;
+
+    flags[i] = encodeSoldierFlags(
+      UNIT_TYPE_TO_INDEX[s.unitType],
+      ANIM_STATE_TO_INDEX[s.anim],
+      s.alive,
+      s.faction,
+    );
+    indices[i] = i;
+    squadIndices[i] = squadIndexMap ? (squadIndexMap.get(s.squadId) ?? 255) : 255;
+  }
+  return out;
+}
