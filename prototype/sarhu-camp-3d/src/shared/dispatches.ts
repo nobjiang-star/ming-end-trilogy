@@ -25,7 +25,7 @@ export interface UnitLoreLabel {
 }
 
 /**
- * 按第一关战术图四大爆发点编排的五幕战报（0s 开场 + 动态仰攻触发 + 85s + 115s + 140s）
+ * 按第一关战术图四大爆发点编排的五幕战报（30 分钟史实推演口径：0s 开场 + 动态/330s 仰攻触发 + 750s 狂风 + 1140s 夜火 + 1440s 合围）
  */
 export const DISPATCH_TIMELINE: DispatchReport[] = [
   {
@@ -37,7 +37,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
   {
     id: 'disp-020-flashpoint2',
-    timeSec: 45,
+    timeSec: 330,
     tag: '爆发点二·吉林崖惊变',
     title: '【中伏反转】正东后金二旗援军驰上吉林崖，先锋由攻转守！',
     body: '我军仰攻破敌前哨之际，正东山口骤现镶蓝旗、正蓝旗二旗精锐援军（含重甲「巴牙喇」护军）驰援吉林崖！速以 H 守阵拒骑、Z 切换阵型，刀盾掩护火铳与长枪协同迎敌！',
@@ -45,7 +45,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
   {
     id: 'disp-045-flashpoint3-wind',
-    timeSec: 85,
+    timeSec: 750,
     tag: '爆发点三·狂风起沙',
     title: '【午后天变】辽东忽起狂风黄沙，努尔哈赤六旗猛扑西南萨尔浒山大营！',
     body: '午后狂风骤起、黄沙蔽日，火绳鸟铳硝烟倒灌，装填与命中下降 32%！与此同时，努尔哈赤亲率八旗六旗主力越过苏子河南浅滩猛攻浑河南岸萨尔浒山大营，河口半渡友军遭铁骑截断！',
@@ -53,7 +53,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
   {
     id: 'disp-075-flashpoint3-night',
-    timeSec: 115,
+    timeSec: 1140,
     tag: '爆发点三·明兵举火',
     title: '【入夜惨剧】「明兵举火」反成活靶，西南萨尔浒山大营火光冲天覆灭！',
     body: '天色入夜，萨尔浒山明营点起火把照明（《清实录》载「明兵举火」），反在暗处八旗弓手攒射下彻底暴露（命中与伤害 +28%）。萨尔浒山火光冲天，东半岛先锋须力战破围或按 R 西渡突围！',
@@ -61,7 +61,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
   {
     id: 'disp-100-flashpoint4-confluence',
-    timeSec: 140,
+    timeSec: 1440,
     tag: '爆发点四·河口合围',
     title: '【绝境死战】六旗北渡苏子河与吉林崖二旗南北合围，死战或西渡一决！',
     body: '努尔哈赤攻破萨尔浒山后麾师北渡苏子河浅滩，与吉林崖二旗形成南北铁桶合围！死战击溃在场八旗主力可成【血战破围】，或按 R 护送残部西渡抚顺关【玩法改编】！',
@@ -69,7 +69,24 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
 ];
 
+export const TRAINING_DISPATCHES: DispatchReport[] = [
+  {
+    id: 'disp-train-000',
+    timeSec: 0,
+    tag: '演武校场 · 攻寨军令',
+    title: '【新军合操】统率四营方阵，击破东侧守军并进占敌军木寨！',
+    body: '本演武校场备有长枪、藤牌刀盾、火绳鸟铳与边镇精骑四营方阵。请依上方引导熟悉点选、拉阵、阵法与攻防协同，击溃东侧三队假想敌并率军进占敌军木寨旗台。',
+  },
+];
+
 export const OUTCOME_COPY: Record<FinalBattleOutcome, OutcomeCopy> = {
+  TRAINING_VICTORY: {
+    badge: '【新军操演 · 攻寨告捷】',
+    title: '演武木寨已克，诸营皆通军令！',
+    body: '你已熟练掌握方阵编组、拉阵行军、阵法军令与步骑协同攻寨，全歼或击溃木寨守军并插旗占寨，可即刻开赴第一关「1619 萨尔浒·浑河血战」！',
+    historicalNote:
+      '【演武边界声明】「辽东演武校场 · 攻寨教学」属【玩法改编】独立操作训练场，无水体阻隔与天变减益；正式第一关对应 1619 年万历四十七年三月初一浑河—苏子河口西路大战场。',
+  },
   TACTICAL_BREAKTHROUGH: {
     badge: '【玩法改编】东岸血战破围',
     title: '先锋浴血击溃八旗合围，杀开东岸生路',

@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  TRAINING_WORLD,
   WORLD,
   isOnJilinCliff,
   sampleSnowMask,
@@ -1051,6 +1052,9 @@ export class BattleVfxManager {
     this.stainMesh.count = 0;
     this.pulseGeo.instanceCount = 0;
     this.previewGroup.visible = false;
+    for (const ov of this.squadOverlays.values()) {
+      ov.group.visible = false;
+    }
   }
 
   public spawnFromEvents(events: BattleEvent[]): void {
@@ -1539,11 +1543,23 @@ transformed.y -= fx * fx * 0.055;`,
       this.campfireTimer += safeDt;
       if (this.campfireTimer >= 0.45) {
         this.campfireTimer = 0;
-        const spots = [
-          { x: WORLD.campCenter.x - 10, z: WORLD.campCenter.z - 5 },
-          { x: WORLD.campCenter.x + 6, z: WORLD.campCenter.z + 8 },
-          { x: WORLD.vanguardCenter.x - 12, z: WORLD.vanguardCenter.z - 6 },
-        ];
+        const spots =
+          state.scenario === 'training'
+            ? [
+                {
+                  x: TRAINING_WORLD.enemyCampCenter.x + 6,
+                  z: TRAINING_WORLD.enemyCampCenter.z - 5,
+                },
+                {
+                  x: TRAINING_WORLD.mingBaseCenter.x,
+                  z: TRAINING_WORLD.mingBaseCenter.z + 7,
+                },
+              ]
+            : [
+                { x: WORLD.campCenter.x - 10, z: WORLD.campCenter.z - 5 },
+                { x: WORLD.campCenter.x + 6, z: WORLD.campCenter.z + 8 },
+                { x: WORLD.vanguardCenter.x - 12, z: WORLD.vanguardCenter.z - 6 },
+              ];
         const sp = spots[this.campfireCursor++ % spots.length];
         const darkBurn = state.nightTorchIntensity > 0.3 ? 0x4b433a : 0xb2b6bc;
         this.spawnNormalParticle({

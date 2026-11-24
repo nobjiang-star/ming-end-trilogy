@@ -3,7 +3,12 @@
  * 依据：ADR-021 / ADR-022（与 Unity 正式工程 SarhuFormations.cs 完全对齐）
  */
 import {
+  TRAINING_WORLD,
   WORLD,
+  getActiveCampCenter,
+  getActiveCampRadius,
+  getActivePalisadeArcs,
+  getActiveScenario,
   getConfluenceFordCenter,
   getHunNorthFordCenter,
   getMapRegion,
@@ -46,6 +51,9 @@ export interface SeparationBody {
   faction: Faction;
   inMelee: boolean;
   isCavalry: boolean;
+  mass?: number;
+  vx?: number;
+  vz?: number;
 }
 
 export interface SquadMoveTarget {
@@ -90,7 +98,7 @@ const WORLD_MARGIN = 8.0;
 const PALISADE_HALF_THICKNESS = 1.45;
 const GATE_GUIDE_OFFSET = 6.5;
 const SAFE_EPS = 1e-4;
-const MAX_TRAVERSABLE_SLOPE = 0.58;
+const MAX_TRAVERSABLE_SLOPE = 1.05;
 
 // ==================== 181x181 (2m 分辨率) 静态坡度/林缘/绝壁缓存 ====================
 const CACHE_DIM = 181;
@@ -113,7 +121,7 @@ function ensureTerrainCache(): void {
       cachedSlope[row + ix] = slope;
       let flags = 0;
       if (isInForestZone(x, z)) flags |= 1;
-      if (slope > 0.68) flags |= 2;
+      if (slope > 1.05) flags |= 2;
       cachedFlags[row + ix] = flags;
     }
   }
@@ -275,6 +283,10 @@ export class SpatialSeparationGrid {
     const minCz = baseCz > 0 ? baseCz - 1 : 0;
     const maxCz = baseCz < SpatialSeparationGrid.GRID_DIM - 1 ? baseCz + 1 : SpatialSeparationGrid.GRID_DIM - 1;
 
+    const selfMass = self.mass ?? (self.isCavalry ? 355 : 78);
+    const selfVx = self.vx ?? 0;
+    const selfVz = self.vz ?? 0;
+
     let fx = 0;
     let fz = 0;
     let checkedNeighbors = 0;
@@ -327,18 +339,31 @@ export class SpatialSeparationGrid {
           const nx = dx * invDist;
           const nz = dz * invDist;
 
-          let weight = sameFaction ? 2.65 : self.inMelee ? 1.5 : 2.15;
+          const otherMass = other.mass ?? (other.isCavalry ? 355 : 78);
+          const massShare = clamp((2 * otherMass) / Math.max(1, selfMass + otherMass), 0.34, 1.82);
+
+          let weight = (sameFaction ? 2.65 : self.inMelee ? 1.55 : 2.15) * massShare;
           if (self.isCavalry && !other.isCavalry && !sameFaction) {
-            weight *= 0.72;
+            weight *= 0.85;
           }
 
           fx += nx * overlap * weight;
           fz += nz * overlap * weight;
 
-          if (sameFaction && overlap > 0.35) {
+          // 法向相对逼近速度阻尼（防止重步/骑兵高速穿模重叠）
+          const otherVx = other.vx ?? 0;
+          const otherVz = other.vz ?? 0;
+          const relDot = (selfVx - otherVx) * nx + (selfVz - otherVz) * nz;
+          if (relDot < -0.05) {
+            const dampImpulse = Math.min(1.45, -relDot * 0.24 * clamp(massShare, 0.5, 1.45));
+            fx += nx * dampImpulse;
+            fz += nz * dampImpulse;
+          }
+
+          if (overlap > 0.35 && (sameFaction || otherMass > selfMass * 1.12)) {
             const sign = selfBeforeOther ? 1 : -1;
-            fx += -nz * overlap * 0.38 * sign;
-            fz += nx * overlap * 0.38 * sign;
+            fx += -nz * overlap * 0.42 * sign;
+            fz += nx * overlap * 0.42 * sign;
           }
 
           if (++checkedNeighbors >= MAX_NEIGHBORS) break;
@@ -349,7 +374,7 @@ export class SpatialSeparationGrid {
     }
 
     const mag = hypot(fx, fz);
-    const MAX_FORCE = 3.8;
+    const MAX_FORCE = 4.4;
     if (mag > MAX_FORCE && mag > 1e-4) {
       const s = MAX_FORCE / mag;
       fx *= s;
@@ -373,24 +398,15 @@ export class SpatialSeparationGrid {
 let palisadeMinRadius = WORLD.campRadius - 1.0;
 let palisadeMaxRadius = WORLD.campRadius;
 let palisadeRingRadius = WORLD.campRadius;
+let activeCampGates: GatePoint[] = [];
 
-if (WORLD.palisadeArcs.length > 0) {
-  let minR = Infinity;
-  let maxR = -Infinity;
-  let sumR = 0;
-  for (const arc of WORLD.palisadeArcs) {
-    if (arc.radius < minR) minR = arc.radius;
-    if (arc.radius > maxR) maxR = arc.radius;
-    sumR += arc.radius;
-  }
-  palisadeMinRadius = minR;
-  palisadeMaxRadius = maxR;
-  palisadeRingRadius = sumR / WORLD.palisadeArcs.length;
-}
-
-function makeGate(name: GatePoint['name'], angle: number, rMid: number): GatePoint {
-  const cx = WORLD.campCenter.x;
-  const cz = WORLD.campCenter.z;
+function makeGate(
+  cx: number,
+  cz: number,
+  name: GatePoint['name'],
+  angle: number,
+  rMid: number,
+): GatePoint {
   const ca = Math.cos(angle);
   const sa = Math.sin(angle);
   return {
@@ -402,27 +418,63 @@ function makeGate(name: GatePoint['name'], angle: number, rMid: number): GatePoi
   };
 }
 
-export const CAMP_GATES: readonly GatePoint[] = (() => {
-  const arcs = WORLD.palisadeArcs;
-  const nneAngle = (arcs[0].endAngle + arcs[1].startAngle) * 0.5;
-  const nneRadius = (arcs[0].radius + arcs[1].radius) * 0.5;
-  const eseAngle = (arcs[1].endAngle + arcs[2].startAngle) * 0.5;
-  const eseRadius = (arcs[1].radius + arcs[2].radius) * 0.5;
+function recomputePalisadeCache(): void {
+  const center = getActiveCampCenter();
+  const baseRadius = getActiveCampRadius();
+  const arcs = getActivePalisadeArcs();
 
-  const wp0 = WORLD.withdrawalWaypoints[0] ?? WORLD.evacZone;
-  const toWithdraw = Math.atan2(wp0.z - WORLD.campCenter.z, wp0.x - WORLD.campCenter.x);
-  const gapStart = arcs[2].endAngle + 0.16;
-  const gapEnd = arcs[0].startAngle + TWO_PI - 0.16;
-  const unwrapped = toWithdraw < 0 ? toWithdraw + TWO_PI : toWithdraw;
-  const swAngle = normalizeAngle(clamp(unwrapped, gapStart, gapEnd));
-  const swRadius = (arcs[2].radius + arcs[0].radius) * 0.5;
+  if (arcs.length > 0) {
+    let minR = Infinity;
+    let maxR = -Infinity;
+    let sumR = 0;
+    for (const arc of arcs) {
+      if (arc.radius < minR) minR = arc.radius;
+      if (arc.radius > maxR) maxR = arc.radius;
+      sumR += arc.radius;
+    }
+    palisadeMinRadius = minR;
+    palisadeMaxRadius = maxR;
+    palisadeRingRadius = sumR / arcs.length;
+  } else {
+    palisadeMinRadius = baseRadius - 1.0;
+    palisadeMaxRadius = baseRadius;
+    palisadeRingRadius = baseRadius;
+  }
 
-  return [
-    makeGate('nne', nneAngle, nneRadius),
-    makeGate('ese', eseAngle, eseRadius),
-    makeGate('sw', swAngle, swRadius),
-  ];
-})();
+  if (arcs.length >= 3) {
+    const nneAngle = (arcs[0].endAngle + arcs[1].startAngle) * 0.5;
+    const nneRadius = (arcs[0].radius + arcs[1].radius) * 0.5;
+    const eseAngle = (arcs[1].endAngle + arcs[2].startAngle) * 0.5;
+    const eseRadius = (arcs[1].radius + arcs[2].radius) * 0.5;
+
+    const approachPt =
+      getActiveScenario() === 'training'
+        ? TRAINING_WORLD.mingSpawnCenter
+        : WORLD.withdrawalWaypoints[0] ?? WORLD.evacZone;
+    const toApproach = Math.atan2(approachPt.z - center.z, approachPt.x - center.x);
+    const gapStart = arcs[2].endAngle + 0.16;
+    const gapEnd = arcs[0].startAngle + TWO_PI - 0.16;
+    const unwrapped = toApproach < 0 ? toApproach + TWO_PI : toApproach;
+    const swAngle = normalizeAngle(clamp(unwrapped, gapStart, gapEnd));
+    const swRadius = (arcs[2].radius + arcs[0].radius) * 0.5;
+
+    activeCampGates = [
+      makeGate(center.x, center.z, 'nne', nneAngle, nneRadius),
+      makeGate(center.x, center.z, 'ese', eseAngle, eseRadius),
+      makeGate(center.x, center.z, 'sw', swAngle, swRadius),
+    ];
+  } else {
+    activeCampGates = [];
+  }
+}
+
+recomputePalisadeCache();
+export const CAMP_GATES: readonly GatePoint[] = activeCampGates;
+
+export function invalidateTerrainCache(): void {
+  terrainCacheBuilt = false;
+  recomputePalisadeCache();
+}
 
 // ==================== 基础数学与角度工具 ====================
 
@@ -464,6 +516,14 @@ export function lerpAngle(from: number, to: number, maxStep: number): number {
 }
 
 export function clampToWorld(x: number, z: number): Vec2 {
+  if (getActiveScenario() === 'training') {
+    const limX = TRAINING_WORLD.playableHalfX - 6;
+    const limZ = TRAINING_WORLD.playableHalfZ - 6;
+    return {
+      x: clamp(x, -limX, limX),
+      z: clamp(z, -limZ, limZ),
+    };
+  }
   const lim = WORLD.half - WORLD_MARGIN;
   return {
     x: clamp(x, -lim, lim),
@@ -484,6 +544,7 @@ function isAngleInArc(angle: number, startAngle: number, endAngle: number, padRa
 // ==================== 木栅碰撞、两河涉渡与安全地形判定 ====================
 
 export function isInFordApproachCorridor(x: number, z: number): boolean {
+  if (getActiveScenario() === 'training') return false;
   if (hypot(x - WORLD.eastReinforcePass.x, z - WORLD.eastReinforcePass.z) <= 30) {
     return true;
   }
@@ -501,6 +562,13 @@ export function isInFordApproachCorridor(x: number, z: number): boolean {
 
 export function isTraversableTarget(x: number, z: number): boolean {
   if (Number.isNaN(x) || Number.isNaN(z)) return false;
+  if (getActiveScenario() === 'training') {
+    const limX = TRAINING_WORLD.playableHalfX - 6;
+    const limZ = TRAINING_WORLD.playableHalfZ - 6;
+    if (Math.abs(x) > limX || Math.abs(z) > limZ) return false;
+    if (isInCampZone(x, z)) return true;
+    return fastSampleSlope(x, z) <= MAX_TRAVERSABLE_SLOPE;
+  }
   const lim = WORLD.half - WORLD_MARGIN;
   if (Math.abs(x) > lim || Math.abs(z) > lim) return false;
   if (isDeepWater(x, z)) return false;
@@ -516,15 +584,17 @@ export function isTraversableTarget(x: number, z: number): boolean {
 }
 
 export function isBlockedByPalisade(x: number, z: number, extraMargin = 0): boolean {
-  const dx = x - WORLD.campCenter.x;
-  const dz = z - WORLD.campCenter.z;
+  const center = getActiveCampCenter();
+  const arcs = getActivePalisadeArcs();
+  const dx = x - center.x;
+  const dz = z - center.z;
   const r = hypot(dx, dz);
   const checkPad = PALISADE_HALF_THICKNESS + extraMargin + 2.5;
   if (r < palisadeMinRadius - checkPad || r > palisadeMaxRadius + checkPad) return false;
 
   const angle = Math.atan2(dz, dx);
   const thick = PALISADE_HALF_THICKNESS + extraMargin;
-  for (const arc of WORLD.palisadeArcs) {
+  for (const arc of arcs) {
     if (Math.abs(r - arc.radius) <= thick && isAngleInArc(angle, arc.startAngle, arc.endAngle, 0.02)) {
       return true;
     }
@@ -541,62 +611,99 @@ export function resolvePalisadeCollision(
 ): Vec2 {
   let pos = clampToWorld(x, z);
 
-  // 1. 木栅径向推出
-  const cx = WORLD.campCenter.x;
-  const cz = WORLD.campCenter.z;
-  const dx = pos.x - cx;
-  const dz = pos.z - cz;
-  const r = hypot(dx, dz);
-  const checkPad = PALISADE_HALF_THICKNESS + extraMargin + 3.0;
-
-  if (r >= palisadeMinRadius - checkPad && r <= palisadeMaxRadius + checkPad && r > SAFE_EPS) {
-    const angle = Math.atan2(dz, dx);
-    const thick = PALISADE_HALF_THICKNESS + extraMargin;
-    for (const arc of WORLD.palisadeArcs) {
-      if (Math.abs(r - arc.radius) <= thick && isAngleInArc(angle, arc.startAngle, arc.endAngle, 0.015)) {
-        const prevR = hypot(prevX - cx, prevZ - cz);
-        const pushInside = prevR < arc.radius;
-        const targetR = pushInside ? arc.radius - thick - 0.08 : arc.radius + thick + 0.08;
-        const invR = 1 / r;
-        pos = clampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
-        break;
+  // 1. 木栅碰撞拦截（上一帧安全则直接止步回退，避免多米单步瞬间推出）
+  if (isBlockedByPalisade(pos.x, pos.z, extraMargin)) {
+    if (!isBlockedByPalisade(prevX, prevZ, extraMargin)) {
+      pos = clampToWorld(prevX, prevZ);
+    } else {
+      const center = getActiveCampCenter();
+      const arcs = getActivePalisadeArcs();
+      const cx = center.x;
+      const cz = center.z;
+      const dx = pos.x - cx;
+      const dz = pos.z - cz;
+      const r = hypot(dx, dz);
+      const thick = PALISADE_HALF_THICKNESS + extraMargin;
+      if (r > SAFE_EPS) {
+        const angle = Math.atan2(dz, dx);
+        for (const arc of arcs) {
+          if (Math.abs(r - arc.radius) <= thick && isAngleInArc(angle, arc.startAngle, arc.endAngle, 0.015)) {
+            const prevR = hypot(prevX - cx, prevZ - cz);
+            const pushInside = prevR < arc.radius;
+            const targetR = pushInside ? arc.radius - thick - 0.08 : arc.radius + thick + 0.08;
+            const invR = 1 / r;
+            pos = clampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
+            break;
+          }
+        }
       }
     }
   }
 
-  // 2. 深水河道防坠入（沿最近河岸法线推出）
+  // 2. 深水河道防坠入（优先止步于安全前位，禁止从陆地一侧瞬移跨步弹出）
   if (isDeepWater(pos.x, pos.z)) {
-    const pushed = pushOutOfRiver(pos.x, pos.z, 0.85);
-    pos = clampToWorld(pushed.x, pushed.z);
-    if (isDeepWater(pos.x, pos.z)) {
+    if (!isDeepWater(prevX, prevZ)) {
       pos = clampToWorld(prevX, prevZ);
+    } else {
+      const pushed = pushOutOfRiver(pos.x, pos.z, 0.45);
+      pos = clampToWorld(pushed.x, pushed.z);
     }
   }
 
-  // 3. 高陡绝壁阻挡与下坡法线推离（走廊/营区/退路保持通行，其余全图拦截 slope > 0.75）
+  // 3. 极陡绝壁硬阻挡（> 1.08 仅阻绝不可攀登陡崖，允许吉林崖与苏子河东坡按方向坡度缓步攀涉；下坡不阻挡）
   if (
     !isInCampZone(pos.x, pos.z) &&
     !isInFordApproachCorridor(pos.x, pos.z) &&
     !isOnWithdrawalPath(pos.x, pos.z)
   ) {
     const slope = fastSampleSlope(pos.x, pos.z);
-    if (slope > 0.75) {
+    if (slope > 1.08 && sampleTerrainHeight(pos.x, pos.z) >= sampleTerrainHeight(prevX, prevZ)) {
       const prevSlope = fastSampleSlope(prevX, prevZ);
-      if (prevSlope <= 0.75 || slope >= prevSlope) {
+      if (prevSlope <= 1.08 || slope >= prevSlope) {
         const prevSafe = clampToWorld(prevX, prevZ);
         if (!isDeepWater(prevSafe.x, prevSafe.z)) {
-          pos = prevSafe;
+          const dx = x - prevX;
+          const dz = z - prevZ;
+          const moveLen = hypot(dx, dz);
+          let slid = false;
+          if (moveLen > SAFE_EPS) {
+            const n = sampleTerrainNormal(pos.x, pos.z);
+            const nLen = hypot(n.x, n.z);
+            if (nLen > SAFE_EPS) {
+              let tx = -n.z / nLen;
+              let tz = n.x / nLen;
+              if (tx * dx + tz * dz < 0) {
+                tx = -tx;
+                tz = -tz;
+              }
+              const slide = clampToWorld(
+                prevSafe.x + tx * moveLen * 0.75,
+                prevSafe.z + tz * moveLen * 0.75,
+              );
+              if (
+                !isDeepWater(slide.x, slide.z) &&
+                !isBlockedByPalisade(slide.x, slide.z, extraMargin) &&
+                fastSampleSlope(slide.x, slide.z) <= 1.12
+              ) {
+                pos = slide;
+                slid = true;
+              }
+            }
+          }
+          if (!slid) {
+            pos = prevSafe;
+          }
         }
       }
-      if (fastSampleSlope(pos.x, pos.z) > 0.75) {
+      if (fastSampleSlope(pos.x, pos.z) > 1.08) {
         const n = sampleTerrainNormal(pos.x, pos.z);
         const nLen = hypot(n.x, n.z);
         if (nLen > SAFE_EPS) {
           const pushed = clampToWorld(
-            pos.x + (n.x / nLen) * 0.28,
-            pos.z + (n.z / nLen) * 0.28,
+            pos.x + (n.x / nLen) * 0.05,
+            pos.z + (n.z / nLen) * 0.05,
           );
-          if (!isDeepWater(pushed.x, pushed.z)) {
+          if (!isDeepWater(pushed.x, pushed.z) && !isBlockedByPalisade(pushed.x, pushed.z, extraMargin)) {
             pos = pushed;
           }
         }
@@ -604,12 +711,13 @@ export function resolvePalisadeCollision(
     }
   }
 
-  // 4. 终检防落水：若下坡推离或木栅推出后意外接近深水，沿河岸法线外推或回退
+  // 4. 终检防落水：优先回退上一安全坐标
   if (isDeepWater(pos.x, pos.z)) {
-    const pushed = pushOutOfRiver(pos.x, pos.z, 0.85);
-    pos = clampToWorld(pushed.x, pushed.z);
-    if (isDeepWater(pos.x, pos.z)) {
+    if (!isDeepWater(prevX, prevZ)) {
       pos = clampToWorld(prevX, prevZ);
+    } else {
+      const pushed = pushOutOfRiver(pos.x, pos.z, 0.45);
+      pos = clampToWorld(pushed.x, pushed.z);
     }
   }
 
@@ -618,8 +726,10 @@ export function resolvePalisadeCollision(
 
 export function nudgeOutOfPalisade(x: number, z: number, extraMargin = 0.6): Vec2 {
   const pos = clampToWorld(x, z);
-  const cx = WORLD.campCenter.x;
-  const cz = WORLD.campCenter.z;
+  const center = getActiveCampCenter();
+  const arcs = getActivePalisadeArcs();
+  const cx = center.x;
+  const cz = center.z;
   const dx = pos.x - cx;
   const dz = pos.z - cz;
   const r = hypot(dx, dz);
@@ -630,7 +740,7 @@ export function nudgeOutOfPalisade(x: number, z: number, extraMargin = 0.6): Vec
 
   const angle = Math.atan2(dz, dx);
   const thick = PALISADE_HALF_THICKNESS + extraMargin;
-  for (const arc of WORLD.palisadeArcs) {
+  for (const arc of arcs) {
     if (Math.abs(r - arc.radius) <= thick && isAngleInArc(angle, arc.startAngle, arc.endAngle, 0.03)) {
       const targetR = r < arc.radius ? arc.radius - thick - 0.5 : arc.radius + thick + 0.5;
       const invR = 1 / r;
@@ -666,7 +776,12 @@ export function nudgeToSafeTerrain(x: number, z: number, extraPalisadeMargin = 0
     }
   }
 
-  const fallback = getMapRegion(p.x, p.z) === 'sw_camp' ? WORLD.campCenter : WORLD.vanguardCenter;
+  const fallback =
+    getActiveScenario() === 'training'
+      ? { x: 0, z: 0 }
+      : getMapRegion(p.x, p.z) === 'sw_camp'
+        ? WORLD.campCenter
+        : WORLD.vanguardCenter;
   for (let step = 1; step <= 6; step++) {
     const t = step / 6;
     const cx = p.x + (fallback.x - p.x) * t;
@@ -683,8 +798,9 @@ export function steerAroundPalisade(
   targetX: number,
   targetZ: number,
 ): Vec2 {
-  const cx = WORLD.campCenter.x;
-  const cz = WORLD.campCenter.z;
+  const center = getActiveCampCenter();
+  const cx = center.x;
+  const cz = center.z;
   const fromR = hypot(fromX - cx, fromZ - cz);
   const targetR = hypot(targetX - cx, targetZ - cz);
 
@@ -714,9 +830,13 @@ export function steerAroundPalisade(
     return { x: targetX, z: targetZ };
   }
 
-  let bestGate = CAMP_GATES[0];
+  if (activeCampGates.length === 0) {
+    return { x: targetX, z: targetZ };
+  }
+
+  let bestGate = activeCampGates[0];
   let bestCost = Infinity;
-  for (const gate of CAMP_GATES) {
+  for (const gate of activeCampGates) {
     const cost =
       hypot(gate.center.x - fromX, gate.center.z - fromZ) +
       hypot(targetX - gate.center.x, targetZ - gate.center.z);
@@ -760,8 +880,12 @@ function routeAcrossFord(
   const exitPt = nudgeToSafeTerrain(ford.x + farNormX * 15.5, ford.z + farNormZ * 15.5, 0.8);
   const toExitDot =
     (exitPt.x - fromX) * farNormX + (exitPt.z - fromZ) * farNormZ;
-  if (toExitDot > 5.0 && isInRiverFord(fromX, fromZ)) {
-    return exitPt;
+  if (isInRiverFord(fromX, fromZ)) {
+    return toExitDot > 4.0 ? exitPt : finalTarget;
+  }
+  const beforeFordDot = (ford.x - fromX) * farNormX + (ford.z - fromZ) * farNormZ;
+  if (beforeFordDot > -2.0) {
+    return ford;
   }
   return finalTarget;
 }
@@ -826,14 +950,15 @@ export function steerAroundTerrain(
         hypot(safeTarget.x - fSouth.x, safeTarget.z - fSouth.z);
       const ford = costC <= costS ? fCon : fSouth;
       const fromWest = fromReg === 'sw_camp';
+      const useOpenSouthExit = fromWest && ford === fSouth;
       nextGoal = routeAcrossFord(
         fromX,
         fromZ,
         ford,
         fromWest ? -0.804 : 0.804,
         fromWest ? 0.595 : -0.595,
-        fromWest ? 0.804 : -0.804,
-        fromWest ? -0.595 : 0.595,
+        fromWest ? (useOpenSouthExit ? 0.25 : 0.804) : -0.804,
+        fromWest ? (useOpenSouthExit ? -0.968 : -0.595) : 0.595,
         safeTarget,
       );
     } else if (
@@ -874,25 +999,27 @@ export function computeTerrainSpeedFactor(
   inFord: boolean,
   faction: Faction,
   unitType: UnitType,
+  fordSpeedMulOverride?: number,
+  directionalSlopeOverride?: number,
 ): number {
   const safeSlope = Number.isNaN(slope) ? 0 : slope;
   const isCav = isCavalryUnit(unitType);
 
-  if (isCav) {
-    const slopePenalty = Math.max(0, safeSlope - 0.12) * 1.55;
-    const slopeFactor = clamp(1 - slopePenalty, 0.56, 1.0);
-    const forestFactor = inForest ? 0.66 : 1.0;
-    const fordFactor = inFord ? 0.68 : 1.0;
-    const pathBonus = !inForest && !inFord && isOnWithdrawalPath(x, z) ? 1.05 : 1.0;
-    return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.36, 1.06);
+  let slopeFactor: number;
+  if (directionalSlopeOverride !== undefined && Number.isFinite(directionalSlopeOverride)) {
+    slopeFactor =
+      directionalSlopeOverride >= 0
+        ? clamp(1 - directionalSlopeOverride * 0.65, 0.55, 1.0)
+        : clamp(1 + Math.abs(directionalSlopeOverride) * 0.4, 1.0, 1.2);
+  } else {
+    const slopePenalty = Math.max(0, safeSlope - (isCav ? 0.12 : 0.11)) * (isCav ? 1.55 : 1.3);
+    slopeFactor = clamp(1 - slopePenalty, 0.55, 1.0);
   }
 
-  const slopePenalty = Math.max(0, safeSlope - 0.11) * 1.3;
-  const slopeFactor = clamp(1 - slopePenalty, 0.56, 1.0);
-  const forestFactor = inForest ? (faction === 'laterjin' ? 0.9 : 0.8) : 1.0;
-  const fordFactor = inFord ? 0.78 : 1.0;
-  const pathBonus = !inForest && !inFord && isOnWithdrawalPath(x, z) ? 1.06 : 1.0;
-  return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.42, 1.08);
+  const forestFactor = inForest ? (isCav ? 0.66 : faction === 'laterjin' ? 0.9 : 0.8) : 1.0;
+  const fordFactor = inFord ? (fordSpeedMulOverride ?? (isCav ? 0.64 : 0.7)) : 1.0;
+  const pathBonus = !inForest && !inFord && isOnWithdrawalPath(x, z) ? 1.05 : 1.0;
+  return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.36, 1.2);
 }
 
 export function computeFormationLooseness(
@@ -907,8 +1034,8 @@ export function computeFormationLooseness(
   else if (command === 'WITHDRAW') factor *= 1.12;
   else if (command === 'CHARGE') factor *= 0.94;
 
-  if (formationShape === 'dense') factor *= 0.78;
-  else if (formationShape === 'loose') factor *= 1.48;
+  if (formationShape === 'dense') factor *= 0.68;
+  else if (formationShape === 'loose') factor *= 1.55;
 
   if (orderState === 'SHAKEN') factor += 0.12;
   else if (orderState === 'WAVERING') factor += 0.28;

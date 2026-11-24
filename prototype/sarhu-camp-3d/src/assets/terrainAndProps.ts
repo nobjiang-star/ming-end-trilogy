@@ -12,8 +12,10 @@
  */
 import * as THREE from 'three';
 import {
+  TRAINING_WORLD,
   WORLD,
   distToPath,
+  getActiveScenario,
   getConfluenceFordCenter,
   getHunNorthFordCenter,
   getSouthSuziFordCenter,
@@ -55,6 +57,7 @@ export interface BattlefieldEnv {
     nightTorchIntensity: number,
     lights: SceneAtmosphereLights,
   ): void;
+  setCaptureState?(progress: number, captured: boolean): void;
   dispose(): void;
 }
 
@@ -154,6 +157,16 @@ function buildTerrainMesh(textures: AssetTextureSet): THREE.Mesh {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
+  const mat = createTerrainStandardMaterial(textures);
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'battlefield_terrain';
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  return mesh;
+}
+
+function createTerrainStandardMaterial(textures: AssetTextureSet): THREE.MeshStandardMaterial {
   const diffuse = textures.terrainDiffuse.clone();
   diffuse.needsUpdate = true;
   diffuse.repeat.set(34, 34);
@@ -164,7 +177,7 @@ function buildTerrainMesh(textures: AssetTextureSet): THREE.Mesh {
   rough.needsUpdate = true;
   rough.repeat.set(34, 34);
 
-  const mat = new THREE.MeshStandardMaterial({
+  return new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: diffuse,
     bumpMap: bump,
@@ -173,12 +186,52 @@ function buildTerrainMesh(textures: AssetTextureSet): THREE.Mesh {
     roughness: 0.94,
     metalness: 0.02,
   });
+}
 
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = 'battlefield_terrain';
-  mesh.receiveShadow = true;
-  mesh.castShadow = false;
-  return mesh;
+function patchMainFlagMaterial(
+  mat: THREE.MeshStandardMaterial,
+  flagUniforms: { uFlagTime: { value: number }; uFlagWind: { value: number } },
+): void {
+  mat.customProgramCacheKey = () => 'sarhu_main_flag_v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFlagTime = flagUniforms.uFlagTime;
+    shader.uniforms.uFlagWind = flagUniforms.uFlagWind;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute float aFlagPhase;
+uniform float uFlagTime;
+uniform float uFlagWind;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+float flagFactor = clamp(transformed.x / 1.9, 0.0, 1.0);
+float flagSpeed = 4.6 + uFlagWind * 2.2;
+float flagAmp = 0.18 + uFlagWind * 0.10;
+float flagWave = sin(transformed.x * 3.1 - uFlagTime * flagSpeed + aFlagPhase) * flagAmp * flagFactor
+  + sin(transformed.x * 6.4 - uFlagTime * (flagSpeed * 1.55) + transformed.y * 1.9 + aFlagPhase) * (0.06 * flagFactor);
+float flagDroop = -0.1 * flagFactor * flagFactor + sin(uFlagTime * 3.1 + aFlagPhase) * (0.03 * flagFactor);
+transformed.y += flagDroop;
+transformed.z += flagWave;`,
+      );
+  };
+}
+
+function createWavingFlagMesh(
+  phase: number,
+  mat: THREE.MeshStandardMaterial,
+): THREE.Mesh {
+  const flagGeo = new THREE.PlaneGeometry(1.9, 1.12, 12, 6);
+  flagGeo.translate(0.95, 0, 0);
+  const phaseArr = new Float32Array(flagGeo.attributes.position.count);
+  phaseArr.fill(phase);
+  flagGeo.setAttribute('aFlagPhase', new THREE.BufferAttribute(phaseArr, 1));
+  const flagMesh = new THREE.Mesh(flagGeo, mat);
+  flagMesh.castShadow = true;
+  flagMesh.userData.excludeFromAO = true;
+  return flagMesh;
 }
 
 /** 2. 浑河—苏子河半封冻冰河水面 + 120 块顺流漂移浮冰 */
@@ -263,6 +316,35 @@ function buildHunSuziRiverAndIceFloes(
   return { group, waterMat, waterBump, floeMesh, floes };
 }
 
+function createSharpenedLogGeometry(): THREE.LatheGeometry {
+  const logPts = [
+    new THREE.Vector2(0.14, -0.35),
+    new THREE.Vector2(0.135, 0.0),
+    new THREE.Vector2(0.125, 1.3),
+    new THREE.Vector2(0.115, 1.95),
+    new THREE.Vector2(0.06, 2.28),
+    new THREE.Vector2(0.0, 2.45),
+  ];
+  return new THREE.LatheGeometry(logPts, 7);
+}
+
+function createCampTentGeometry(): THREE.ExtrudeGeometry {
+  const tentShape = new THREE.Shape();
+  tentShape.moveTo(-1.85, 0);
+  tentShape.lineTo(-1.75, 0.85);
+  tentShape.quadraticCurveTo(-0.8, 1.55, 0, 2.35);
+  tentShape.quadraticCurveTo(0.8, 1.55, 1.75, 0.85);
+  tentShape.lineTo(1.85, 0);
+  tentShape.closePath();
+  const tentGeo = new THREE.ExtrudeGeometry(tentShape, {
+    depth: 4.5,
+    bevelEnabled: false,
+    curveSegments: 6,
+  });
+  tentGeo.translate(0, 0, -2.25);
+  return tentGeo;
+}
+
 /** 3. 浑河南岸萨尔浒山大营木栅、帐幕与苏子河界藩山吉林崖要塞墙 */
 function buildPalisadesAndCampProps(
   textures: AssetTextureSet,
@@ -277,15 +359,7 @@ function buildPalisadesAndCampProps(
   const group = new THREE.Group();
   group.name = 'camps_palisades_and_forts';
 
-  const logPts = [
-    new THREE.Vector2(0.14, -0.35),
-    new THREE.Vector2(0.135, 0.0),
-    new THREE.Vector2(0.125, 1.3),
-    new THREE.Vector2(0.115, 1.95),
-    new THREE.Vector2(0.06, 2.28),
-    new THREE.Vector2(0.0, 2.45),
-  ];
-  const logGeo = new THREE.LatheGeometry(logPts, 7);
+  const logGeo = createSharpenedLogGeometry();
   const logMat = new THREE.MeshStandardMaterial({
     color: 0xbcb09c,
     map: textures.woodBark.map,
@@ -470,15 +544,7 @@ function buildPalisadesAndCampProps(
     roughness: 0.94,
     side: THREE.DoubleSide,
   });
-  const tentShape = new THREE.Shape();
-  tentShape.moveTo(-1.85, 0);
-  tentShape.lineTo(-1.75, 0.85);
-  tentShape.quadraticCurveTo(-0.8, 1.55, 0, 2.35);
-  tentShape.quadraticCurveTo(0.8, 1.55, 1.75, 0.85);
-  tentShape.lineTo(1.85, 0);
-  tentShape.closePath();
-  const tentGeo = new THREE.ExtrudeGeometry(tentShape, { depth: 4.5, bevelEnabled: false, curveSegments: 6 });
-  tentGeo.translate(0, 0, -2.25);
+  const tentGeo = createCampTentGeometry();
 
   const tentOffsets = [
     { dx: -11, dz: -8, rot: 0.65 },
@@ -509,33 +575,6 @@ function buildPalisadesAndCampProps(
     uFlagTime: { value: 0 },
     uFlagWind: { value: 0.5 },
   };
-  const patchMainFlagMaterial = (mat: THREE.MeshStandardMaterial): void => {
-    mat.customProgramCacheKey = () => 'sarhu_main_flag_v1';
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uFlagTime = flagUniforms.uFlagTime;
-      shader.uniforms.uFlagWind = flagUniforms.uFlagWind;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-attribute float aFlagPhase;
-uniform float uFlagTime;
-uniform float uFlagWind;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-float flagFactor = clamp(transformed.x / 1.9, 0.0, 1.0);
-float flagSpeed = 4.6 + uFlagWind * 2.2;
-float flagAmp = 0.18 + uFlagWind * 0.10;
-float flagWave = sin(transformed.x * 3.1 - uFlagTime * flagSpeed + aFlagPhase) * flagAmp * flagFactor
-  + sin(transformed.x * 6.4 - uFlagTime * (flagSpeed * 1.55) + transformed.y * 1.9 + aFlagPhase) * (0.06 * flagFactor);
-float flagDroop = -0.1 * flagFactor * flagFactor + sin(uFlagTime * 3.1 + aFlagPhase) * (0.03 * flagFactor);
-transformed.y += flagDroop;
-transformed.z += flagWave;`,
-        );
-    };
-  };
 
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
   const mingFlagMat = new THREE.MeshStandardMaterial({
@@ -547,7 +586,7 @@ transformed.z += flagWave;`,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  patchMainFlagMaterial(mingFlagMat);
+  patchMainFlagMaterial(mingFlagMat, flagUniforms);
 
   const jinFlagMat = new THREE.MeshStandardMaterial({
     color: 0x4b7cb3,
@@ -558,7 +597,7 @@ transformed.z += flagWave;`,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  patchMainFlagMaterial(jinFlagMat);
+  patchMainFlagMaterial(jinFlagMat, flagUniforms);
 
   const bannerSpecs = [
     { x: WORLD.vanguardCenter.x - 4, z: WORLD.vanguardCenter.z - 2, rot: 0.3, phase: 0.0, mat: mingFlagMat },
@@ -577,16 +616,9 @@ transformed.z += flagWave;`,
     pole.castShadow = true;
     holder.add(pole);
 
-    const flagGeo = new THREE.PlaneGeometry(1.9, 1.12, 12, 6);
-    flagGeo.translate(0.95, 0, 0);
-    const phaseArr = new Float32Array(flagGeo.attributes.position.count);
-    phaseArr.fill(b.phase);
-    flagGeo.setAttribute('aFlagPhase', new THREE.BufferAttribute(phaseArr, 1));
-    const flagMesh = new THREE.Mesh(flagGeo, b.mat);
+    const flagMesh = createWavingFlagMesh(b.phase, b.mat);
     flagMesh.position.set(0.04, 4.35, 0);
     flagMesh.rotation.y = b.rot;
-    flagMesh.castShadow = true;
-    flagMesh.userData.excludeFromAO = true;
     holder.add(flagMesh);
 
     group.add(holder);
@@ -719,9 +751,11 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
   });
 
   const rockMatrices: THREE.Matrix4[] = [];
+  const inTraining = getActiveScenario() === 'training';
   for (let i = 0; i < 140; i++) {
     const x = (rng() - 0.5) * (WORLD.size - 14);
     const z = (rng() - 0.5) * (WORLD.size - 14);
+    if (inTraining && Math.abs(x) < 78 && Math.abs(z) < 56) continue;
     if (isInCampZone(x, z) && rng() > 0.15) continue;
     if (sampleTerrainSignedDistCheck(x, z) < 1.5 && !isInRiverFord(x, z)) continue;
     const slope = sampleTerrainSlope(x, z);
@@ -1051,6 +1085,26 @@ function buildFordsAndNightTorches(textures: AssetTextureSet): {
   return { group, vanguardTorches, sarhuFireSprites, torchLight, campFireLight };
 }
 
+function disposeGroupResources(scene: THREE.Scene, root: THREE.Group): void {
+  scene.remove(root);
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+      obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial) {
+          if (obj.name === 'battlefield_terrain' || obj.name === 'training_terrain') {
+            m.map?.dispose();
+            m.bumpMap?.dispose();
+            m.roughnessMap?.dispose();
+          }
+        }
+        m.dispose();
+      }
+    }
+  });
+}
+
 /** 构造完整 360x360 浑河—苏子河—萨尔浒山—吉林崖雪寒战场环境 */
 export function buildBattlefieldEnvironment(
   scene: THREE.Scene,
@@ -1198,18 +1252,8 @@ export function buildBattlefieldEnvironment(
   };
 
   const dispose = (): void => {
-    scene.remove(root);
     river.waterBump.dispose();
-    root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
-        }
-      }
-    });
+    disposeGroupResources(scene, root);
   };
 
   return {
@@ -1217,6 +1261,427 @@ export function buildBattlefieldEnvironment(
     group: root,
     update,
     applyStageAtmosphere,
+    dispose,
+  };
+}
+
+/** 构造独立「辽东演武校场 · 攻寨教学」3D 训练场环境（开阔平缓、无河冰夜战干扰） */
+export function buildTrainingEnvironment(
+  scene: THREE.Scene,
+  textures?: AssetTextureSet,
+): BattlefieldEnv {
+  const tex = textures ?? getAssetTextures();
+  const rng = makeRng(16190301);
+
+  const root = new THREE.Group();
+  root.name = 'training_ground_env';
+
+  // 1. 演武校场 380x380 地形网格
+  const terrainSpan = WORLD.size + 20;
+  const segments = 144;
+  const geo = new THREE.PlaneGeometry(terrainSpan, terrainSpan, segments, segments);
+  geo.rotateX(-Math.PI / 2);
+
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const colOchre = new THREE.Color('#947a58');
+  const colDryGrass = new THREE.Color('#a79263');
+  const colRockSlope = new THREE.Color('#635f59');
+  const colSnow = new THREE.Color('#d8e1ea');
+  const colCampEarth = new THREE.Color('#7a6247');
+  const colForestHumus = new THREE.Color('#534b3b');
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const h = sampleTerrainHeight(x, z);
+    pos.setY(i, h);
+
+    const slope = sampleTerrainSlope(x, z);
+    const snow = sampleSnowMask(x, z);
+    const inCamp = isInCampZone(x, z);
+    const inForest = isInForestZone(x, z);
+    const patch =
+      Math.sin(x * 0.055 + 1.2) * Math.cos(z * 0.048 - 0.7) * 0.5 +
+      Math.sin((x + z) * 0.03) * 0.3 +
+      0.5;
+
+    tmp.copy(colOchre).lerp(colDryGrass, clamp01(patch * 0.7));
+    if (inForest) tmp.lerp(colForestHumus, 0.52);
+
+    const roadDist = distToPath(x, z, TRAINING_WORLD.drillRoad);
+    if (roadDist < 6.5) {
+      tmp.lerp(colCampEarth, (1 - roadDist / 6.5) * 0.58);
+    }
+
+    const dWest = Math.hypot(
+      x - TRAINING_WORLD.mingBaseCenter.x,
+      z - TRAINING_WORLD.mingBaseCenter.z,
+    );
+    if (dWest < 18) {
+      tmp.lerp(colCampEarth, (1 - dWest / 18) * 0.65);
+    }
+    if (inCamp) {
+      const dCamp = Math.hypot(
+        x - TRAINING_WORLD.enemyCampCenter.x,
+        z - TRAINING_WORLD.enemyCampCenter.z,
+      );
+      tmp.lerp(colCampEarth, clamp01(1 - dCamp / (TRAINING_WORLD.enemyCampRadius + 4)) * 0.68);
+    }
+
+    const rockMask = clamp01((slope - 0.24) * 3.2);
+    if (rockMask > 0) tmp.lerp(colRockSlope, rockMask * 0.82);
+    if (snow > 0.02) tmp.lerp(colSnow, snow * 0.84);
+
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const terrainMesh = new THREE.Mesh(geo, createTerrainStandardMaterial(tex));
+  terrainMesh.name = 'training_terrain';
+  terrainMesh.receiveShadow = true;
+  terrainMesh.castShadow = false;
+  root.add(terrainMesh);
+
+  // 2. 西侧明军点将台与旗帜、东侧敌军木寨木栅与账幕
+  const propsGroup = new THREE.Group();
+  propsGroup.name = 'training_props';
+  const dummy = new THREE.Object3D();
+
+  const timberMat = new THREE.MeshStandardMaterial({
+    color: 0xbcb09c,
+    map: tex.woodBark.map,
+    roughness: 0.92,
+  });
+  const woodCrateMat = new THREE.MeshStandardMaterial({
+    color: 0x7b5c3e,
+    map: tex.woodBark.map,
+    roughness: 0.9,
+  });
+
+  // 2A. 西侧点将台 (-56, 0)
+  const baseX = TRAINING_WORLD.mingBaseCenter.x;
+  const baseZ = TRAINING_WORLD.mingBaseCenter.z;
+  const baseY = sampleTerrainHeight(baseX, baseZ);
+  const dais = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.55, 11.4), woodCrateMat);
+  dais.position.set(baseX, baseY + 0.16, baseZ);
+  dais.castShadow = true;
+  dais.receiveShadow = true;
+  propsGroup.add(dais);
+
+  // 2B. 东侧敌军木寨木栅 (48, 0) + 宽大门柱
+  const logMerged = createSharpenedLogGeometry();
+
+  const logMatrices: THREE.Matrix4[] = [];
+  const logColors: THREE.Color[] = [];
+  const baseCol = new THREE.Color();
+  const campX = TRAINING_WORLD.enemyCampCenter.x;
+  const campZ = TRAINING_WORLD.enemyCampCenter.z;
+
+  for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
+    const arcLen = Math.abs(arc.endAngle - arc.startAngle) * arc.radius;
+    const count = Math.max(16, Math.floor(arcLen / 0.44));
+    for (let i = 0; i <= count; i++) {
+      const angle = THREE.MathUtils.lerp(arc.startAngle, arc.endAngle, i / count);
+      const r = arc.radius + (rng() - 0.5) * 0.45;
+      const x = campX + Math.cos(angle) * r;
+      const z = campZ + Math.sin(angle) * r;
+      const y = sampleTerrainHeight(x, z);
+      dummy.position.set(x, y - 0.1, z);
+      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
+      const th = 0.88 + rng() * 0.32;
+      const h = 0.9 + rng() * 0.28;
+      dummy.scale.set(th, h, th);
+      dummy.updateMatrix();
+      logMatrices.push(dummy.matrix.clone());
+      const shade = 0.8 + rng() * 0.24;
+      baseCol.setRGB(shade, shade * 0.95, shade * 0.88);
+      logColors.push(baseCol.clone());
+    }
+  }
+  const logInst = new THREE.InstancedMesh(logMerged, timberMat, logMatrices.length);
+  logInst.castShadow = true;
+  logInst.receiveShadow = true;
+  for (let i = 0; i < logMatrices.length; i++) {
+    logInst.setMatrixAt(i, logMatrices[i]);
+    logInst.setColorAt(i, logColors[i]);
+  }
+  logInst.instanceMatrix.needsUpdate = true;
+  if (logInst.instanceColor) logInst.instanceColor.needsUpdate = true;
+  propsGroup.add(logInst);
+
+  // 宽敞西寨门门柱（正对攻寨路线，留出 ~28m 开阔通路）
+  const gatePostGeo = new THREE.CylinderGeometry(0.24, 0.3, 3.4, 8);
+  for (const ang of [-2.35, 2.35]) {
+    const gx = campX + Math.cos(ang) * TRAINING_WORLD.enemyCampRadius;
+    const gz = campZ + Math.sin(ang) * TRAINING_WORLD.enemyCampRadius;
+    const gy = sampleTerrainHeight(gx, gz);
+    const post = new THREE.Mesh(gatePostGeo, woodCrateMat);
+    post.position.set(gx, gy + 1.55, gz);
+    post.castShadow = true;
+    propsGroup.add(post);
+  }
+
+  // 2C. 南北演武草靶架摆设（z = ±32，点缀校场氛围且不挡行军路线）
+  const strawMat = new THREE.MeshStandardMaterial({ color: 0xc2a86b, roughness: 0.96 });
+  const targetDiscGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.28, 12);
+  targetDiscGeo.rotateZ(Math.PI * 0.5);
+  const targetStandGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.5, 6);
+  for (const sz of [-32, 32]) {
+    for (const sx of [-14, 0, 14]) {
+      const sy = sampleTerrainHeight(sx, sz);
+      const stand = new THREE.Mesh(targetStandGeo, woodCrateMat);
+      stand.position.set(sx, sy + 0.72, sz);
+      stand.castShadow = true;
+      propsGroup.add(stand);
+
+      const disc = new THREE.Mesh(targetDiscGeo, strawMat);
+      disc.position.set(sx, sy + 1.15, sz);
+      disc.rotation.y = sz < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      disc.castShadow = true;
+      propsGroup.add(disc);
+    }
+  }
+
+  // 2D. 帐幕与辎重木箱
+  const canvasMat = new THREE.MeshStandardMaterial({
+    color: 0xd6cebc,
+    map: tex.canvasTent.map,
+    roughness: 0.94,
+    side: THREE.DoubleSide,
+  });
+  const tentGeo = createCampTentGeometry();
+
+  const tentSpecs = [
+    { x: baseX - 7, z: -9, rot: 0.25 },
+    { x: baseX - 7, z: 9, rot: -0.25 },
+    { x: campX + 7, z: -9, rot: -0.9 },
+    { x: campX + 10, z: 2, rot: 1.55 },
+    { x: campX + 5, z: 10, rot: 2.3 },
+  ];
+  const tentInst = new THREE.InstancedMesh(tentGeo, canvasMat, tentSpecs.length);
+  tentInst.castShadow = true;
+  tentInst.receiveShadow = true;
+  for (let i = 0; i < tentSpecs.length; i++) {
+    const tp = tentSpecs[i];
+    dummy.position.set(tp.x, sampleTerrainHeight(tp.x, tp.z) - 0.15, tp.z);
+    dummy.rotation.set(0, tp.rot, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    tentInst.setMatrixAt(i, dummy.matrix);
+  }
+  tentInst.instanceMatrix.needsUpdate = true;
+  propsGroup.add(tentInst);
+
+  const crateGeo = new THREE.BoxGeometry(1.15, 0.85, 0.9);
+  for (const [cx, cz] of [
+    [campX + 2, -11],
+    [campX + 3.5, -10.5],
+    [campX + 2, 11],
+  ]) {
+    const cr = new THREE.Mesh(crateGeo, woodCrateMat);
+    cr.position.set(cx, sampleTerrainHeight(cx, cz) + 0.4, cz);
+    cr.rotation.y = rng() * 0.8;
+    cr.castShadow = true;
+    propsGroup.add(cr);
+  }
+
+  // 2E. 西侧点将台双朱红旗 + 东侧敌寨中央动态夺旗杆与地面占领光环
+  const flagUniforms = {
+    uFlagTime: { value: 0 },
+    uFlagWind: { value: 0.45 },
+  };
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
+  const mingFlagMat = new THREE.MeshStandardMaterial({
+    color: 0xba3a2a,
+    map: tex.canvasTent.map,
+    bumpMap: tex.canvasTent.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.9,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  patchMainFlagMaterial(mingFlagMat, flagUniforms);
+
+  const jinFlagMat = new THREE.MeshStandardMaterial({
+    color: 0x4b7cb3,
+    map: tex.canvasTent.map,
+    bumpMap: tex.canvasTent.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.9,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  patchMainFlagMaterial(jinFlagMat, flagUniforms);
+
+  const poleGeo = new THREE.CylinderGeometry(0.045, 0.065, 5.4, 8);
+  for (const [fx, fz, ph] of [
+    [baseX, baseZ - 4.5, 0.0],
+    [baseX, baseZ + 4.5, 1.8],
+  ]) {
+    const holder = new THREE.Group();
+    holder.position.set(fx, sampleTerrainHeight(fx, fz), fz);
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.y = 2.65;
+    pole.castShadow = true;
+    holder.add(pole);
+    const flagMesh = createWavingFlagMesh(ph, mingFlagMat);
+    flagMesh.position.set(0.04, 4.5, 0);
+    flagMesh.rotation.y = 0.25;
+    holder.add(flagMesh);
+    propsGroup.add(holder);
+  }
+
+  // 东侧敌寨中央主旗台 (48, 0)
+  const campY = sampleTerrainHeight(campX, campZ);
+  const campHolder = new THREE.Group();
+  campHolder.position.set(campX, campY, campZ);
+  const centerPoleGeo = new THREE.CylinderGeometry(0.06, 0.09, 6.4, 8);
+  const centerPole = new THREE.Mesh(centerPoleGeo, poleMat);
+  centerPole.position.y = 3.15;
+  centerPole.castShadow = true;
+  campHolder.add(centerPole);
+
+  const enemyCampJinFlag = createWavingFlagMesh(2.6, jinFlagMat);
+  enemyCampJinFlag.position.set(0.05, 5.4, 0);
+  enemyCampJinFlag.rotation.y = Math.PI - 0.35;
+  campHolder.add(enemyCampJinFlag);
+
+  const enemyCampMingFlag = createWavingFlagMesh(1.1, mingFlagMat);
+  enemyCampMingFlag.position.set(0.05, 2.2, 0);
+  enemyCampMingFlag.rotation.y = 0.35;
+  enemyCampMingFlag.visible = false;
+  campHolder.add(enemyCampMingFlag);
+  propsGroup.add(campHolder);
+
+  // 地面占领边界光环与进度填充圆
+  const capRingGeo = new THREE.RingGeometry(
+    TRAINING_WORLD.captureRadius - 0.55,
+    TRAINING_WORLD.captureRadius,
+    64,
+  );
+  capRingGeo.rotateX(-Math.PI / 2);
+  const capRingMat = new THREE.MeshBasicMaterial({
+    color: 0x5c8ec7,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const capRing = new THREE.Mesh(capRingGeo, capRingMat);
+  capRing.position.set(campX, campY + 0.14, campZ);
+  capRing.userData.excludeFromAO = true;
+  propsGroup.add(capRing);
+
+  const capFillGeo = new THREE.CircleGeometry(TRAINING_WORLD.captureRadius - 0.7, 48);
+  capFillGeo.rotateX(-Math.PI / 2);
+  const capFillMat = new THREE.MeshBasicMaterial({
+    color: 0xd9a74a,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+  const capFill = new THREE.Mesh(capFillGeo, capFillMat);
+  capFill.position.set(campX, campY + 0.11, campZ);
+  capFill.scale.setScalar(0.04);
+  capFill.visible = false;
+  capFill.userData.excludeFromAO = true;
+  propsGroup.add(capFill);
+
+  root.add(propsGroup);
+
+  const forestRocks = buildForestAndRocks(tex, rng);
+  root.add(forestRocks);
+
+  const mountains = buildDistantMountainRing();
+  root.add(mountains);
+
+  scene.add(root);
+
+  const colDaySky = new THREE.Color('#b5c0ca');
+  const colSunDay = new THREE.Color('#ffe6c4');
+
+  const update = (timeSec: number): void => {
+    flagUniforms.uFlagTime.value = timeSec;
+  };
+
+  const applyStageAtmosphere = (
+    _battleStage: number,
+    _windSandIntensity: number,
+    _nightTorchIntensity: number,
+    lights: SceneAtmosphereLights,
+  ): void => {
+    if (lights.scene.background instanceof THREE.Color) {
+      lights.scene.background.copy(colDaySky);
+    } else {
+      lights.scene.background = colDaySky.clone();
+    }
+    if (lights.scene.fog instanceof THREE.FogExp2) {
+      lights.scene.fog.color.copy(colDaySky);
+      lights.scene.fog.density = 0.0017;
+    }
+    if (lights.skyUpdater) {
+      lights.skyUpdater(colDaySky, 0, 0);
+    } else if (lights.skyMat) {
+      lights.skyMat.color.setScalar(1.0);
+    }
+    lights.sunLight.color.copy(colSunDay);
+    lights.sunLight.intensity = 2.65;
+    lights.hemiLight.intensity = 0.65;
+    lights.rimLight.intensity = 0.44;
+    lights.scene.environmentIntensity = lights.baseEnvIntensity ?? 0.68;
+    lights.setNightGradeMix?.(0);
+    flagUniforms.uFlagWind.value = 0.45;
+  };
+
+  const setCaptureState = (progress: number, captured: boolean): void => {
+    const p = clamp01(progress);
+    if (captured || p >= 1) {
+      enemyCampJinFlag.visible = false;
+      enemyCampMingFlag.visible = true;
+      enemyCampMingFlag.position.y = 5.4;
+      capRingMat.color.setHex(0xcf4938);
+      capFillMat.color.setHex(0xcf4938);
+      capFillMat.opacity = 0.28;
+      capFill.visible = true;
+      capFill.scale.setScalar(1.0);
+      return;
+    }
+
+    enemyCampJinFlag.visible = p < 0.85;
+    enemyCampJinFlag.position.y = THREE.MathUtils.lerp(5.4, 1.8, p);
+    if (p > 0.5) {
+      enemyCampMingFlag.visible = true;
+      enemyCampMingFlag.position.y = THREE.MathUtils.lerp(1.9, 5.4, (p - 0.5) * 2);
+    } else {
+      enemyCampMingFlag.visible = false;
+    }
+
+    if (p > 0.01) {
+      capRingMat.color.setHex(0xd9a74a);
+      capFillMat.color.setHex(0xd9a74a);
+      capFillMat.opacity = 0.2 + p * 0.14;
+      capFill.visible = true;
+      capFill.scale.setScalar(Math.max(0.05, p));
+    } else {
+      capRingMat.color.setHex(0x5c8ec7);
+      capFill.visible = false;
+    }
+  };
+
+  const dispose = (): void => {
+    disposeGroupResources(scene, root);
+  };
+
+  return {
+    terrainMesh,
+    group: root,
+    update,
+    applyStageAtmosphere,
+    setCaptureState,
     dispose,
   };
 }

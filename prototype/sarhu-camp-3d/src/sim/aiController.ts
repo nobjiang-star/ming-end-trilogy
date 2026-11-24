@@ -5,6 +5,7 @@
  */
 import {
   WORLD,
+  getMapRegion,
   type Faction,
   type OrderState,
   type SquadCommand,
@@ -87,6 +88,8 @@ interface JinSquadMemory {
   role: JinTacticalRole;
   mode: JinAiMode;
   activationTimeSec: number;
+  spawnX: number;
+  spawnZ: number;
   volleysFired: number;
   chargeCommitTimer: number;
   targetSquadId: string | null;
@@ -116,7 +119,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     spawnZ: -12,
     facing: -1.55,
     role: 'north_pressure',
-    activationDelaySec: 2,
+    activationDelaySec: 15,
     waveIndex: 1,
   },
   {
@@ -128,7 +131,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     spawnZ: -28,
     facing: -1.8,
     role: 'flank_envelop',
-    activationDelaySec: 3,
+    activationDelaySec: 35,
     waveIndex: 1,
   },
   {
@@ -140,7 +143,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     spawnZ: 10,
     facing: -1.65,
     role: 'east_flank',
-    activationDelaySec: 4,
+    activationDelaySec: 55,
     waveIndex: 1,
   },
   {
@@ -152,7 +155,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     spawnZ: 96,
     facing: -1.2,
     role: 'flank_envelop',
-    activationDelaySec: 6,
+    activationDelaySec: 90,
     waveIndex: 1,
   },
   {
@@ -164,7 +167,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     spawnZ: 112,
     facing: -0.9,
     role: 'front_harass',
-    activationDelaySec: 8,
+    activationDelaySec: 120,
     waveIndex: 1,
   },
 ];
@@ -176,10 +179,10 @@ interface ScheduledReinforcement {
   spec: JinSquadSpawnSpec;
 }
 
-/** 第 2 波（破敌前哨/推进吉林崖/45s 触发东路二旗援军 +320 @ 1.0）与第 3 波（85s 六旗扑萨尔浒 +320 @ 1.0），总计 1,160 */
+/** 第 2 波（破敌前哨/推进吉林崖/330s 触发东路二旗援军 +320 @ 1.0）与第 3 波（750s/900s 六旗合围 +320 @ 1.0），总计 1,160 */
 export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
   {
-    triggerTimeSec: 45,
+    triggerTimeSec: 330,
     triggerOnJilin: true,
     waveIndex: 2,
     spec: {
@@ -196,7 +199,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 45,
+    triggerTimeSec: 330,
     triggerOnJilin: true,
     waveIndex: 2,
     spec: {
@@ -213,7 +216,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 85,
+    triggerTimeSec: 750,
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
@@ -229,7 +232,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 85,
+    triggerTimeSec: 900,
     waveIndex: 3,
     spec: {
       id: 'jin-arch-4',
@@ -268,6 +271,8 @@ export class LaterJinAIController {
       role: spec.role,
       mode: spec.activationDelaySec > 0 ? 'HOLD_IN_FOREST' : 'ADVANCE_SKIRMISH',
       activationTimeSec: nowSec + spec.activationDelaySec,
+      spawnX: spec.spawnX,
+      spawnZ: spec.spawnZ,
       volleysFired: 0,
       chargeCommitTimer: 0,
       targetSquadId: null,
@@ -361,6 +366,8 @@ export class LaterJinAIController {
           role: 'front_harass',
           mode: 'ADVANCE_SKIRMISH',
           activationTimeSec: 0,
+          spawnX: jin.centerX,
+          spawnZ: jin.centerZ,
           volleysFired: 0,
           chargeCommitTimer: 0,
           targetSquadId: null,
@@ -385,8 +392,8 @@ export class LaterJinAIController {
           squadId: jin.id,
           mode: 'HOLD_IN_FOREST',
           command: 'HOLD_FORMATION',
-          targetX: jin.centerX,
-          targetZ: jin.centerZ,
+          targetX: mem.spawnX,
+          targetZ: mem.spawnZ,
           facing: safeAtan2(
             nearestMing.centerX - jin.centerX,
             nearestMing.centerZ - jin.centerZ,
@@ -404,11 +411,11 @@ export class LaterJinAIController {
       }
 
       if (jin.unitType === 'laterjin_heavy_melee') {
-        directives.set(jin.id, this.planHeavyMeleeAssault(jin, mem, mingActive));
+        directives.set(jin.id, this.planHeavyMeleeAssault(jin, mem, mingActive, timeSec));
       } else if (jin.unitType === 'laterjin_cavalry') {
-        directives.set(jin.id, this.planCavalryManeuver(jin, mem, mingActive));
+        directives.set(jin.id, this.planCavalryManeuver(jin, mem, mingActive, timeSec));
       } else {
-        directives.set(jin.id, this.planArcherSkirmish(jin, mem, mingActive));
+        directives.set(jin.id, this.planArcherSkirmish(jin, mem, mingActive, timeSec));
       }
     }
 
@@ -419,8 +426,9 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadDirective {
-    const target = this.selectTargetForHeavy(jin, mem, mingActive);
+    const target = this.selectTargetForHeavy(jin, mem, mingActive, timeSec);
     mem.targetSquadId = target.id;
     mem.mode = 'MELEE_CHARGE';
 
@@ -445,8 +453,9 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadDirective {
-    const target = this.selectTargetForCavalry(jin, mem, mingActive);
+    const target = this.selectTargetForCavalry(jin, mem, mingActive, timeSec);
     mem.targetSquadId = target.id;
 
     const dx = target.centerX - jin.centerX;
@@ -546,8 +555,9 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadDirective {
-    const target = this.selectTargetForArcher(jin, mem, mingActive);
+    const target = this.selectTargetForArcher(jin, mem, mingActive, timeSec);
     mem.targetSquadId = target.id;
 
     const dx = target.centerX - jin.centerX;
@@ -628,11 +638,14 @@ export class LaterJinAIController {
           ? -6.0
           : 0;
 
-    const safeStand = nudgeToSafeTerrain(
+    let safeStand = nudgeToSafeTerrain(
       target.centerX - nx * preferredDist - nz * flankArc,
       target.centerZ - nz * preferredDist + nx * flankArc,
       1.2,
     );
+    if (getMapRegion(safeStand.x, safeStand.z) !== getMapRegion(target.centerX, target.centerZ)) {
+      safeStand = nudgeToSafeTerrain(target.centerX, target.centerZ, 1.2);
+    }
 
     return {
       squadId: jin.id,
@@ -729,6 +742,7 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadView {
     let best = mingActive[0];
     let bestScore = Infinity;
@@ -738,8 +752,11 @@ export class LaterJinAIController {
       if (m.unitType === 'ming_shield_guard' || m.unitType === 'ming_spearman') score -= 12;
       if (m.inCamp) score -= 8;
       if (m.orderState === 'WAVERING') score -= 10;
-      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
-        score += 95;
+      if (
+        m.isVanguardPlayer === false &&
+        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+      ) {
+        score += 220;
       }
       if (mem.role === 'north_pressure' && m.centerZ < 5) score -= 14;
       if (mem.role === 'east_flank' && m.centerZ > -5) score -= 14;
@@ -757,6 +774,7 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadView {
     let best = mingActive[0];
     let bestScore = Infinity;
@@ -768,14 +786,23 @@ export class LaterJinAIController {
       else if (m.orderState === 'WAVERING') score -= 16;
       else if (m.orderState === 'SHAKEN') score -= 6;
       if (m.command === 'WITHDRAW' || m.onWithdrawalPath) score -= 24;
-      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
-        score += 95;
+      if (
+        m.isVanguardPlayer === false &&
+        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+      ) {
+        score += 220;
       }
 
       if (m.unitType === 'ming_spearman' && (m.command === 'HOLD_FORMATION' || m.command === 'STOP')) {
         score += 28;
       }
-      if (mem.role === 'pursuit_cutoff' && m.centerX < -45) score -= 16;
+      if (
+        mem.role === 'pursuit_cutoff' &&
+        m.centerX < -45 &&
+        (m.isVanguardPlayer !== false || m.command === 'WITHDRAW')
+      ) {
+        score -= 16;
+      }
       if (m.id === mem.targetSquadId) score -= 7;
 
       if (score < bestScore) {
@@ -790,6 +817,7 @@ export class LaterJinAIController {
     jin: AiSquadView,
     mem: JinSquadMemory,
     mingActive: readonly AiSquadView[],
+    timeSec: number,
   ): AiSquadView {
     let best = mingActive[0];
     let bestScore = Infinity;
@@ -801,8 +829,11 @@ export class LaterJinAIController {
       if (m.unitType === 'ming_matchlock') score -= 10;
       if (m.unitType === 'ming_spearman') score -= 6;
       if (m.unitType === 'ming_shield_guard') score += 8;
-      if (m.isVanguardPlayer === false && (m.orderState === 'ROUTED' || m.centerX < -65)) {
-        score += 95;
+      if (
+        m.isVanguardPlayer === false &&
+        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+      ) {
+        score += 220;
       }
       if (mem.role === 'north_pressure' && m.centerZ < 0) score -= 12;
       if (mem.role === 'flank_envelop' && m.centerZ > 10) score -= 12;

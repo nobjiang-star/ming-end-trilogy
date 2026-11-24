@@ -317,6 +317,19 @@ body {
   background: rgba(217, 167, 74, 0.32);
 }
 
+.hud-btn.battle-jump-btn {
+  border-color: #6b1a14;
+  background: rgba(157, 43, 34, 0.14);
+  color: #6b1a14;
+  font-weight: 700;
+}
+
+.hud-btn.battle-jump-btn:hover {
+  background: var(--ming-red);
+  border-color: #6b1a14;
+  color: var(--paper);
+}
+
 /* 审模特写视角提示条（仅在审模开启时出现，避让右上战报卷轴） */
 .inspect-banner {
   position: absolute;
@@ -1246,6 +1259,25 @@ body {
   transform: translateY(-1px);
 }
 
+.outcome-secondary-btn {
+  appearance: none;
+  padding: 9px 22px;
+  border: 1.5px solid var(--ink);
+  background: rgba(244, 236, 216, 0.9);
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.outcome-secondary-btn:hover {
+  background: var(--paper-deep);
+  transform: translateY(-1px);
+}
+
 /* ==========================================================================
  * ADR-022 推广网页版补充样式（单行顶栏、9队纵列1280x720零重叠、审模高对比）
  * ========================================================================== */
@@ -1561,13 +1593,16 @@ body {
     font-size: 13px;
   }
   .topbar-stats {
-    gap: 5px;
-    padding: 2px 6px;
+    gap: 4px;
+    padding: 2px 4px;
     font-size: 10.5px;
+  }
+  .topbar-controls {
+    gap: 3px;
   }
   .hud-btn {
     font-size: 10.5px;
-    padding: 3px 5px;
+    padding: 2px 5px;
   }
   .hud-report-scroll {
     width: 242px;
@@ -1945,17 +1980,47 @@ body {
   color: var(--ink-muted);
 }
 
+.briefing-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.briefing-alt-btn {
+  appearance: none;
+  padding: 8px 14px;
+  border: 1.5px solid var(--bronze);
+  background: rgba(246, 240, 227, 0.9);
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+}
+
+.briefing-alt-btn:hover {
+  background: #fbf6eb;
+  border-color: var(--bronze-dark);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
 .briefing-start-btn {
   appearance: none;
-  padding: 9px 28px;
+  padding: 9px 22px;
   border: 1.5px solid #6b1a14;
   background: var(--ming-red);
   color: var(--paper);
   font-family: var(--font-serif);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 800;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
   cursor: pointer;
+  white-space: nowrap;
   box-shadow: 0 4px 14px rgba(157, 43, 34, 0.34);
   transition: background var(--transition-fast), transform var(--transition-fast);
 }
@@ -2028,4 +2093,328 @@ body {
   display: block;
   color: var(--ink);
   margin-bottom: 2px;
+}
+
+/* ==========================================================================
+ * ADR-034 新手引导浮层、高亮脉冲与键位速查表（明代刻本宣纸样式）
+ * ========================================================================== */
+
+#hud-root.inspect-active .hud-tutorial-dock {
+  display: none;
+}
+
+.hud-tutorial-dock {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(468px, calc(100vw - 410px));
+  z-index: 24;
+  pointer-events: none;
+}
+
+.tutorial-card {
+  width: 100%;
+  padding: 10px 14px 9px;
+  pointer-events: auto;
+  animation: reportEnter 200ms ease-out;
+}
+
+.tutorial-card.ref-mode {
+  width: min(550px, calc(100vw - 380px));
+  margin: 0 auto;
+}
+
+.tutorial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.tutorial-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tutorial-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tut-link-btn {
+  appearance: none;
+  border: 1px solid rgba(140, 107, 63, 0.55);
+  background: rgba(250, 245, 234, 0.85);
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tut-link-btn:hover {
+  background: #fff9ec;
+  border-color: var(--bronze-dark);
+  color: var(--ink);
+}
+
+.tutorial-title {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+
+.tutorial-body {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.tutorial-body strong {
+  color: var(--ming-red);
+}
+
+.tut-kbd {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+  background: linear-gradient(180deg, #faf4e6, #e5d6b8);
+  border: 1px solid var(--bronze);
+  border-radius: 2px;
+  box-shadow: 0 1px 0 rgba(91, 67, 34, 0.35);
+  white-space: nowrap;
+}
+
+.tutorial-tip {
+  padding: 4px 8px;
+  margin-bottom: 7px;
+  background: rgba(140, 107, 63, 0.11);
+  border-left: 2.5px solid var(--bronze);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.tutorial-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.tutorial-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: rgba(250, 245, 234, 0.72);
+  border: 1px solid rgba(140, 107, 63, 0.42);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tutorial-task.done {
+  background: rgba(224, 239, 217, 0.92);
+  border-color: #486942;
+  color: #274f21;
+  font-weight: 700;
+}
+
+.tut-task-mark {
+  font-weight: 800;
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.tut-task-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.tutorial-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(140, 107, 63, 0.36);
+}
+
+.tutorial-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tut-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(140, 107, 63, 0.28);
+  border: 1px solid rgba(91, 67, 34, 0.55);
+}
+
+.tut-dot.passed {
+  background: #486942;
+  border-color: #2f5228;
+}
+
+.tut-dot.active {
+  background: var(--ming-red);
+  border-color: #6b1a14;
+  box-shadow: 0 0 0 2px rgba(157, 43, 34, 0.22);
+}
+
+.tut-step-num {
+  margin-left: 3px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tutorial-nav-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tutorial-summary-list {
+  margin: 4px 0 9px;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.tutorial-summary-list strong {
+  color: var(--ming-red);
+}
+
+.tutorial-ref-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+  margin: 4px 0 8px;
+}
+
+.tut-ref-group {
+  padding: 6px 8px;
+  background: rgba(250, 245, 234, 0.72);
+  border: 1px solid rgba(140, 107, 63, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tut-ref-group-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ming-red);
+  border-bottom: 1px dashed rgba(140, 107, 63, 0.45);
+  padding-bottom: 2px;
+  margin-bottom: 1px;
+}
+
+.tut-ref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+}
+
+.tut-ref-desc {
+  color: var(--ink-soft);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tut-ref-footnote {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.tut-capture-progress {
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  background: rgba(250, 245, 234, 0.78);
+  border: 1px solid rgba(140, 107, 63, 0.45);
+}
+
+.tut-capture-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  margin-bottom: 4px;
+}
+
+.tut-capture-pct {
+  color: var(--ming-red);
+  font-variant-numeric: tabular-nums;
+}
+
+.tut-capture-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(140, 107, 63, 0.24);
+  border: 1px solid rgba(91, 67, 34, 0.42);
+  overflow: hidden;
+}
+
+.tut-capture-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b8362c, #d9a74a);
+  transition: width 0.2s ease-out;
+}
+
+/* 引导高亮聚光圈（严格仅改 outline 与 box-shadow，禁止覆写 transform / position） */
+@keyframes tutorialSpotlightPulse {
+  0%,
+  100% {
+    outline: 2px solid #e6b84c;
+    box-shadow: 0 0 0 2px rgba(230, 184, 76, 0.48), 0 0 14px rgba(230, 184, 76, 0.42);
+  }
+  50% {
+    outline: 2px solid #fff0b8;
+    box-shadow: 0 0 0 4px rgba(230, 184, 76, 0.72), 0 0 20px rgba(217, 167, 74, 0.65);
+  }
+}
+
+.tutorial-spotlight,
+#hud-root[data-tutorial-banners="ming"] .world-banner.ming,
+#hud-root[data-tutorial-banners="jin"] .world-banner.jin {
+  outline: 2px solid #e6b84c;
+  outline-offset: 2px;
+  animation: tutorialSpotlightPulse 1.45s ease-in-out infinite;
 }

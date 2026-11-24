@@ -9,6 +9,9 @@
 
 export type Faction = 'ming' | 'laterjin';
 
+/** 战场剧本模式：萨尔浒第一关 / 独立演武训练场 */
+export type ScenarioId = 'sarhu' | 'training';
+
 /** 七类实战步骑兵种 */
 export type UnitType =
   | 'ming_spearman'
@@ -136,6 +139,7 @@ export interface DispatchReport {
 
 export type BattleOutcome =
   | 'ONGOING'
+  | 'TRAINING_VICTORY'
   | 'TACTICAL_BREAKTHROUGH'
   | 'EVACUATED_PARTIAL'
   | 'OVERRUN';
@@ -175,6 +179,8 @@ export interface BattleEvent {
 }
 
 export interface SimulationState {
+  scenario: ScenarioId;
+  trainingCampCapture: number; // 0..1 训练场东侧木寨占领进度
   timeSec: number;
   paused: boolean;
   outcome: BattleOutcome;
@@ -272,6 +278,62 @@ export const WORLD = {
     { startAngle: 0.78, endAngle: 1.82, radius: 27.0 },
   ],
 };
+
+/**
+ * 独立新手训练场「辽东演武校场 · 攻寨教学」（与萨尔浒大战场完全隔离）
+ */
+export const TRAINING_WORLD = {
+  playableHalfX: 96,
+  playableHalfZ: 74,
+  minimapHalf: 96,
+  mingBaseCenter: { x: -56, z: 0 },
+  mingSpawnCenter: { x: -26, z: 0 },
+  enemyCampCenter: { x: 48, z: 0 },
+  enemyCampRadius: 20,
+  captureRadius: 18,
+  enemyCampPalisadeArcs: [
+    { startAngle: -2.35, endAngle: -0.55, radius: 20 },
+    { startAngle: -0.28, endAngle: 0.28, radius: 20 },
+    { startAngle: 0.55, endAngle: 2.35, radius: 20 },
+  ],
+  drillRoad: [
+    { x: -54, z: 0 },
+    { x: -16, z: 0 },
+    { x: 16, z: 0 },
+    { x: 46, z: 0 },
+  ] as Vec2[],
+};
+
+let activeScenario: ScenarioId = 'sarhu';
+
+export function getActiveScenario(): ScenarioId {
+  return activeScenario;
+}
+
+export function setActiveScenario(scenario: ScenarioId): void {
+  if (activeScenario !== scenario) {
+    activeScenario = scenario;
+    lutReady = false;
+  }
+}
+
+export function getActiveCampCenter(): Vec2 {
+  return activeScenario === 'training' ? TRAINING_WORLD.enemyCampCenter : WORLD.campCenter;
+}
+
+export function getActiveCampRadius(): number {
+  return activeScenario === 'training' ? TRAINING_WORLD.enemyCampRadius : WORLD.campRadius;
+}
+
+export function getActivePalisadeArcs(): readonly {
+  startAngle: number;
+  endAngle: number;
+  radius: number;
+}[] {
+  return activeScenario === 'training'
+    ? TRAINING_WORLD.enemyCampPalisadeArcs
+    : WORLD.palisadeArcs;
+}
 
 // ============================================================================
 // 基础数学工具 & 确定性地形噪声
@@ -410,10 +472,12 @@ export function sampleSuziSignedDist(x: number, z: number): number {
 }
 
 export function sampleRiverSignedDist(x: number, z: number): number {
+  if (activeScenario === 'training') return 999;
   return Math.min(sampleHunSignedDist(x, z), sampleSuziSignedDist(x, z));
 }
 
 export function getMapRegion(x: number, z: number): MapRegion {
+  if (activeScenario === 'training') return 'east_peninsula';
   if (z < sampleHunRiverCenterZ(x)) return 'north_hun';
   if (x < sampleSuziRiverCenterX(z)) return 'sw_camp';
   return 'east_peninsula';
@@ -441,6 +505,7 @@ export function getHunNorthFordCenter(): Vec2 {
 }
 
 export function isInRiverFord(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
   if (sampleRiverSignedDist(x, z) > 6.5) return false;
   const c1 = getConfluenceFordCenter();
   if (Math.hypot(x - c1.x, z - c1.z) <= WORLD.suziConfluenceFord.radius) return true;
@@ -452,11 +517,13 @@ export function isInRiverFord(x: number, z: number): boolean {
 }
 
 export function isDeepWater(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
   if (sampleRiverSignedDist(x, z) >= -0.25) return false;
   return !isInRiverFord(x, z);
 }
 
 export function isOnJilinCliff(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
   const dx = x - WORLD.jilinCliffCenter.x;
   const dz = z - WORLD.jilinCliffCenter.z;
   return dx * dx + dz * dz <= WORLD.jilinCliffRadius * WORLD.jilinCliffRadius;
@@ -497,6 +564,7 @@ const normalYLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 const normalZLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 const slopeLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 let lutReady = false;
+let lutScenario: ScenarioId | null = null;
 
 function fordPlateau(x: number, z: number, cx: number, cz: number, radius: number): number {
   const d = Math.hypot(x - cx, z - cz);
@@ -637,14 +705,50 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
   return landY;
 }
 
+function sampleTerrainHeightProceduralTraining(x: number, z: number): number {
+  const baseFlat = 4.0;
+  const westPlatform = gaussianHill(
+    x,
+    z,
+    TRAINING_WORLD.mingBaseCenter.x,
+    TRAINING_WORLD.mingBaseCenter.z,
+    13,
+    15,
+    1.1,
+  );
+  const eastCampPlateau = gaussianHill(
+    x,
+    z,
+    TRAINING_WORLD.enemyCampCenter.x,
+    TRAINING_WORLD.enemyCampCenter.z,
+    24,
+    24,
+    1.3,
+  );
+
+  const ringX = smoothStep(88, 126, Math.abs(x));
+  const ringZ = smoothStep(68, 108, Math.abs(z));
+  const outerRing = clamp01(Math.max(ringX, ringZ));
+
+  const macroGround = fbm(x * 0.022 + 2.1, z * 0.022 - 1.4) * (0.18 + outerRing * 2.2);
+  const rimHills =
+    outerRing * (15.5 + ridgedFbm(x * 0.026 - 1.2, z * 0.026 + 3.1) * 9.5);
+
+  return baseFlat + westPlatform + eastCampPlateau + macroGround + rimHills;
+}
+
 function ensureTerrainLut(): void {
-  if (lutReady) return;
+  if (lutReady && lutScenario === activeScenario) return;
+  const sampler =
+    activeScenario === 'training'
+      ? sampleTerrainHeightProceduralTraining
+      : sampleTerrainHeightProcedural;
   for (let iz = 0; iz < LUT_SIZE; iz++) {
     const z = LUT_MIN + iz * LUT_STEP;
     const rowOffset = iz * LUT_SIZE;
     for (let ix = 0; ix < LUT_SIZE; ix++) {
       const x = LUT_MIN + ix * LUT_STEP;
-      heightLut[rowOffset + ix] = sampleTerrainHeightProcedural(x, z);
+      heightLut[rowOffset + ix] = sampler(x, z);
     }
   }
   for (let iz = 0; iz < LUT_SIZE; iz++) {
@@ -674,11 +778,12 @@ function ensureTerrainLut(): void {
     }
   }
   lutReady = true;
+  lutScenario = activeScenario;
 }
 
 /** O(1) 双线性 LUT 高程采样 */
 export function sampleTerrainHeight(x: number, z: number): number {
-  if (!lutReady) ensureTerrainLut();
+  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
   if (Number.isNaN(x) || Number.isNaN(z)) return 0;
 
   let fx = (x - LUT_MIN) * LUT_INV_STEP;
@@ -714,7 +819,7 @@ export function sampleTerrainHeight(x: number, z: number): number {
 }
 
 export function sampleTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
-  if (!lutReady) ensureTerrainLut();
+  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
   const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   const iz = clampRange(Math.round((z - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   const idx = iz * LUT_SIZE + ix;
@@ -726,7 +831,7 @@ export function sampleTerrainNormal(x: number, z: number): { x: number; y: numbe
 }
 
 export function sampleTerrainSlope(x: number, z: number): number {
-  if (!lutReady) ensureTerrainLut();
+  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
   const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   const iz = clampRange(Math.round((z - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
   return slopeLut[iz * LUT_SIZE + ix];
@@ -736,6 +841,14 @@ export function sampleTerrainSlope(x: number, z: number): number {
  * 初春残雪与融雪泥地分布【审美复原变体·玩法改编】
  */
 export function sampleSnowMask(x: number, z: number): number {
+  if (activeScenario === 'training') {
+    if (Math.abs(x) <= 84 && Math.abs(z) <= 62) return 0;
+    const y = sampleTerrainHeight(x, z);
+    if (y <= 6.2) return 0;
+    const drift = smoothNoise(x * 0.05 + 3.1, z * 0.05 - 2.4);
+    return clamp01(((y - 6.2) / 11.0) * (0.45 + drift * 0.42));
+  }
+
   const y = sampleTerrainHeight(x, z);
   const slope = sampleTerrainSlope(x, z);
   const riverDist = sampleRiverSignedDist(x, z);
@@ -774,6 +887,14 @@ export const sampleSnowWeight = sampleSnowMask;
 // ============================================================================
 
 export function isInForestZone(x: number, z: number): boolean {
+  if (activeScenario === 'training') {
+    if (isInCampZone(x, z)) return false;
+    if (distToPath(x, z, TRAINING_WORLD.drillRoad) < 12) return false;
+    const outer = Math.abs(x) > 82 || Math.abs(z) > 60;
+    if (!outer) return false;
+    return fbm(x * 0.032 + 1.9, z * 0.032 - 2.4) > -0.15;
+  }
+
   if (sampleRiverSignedDist(x, z) < 7.0) return false;
 
   const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
@@ -798,12 +919,15 @@ export function isInForestZone(x: number, z: number): boolean {
 }
 
 export function isInCampZone(x: number, z: number): boolean {
-  const dx = x - WORLD.campCenter.x;
-  const dz = z - WORLD.campCenter.z;
-  return dx * dx + dz * dz <= WORLD.campRadius * WORLD.campRadius;
+  const c = getActiveCampCenter();
+  const r = getActiveCampRadius();
+  const dx = x - c.x;
+  const dz = z - c.z;
+  return dx * dx + dz * dz <= r * r;
 }
 
 export function isOnWithdrawalPath(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
   return distToPath(x, z, WORLD.withdrawalWaypoints) <= 10.5;
 }
 
@@ -824,6 +948,14 @@ export function pushOutOfRiver(x: number, z: number, margin = 3.2): Vec2 {
 }
 
 export function clampToPlayableTerrain(x: number, z: number, margin = 12): Vec2 {
+  if (activeScenario === 'training') {
+    const hx = Math.max(24, TRAINING_WORLD.playableHalfX - Math.min(margin, 8));
+    const hz = Math.max(24, TRAINING_WORLD.playableHalfZ - Math.min(margin, 8));
+    return {
+      x: clampRange(x, -hx, hx),
+      z: clampRange(z, -hz, hz),
+    };
+  }
   const half = WORLD.half - margin;
   let cx = clampRange(x, -half, half);
   let cz = clampRange(z, -half, half);

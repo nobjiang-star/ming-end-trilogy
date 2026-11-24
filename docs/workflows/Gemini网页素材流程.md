@@ -1,13 +1,15 @@
 # Gemini 网页素材流程
 
-本文是平台无关的操作说明，说明本项目如何用**浏览器中的 Gemini** 做图片概念、外观参考、内容搜索与搜集。它不是某套已安装的软件技能，也不把其他出图 API、MCP 或命令行当成等价替代。
+> **本地可调用 Skill（ADR-030）**：具体到使用 Antigravity 浏览器子代理自动化操作用户已登录的 Gemini 网页并回收成果，请激活本地 Workspace Skill [`gemini-web-offload`](../../.agents/skills/gemini-web-offload/SKILL.md)（含[三通道回收手册](../../.agents/skills/gemini-web-offload/references/delivery-channels.md)与[留痕模板](../../.agents/skills/gemini-web-offload/references/provenance-template.md)）。
+
+本文是平台无关的操作说明，说明本项目如何用**浏览器中的 Gemini** 做图片概念、外观参考、内容搜索与搜集、以及 Demo 阶段配乐氛围探索。它不把其他出图 API、MCP 或命令行当成等价替代。
 
 相关已有材料（不要重复发明红线）：[../design/视觉规范与Gemini需求.md](../design/视觉规范与Gemini需求.md)、[../history/sarhu-expanded-asset-constraints-v1.md](../history/sarhu-expanded-asset-constraints-v1.md)、[../../assets/concept/README.md](../../assets/concept/README.md)。
 
 ## 1. 适用范围
 
-- 适用：概念图、对照板、地形与营地气氛、兵种剪影、检索与资料搜集（结果仍须按史料分层，不能把搜索摘要当成校勘本）。
-- 不适用：生产级 3D 网格、贴图、骨骼、动画、音效；已运行游戏的截图伪装；炮型结构定稿。
+- 适用：概念图、对照板、地形与营地气氛、兵种剪影、Deep Research 资料初筛，以及 Demo 试听用的古战场配乐/氛围音床探索（结果仍须按史料分层，配乐商业授权与 AI 披露要求须另行复核）。
+- 不适用：生产级 3D 网格、贴图、骨骼、颗粒化 `0.2–0.8s` 单发战斗拟音（走 CC0 拟音或本地 Web Audio 合成）、已运行游戏的截图伪装、炮型结构定稿。
 - 代码开发走 Antigravity，见 [Antigravity代码流程.md](./Antigravity代码流程.md)。
 
 ## 2. 谁来登录、什么不能迁移
@@ -54,6 +56,6 @@
 - 不画杜松同时出现在留营与吉林崖；不把叶赫画成后金皮肤，不把朝鲜军画成明军换皮。
 - 论文 PDF 与大段网页录文不入库。搜集到的要点应改写成带来源限制的笔记，而不是整页粘贴。
 
-## 6. 曾经讨论、但未启用的路径
+## 6. 产物导出与邮件中转通道（ADR-030 已纳管）
 
-用「特殊主题邮件」把 Gemini 搜集结果转给团队读取，只是讨论设想，**没有落地，不得当作本项目已启用的中转流程**。默认仍把结果写入本仓库。
+除浏览器内直接下载原文件外，长文/Deep Research 可通过 Gemini 「导出至 Google 文档」再经已连接的 `gdrive` 插件导出落盘；邮件路线已纳管为 `gemini-web-offload` 通道 C（利用「在 Gmail 中起草」或约定主题 `[AGY-GEMINI] <任务短名> <YYYY-MM-DD>` 收取），前提是用户已安装并授权官方 Gmail 插件，且**仍严禁未经用户确认自动向外发信**；本机未装邮件插件时默认先用直接下载与 `gdrive` 导出并将结果写入本仓库。

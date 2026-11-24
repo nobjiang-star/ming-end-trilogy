@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
+  TRAINING_WORLD,
   WORLD,
   distToPath,
+  isInCampZone,
   isInRiverFord,
   sampleRiverSignedDist,
   sampleSnowMask,
@@ -9,6 +11,7 @@ import {
   type FormationShape,
   type OrderState,
   type PerformanceTier,
+  type ScenarioId,
   type SimulationState,
   type SquadCommand,
   type SquadSnapshot,
@@ -23,7 +26,11 @@ export interface HudCallbacks {
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
   onTogglePause: () => void;
+  onCycleSimSpeed: () => void;
   onStartBattle: () => void;
+  onStartBattleAlt: () => void;
+  onToggleTutorial: () => void;
+  onSwitchScenario: (scenario: ScenarioId) => void;
   onAttackSquad: (enemySquadId: string) => void;
   onInspectEnemy: (enemySquadId: string | null) => void;
   onRestart: () => void;
@@ -41,6 +48,7 @@ export interface HudCallbacks {
 export interface HudPerfInfo {
   fps: number;
   tier: PerformanceTier;
+  simSpeed?: number;
   inspectedEnemy?: SquadSnapshot | null;
   finaleActive?: boolean;
   inspectMode?: boolean;
@@ -85,6 +93,9 @@ function formatClock(sec: number): string {
 }
 
 function getStageLabel(state: SimulationState): string {
+  if (state.scenario === 'training') {
+    return '辽东校场·攻寨';
+  }
   if (state.battleStage === 4 && state.nightTorchIntensity > 0.15) {
     return '爆发点三·明兵举火';
   }
@@ -173,18 +184,30 @@ function cmdIconSvg(cmd: SquadCommand): string {
   }
 }
 
-function worldToMinimapPx(wx: number, wz: number, size: number): { x: number; y: number } {
-  const nx = (wx + WORLD.half) / WORLD.size;
-  const ny = (wz + WORLD.half) / WORLD.size;
+function worldToMinimapPx(
+  wx: number,
+  wz: number,
+  size: number,
+  halfSpan = WORLD.half,
+): { x: number; y: number } {
+  const span = halfSpan * 2;
+  const nx = (wx + halfSpan) / span;
+  const ny = (wz + halfSpan) / span;
   return { x: nx * size, y: ny * size };
 }
 
-function minimapPxToWorld(mx: number, my: number, size: number): { x: number; z: number } {
+function minimapPxToWorld(
+  mx: number,
+  my: number,
+  size: number,
+  halfSpan = WORLD.half,
+): { x: number; z: number } {
+  const span = halfSpan * 2;
   const nx = Math.max(0, Math.min(1, mx / size));
   const ny = Math.max(0, Math.min(1, my / size));
   return {
-    x: nx * WORLD.size - WORLD.half,
-    z: ny * WORLD.size - WORLD.half,
+    x: nx * span - halfSpan,
+    z: ny * span - halfSpan,
   };
 }
 
@@ -204,11 +227,16 @@ export class HudController {
   private readonly callbacks: HudCallbacks;
 
   private readonly elWorldBanners: HTMLElement;
+  private readonly elTopbarTitle: HTMLElement;
+  private readonly elTopbarBadge: HTMLElement;
   private readonly elStage: HTMLElement;
   private readonly elObjectivesBar: HTMLElement;
   private readonly elObjective: HTMLElement;
+  private readonly elMingLabel: HTMLElement;
   private readonly elMingStat: HTMLElement;
+  private readonly elHalfItem: HTMLElement;
   private readonly elHalfStat: HTMLElement;
+  private readonly elJinLabel: HTMLElement;
   private readonly elJinStat: HTMLElement;
   private readonly elKillsStat: HTMLElement;
   private readonly elClock: HTMLElement;
@@ -216,22 +244,40 @@ export class HudController {
   private readonly elTierSmoothBtn: HTMLButtonElement;
   private readonly elTierStandardBtn: HTMLButtonElement;
   private readonly elTierUltraBtn: HTMLButtonElement;
+  private readonly elFocusVanguardBtn: HTMLButtonElement;
+  private readonly elFocusFordsBtn: HTMLButtonElement;
+  private readonly elFocusCampBtn: HTMLButtonElement;
+  private readonly elEnterBattleBtn: HTMLButtonElement;
+  private readonly elSimSpeedBtn: HTMLButtonElement;
   private readonly elPauseBtn: HTMLButtonElement;
+  private readonly elTutorialBtn: HTMLButtonElement;
   private readonly elMuteBtn: HTMLButtonElement;
   private readonly elInspectBtn: HTMLButtonElement;
   private readonly elInspectBanner: HTMLElement;
   private readonly elInspectLabel: HTMLElement;
   private readonly elFinaleBanner: HTMLElement;
   private readonly elSquadRail: HTMLElement;
+  private readonly elRailTitle: HTMLElement;
+  private readonly elSquadRailToggleBtn: HTMLButtonElement;
   private readonly elSelectionCard: HTMLElement;
   private readonly elReportScroll: HTMLElement;
   private readonly elReportToast: HTMLElement;
   private readonly elReportList: HTMLElement;
   private readonly elReportCount: HTMLElement;
+  private readonly elMinimapTitle: HTMLElement;
+  private readonly elMinimapScale: HTMLElement;
+  private readonly elLegendMingLabel: HTMLElement;
+  private readonly elLegendAlly: HTMLElement;
+  private readonly elLegendJinLabel: HTMLElement;
+  private readonly elLegendPathLabel: HTMLElement;
   private readonly elMinimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
-  private readonly minimapBaseCanvas: HTMLCanvasElement;
+  private minimapBaseCanvas: HTMLCanvasElement;
+  private currentScenario: ScenarioId = 'sarhu';
   private readonly elBriefingOverlay: HTMLElement;
+  private readonly elBriefingHint: HTMLElement;
+  private readonly elBriefingStartBtn: HTMLButtonElement;
+  private readonly elBriefingAltBtn: HTMLButtonElement;
   private readonly elOutcomeOverlay: HTMLElement;
   private readonly elOutcomeModal: HTMLElement;
   private readonly cmdButtons: Record<
@@ -278,15 +324,15 @@ export class HudController {
         <span class="corner-ornament br"></span>
 
         <div class="topbar-brand">
-          <h1 class="topbar-title">1619 萨尔浒·浑河</h1>
-          <span class="seal-badge filled">玩法改编</span>
+          <h1 class="topbar-title" data-el="topbar-title">1619 萨尔浒·浑河</h1>
+          <span class="seal-badge filled" data-el="topbar-badge">玩法改编</span>
         </div>
 
         <div class="topbar-stats">
           <span class="stat-stage" data-el="stage">爆发点一·浑河渡口</span>
-          <span class="stat-item"><span class="stat-dot ming"></span>先锋 <span class="stat-value" data-el="ming-stat">500/500</span></span>
-          <span class="stat-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">120/120</span></span>
-          <span class="stat-item"><span class="stat-dot jin"></span>八旗 <span class="stat-value" data-el="jin-stat">560</span></span>
+          <span class="stat-item"><span class="stat-dot ming"></span><span data-el="ming-label">先锋</span> <span class="stat-value" data-el="ming-stat">500/500</span></span>
+          <span class="stat-item" data-el="half-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">120/120</span></span>
+          <span class="stat-item"><span class="stat-dot jin"></span><span data-el="jin-label">八旗</span> <span class="stat-value" data-el="jin-stat">560</span></span>
           <span class="stat-item">歼敌 <span class="stat-value" data-el="kills-stat">0</span></span>
           <span class="stat-clock" data-el="clock">00:00</span>
           <span class="stat-fps" data-el="fps">-- FPS</span>
@@ -303,8 +349,11 @@ export class HudController {
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋九队 [Ctrl+A]">全选</button>
           <button type="button" class="hud-btn" data-action="inspect" title="切换单兵/单骑高模审视 [V]">审模V</button>
+          <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
           <button type="button" class="hud-btn" data-action="pause" title="暂停/继续 [Space]">暂停</button>
           <button type="button" class="hud-btn" data-action="restart" title="重开本战局">重开</button>
+          <button type="button" class="hud-btn" data-action="tutorial" title="新手引导与键位速查 [F1]">引导</button>
+          <button type="button" class="hud-btn battle-jump-btn hidden" data-action="enter-battle" title="结束演武直接进入第一关萨尔浒实战">进入实战</button>
           <button type="button" class="hud-btn" data-action="mute" title="开关战场音效">音:开</button>
         </div>
       </header>
@@ -323,9 +372,9 @@ export class HudController {
         【爆发点四 · 河口南北合围】三总兵死战殉国，残部堕入浮冰浑河…（点击或按 Space 立即结案）
       </div>
 
-      <aside class="hud-squad-rail" data-el="squad-rail" aria-label="先锋九营编队">
+      <aside class="hud-squad-rail" data-el="squad-rail" aria-label="编队列表">
         <div class="rail-header">
-          <span>先锋九营</span>
+          <span data-el="rail-title">先锋九营</span>
           <button type="button" class="rail-toggle-btn" data-action="toggle-rail">收起</button>
         </div>
       </aside>
@@ -409,18 +458,18 @@ export class HudController {
         <span class="corner-ornament bl"></span>
         <span class="corner-ornament br"></span>
         <div class="minimap-head">
-          <span class="minimap-title">萨尔浒—界藩舆图</span>
-          <span>360m · 北↑</span>
+          <span class="minimap-title" data-el="minimap-title">萨尔浒—界藩舆图</span>
+          <span data-el="minimap-scale">360m · 北↑</span>
         </div>
         <div class="minimap-canvas-wrap">
           <canvas class="minimap-canvas" width="220" height="220" data-el="minimap"></canvas>
           <span class="minimap-compass">北</span>
         </div>
         <div class="minimap-legend">
-          <span class="legend-item"><span class="legend-swatch ming"></span>先锋</span>
-          <span class="legend-item"><span class="legend-swatch ally"></span>友军</span>
-          <span class="legend-item"><span class="legend-swatch jin"></span>八旗</span>
-          <span class="legend-item"><span class="legend-swatch path"></span>浅滩/退路</span>
+          <span class="legend-item"><span class="legend-swatch ming"></span><span data-el="legend-ming-label">先锋</span></span>
+          <span class="legend-item" data-el="legend-ally"><span class="legend-swatch ally"></span>友军</span>
+          <span class="legend-item"><span class="legend-swatch jin"></span><span data-el="legend-jin-label">八旗</span></span>
+          <span class="legend-item"><span class="legend-swatch path"></span><span data-el="legend-path-label">浅滩/退路</span></span>
         </div>
       </section>
 
@@ -444,8 +493,11 @@ export class HudController {
             注：辽东山野初春覆雪与半封冻浅滩属【审美复原变体 · 玩法改编】；东岸战术破围与西渡撤避均不改变 1619 年西路杜松军历史总败局。
           </div>
           <div class="briefing-actions">
-            <span class="briefing-hint">已默认选中前锋三营 · 点击旗牌即可直接点选或集火</span>
-            <button type="button" class="briefing-start-btn" data-action="start-battle">击鼓出战</button>
+            <span class="briefing-hint" data-el="briefing-hint">首次征战将开启 6 步互动引导，亦可随时跳过</span>
+            <div class="briefing-btn-group">
+              <button type="button" class="briefing-alt-btn" data-action="start-battle-alt">跳过引导</button>
+              <button type="button" class="briefing-start-btn" data-action="start-battle">击鼓出战（含引导）</button>
+            </div>
           </div>
         </div>
       </div>
@@ -456,11 +508,16 @@ export class HudController {
     `;
 
     this.elWorldBanners = this.q('[data-el="world-banners"]');
+    this.elTopbarTitle = this.q('[data-el="topbar-title"]');
+    this.elTopbarBadge = this.q('[data-el="topbar-badge"]');
     this.elStage = this.q('[data-el="stage"]');
     this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
     this.elObjective = this.q('[data-el="objective"]');
+    this.elMingLabel = this.q('[data-el="ming-label"]');
     this.elMingStat = this.q('[data-el="ming-stat"]');
+    this.elHalfItem = this.q('[data-el="half-item"]');
     this.elHalfStat = this.q('[data-el="half-stat"]');
+    this.elJinLabel = this.q('[data-el="jin-label"]');
     this.elJinStat = this.q('[data-el="jin-stat"]');
     this.elKillsStat = this.q('[data-el="kills-stat"]');
     this.elClock = this.q('[data-el="clock"]');
@@ -468,25 +525,42 @@ export class HudController {
     this.elTierSmoothBtn = this.q<HTMLButtonElement>('[data-tier="smooth"]');
     this.elTierStandardBtn = this.q<HTMLButtonElement>('[data-tier="standard"]');
     this.elTierUltraBtn = this.q<HTMLButtonElement>('[data-tier="ultra"]');
+    this.elFocusVanguardBtn = this.q<HTMLButtonElement>('[data-action="focus-vanguard"]');
+    this.elFocusFordsBtn = this.q<HTMLButtonElement>('[data-action="focus-fords"]');
+    this.elFocusCampBtn = this.q<HTMLButtonElement>('[data-action="focus-camp"]');
+    this.elEnterBattleBtn = this.q<HTMLButtonElement>('[data-action="enter-battle"]');
+    this.elSimSpeedBtn = this.q<HTMLButtonElement>('[data-action="sim-speed"]');
     this.elPauseBtn = this.q<HTMLButtonElement>('[data-action="pause"]');
+    this.elTutorialBtn = this.q<HTMLButtonElement>('[data-action="tutorial"]');
     this.elMuteBtn = this.q<HTMLButtonElement>('[data-action="mute"]');
     this.elInspectBtn = this.q<HTMLButtonElement>('[data-action="inspect"]');
     this.elInspectBanner = this.q('[data-el="inspect-banner"]');
     this.elInspectLabel = this.q('[data-el="inspect-label"]');
     this.elFinaleBanner = this.q('[data-el="finale-banner"]');
     this.elSquadRail = this.q('[data-el="squad-rail"]');
+    this.elRailTitle = this.q('[data-el="rail-title"]');
+    this.elSquadRailToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-rail"]');
     this.elSelectionCard = this.q('[data-el="selection-card"]');
     this.elReportScroll = this.q('[data-el="report-scroll"]');
     this.elReportToast = this.q('[data-el="report-toast"]');
     this.elReportList = this.q('[data-el="report-list"]');
     this.elReportCount = this.q('[data-el="report-count"]');
+    this.elMinimapTitle = this.q('[data-el="minimap-title"]');
+    this.elMinimapScale = this.q('[data-el="minimap-scale"]');
+    this.elLegendMingLabel = this.q('[data-el="legend-ming-label"]');
+    this.elLegendAlly = this.q('[data-el="legend-ally"]');
+    this.elLegendJinLabel = this.q('[data-el="legend-jin-label"]');
+    this.elLegendPathLabel = this.q('[data-el="legend-path-label"]');
     this.elMinimapCanvas = this.q<HTMLCanvasElement>('[data-el="minimap"]');
     const ctx = this.elMinimapCanvas.getContext('2d');
     if (!ctx) throw new Error('2D context unavailable for minimap.');
     this.minimapCtx = ctx;
-    this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220);
+    this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, 'sarhu');
 
     this.elBriefingOverlay = this.q('[data-el="briefing-overlay"]');
+    this.elBriefingHint = this.q('[data-el="briefing-hint"]');
+    this.elBriefingStartBtn = this.q<HTMLButtonElement>('[data-action="start-battle"]');
+    this.elBriefingAltBtn = this.q<HTMLButtonElement>('[data-action="start-battle-alt"]');
     this.elOutcomeOverlay = this.q('[data-el="outcome-overlay"]');
     this.elOutcomeModal = this.q('[data-el="outcome-modal"]');
 
@@ -517,22 +591,27 @@ export class HudController {
     return node as T;
   }
 
-  /** 一次性预烘焙 ADR-023 浑河（东北—西南）× 苏子河（东南—西北）Y 形交汇舆图底图 */
-  private bakeMinimapTerrainBase(size: number): HTMLCanvasElement {
+  /** 一次性预烘焙舆图底图（支持萨尔浒 360m 与独立训练场 192m） */
+  private bakeMinimapTerrainBase(
+    size: number,
+    scenario: ScenarioId = 'sarhu',
+  ): HTMLCanvasElement {
     const base = document.createElement('canvas');
     base.width = size;
     base.height = size;
     const ctx = base.getContext('2d');
     if (!ctx) return base;
 
+    const halfSpan = scenario === 'training' ? TRAINING_WORLD.minimapHalf : WORLD.half;
+    const span = halfSpan * 2;
     const img = ctx.createImageData(size, size);
     const data = img.data;
-    const stepWorld = WORLD.size / size;
+    const stepWorld = span / size;
 
     for (let py = 0; py < size; py++) {
-      const wz = (py + 0.5) * stepWorld - WORLD.half;
+      const wz = (py + 0.5) * stepWorld - halfSpan;
       for (let px = 0; px < size; px++) {
-        const wx = (px + 0.5) * stepWorld - WORLD.half;
+        const wx = (px + 0.5) * stepWorld - halfSpan;
         const idx = (py * size + px) * 4;
         const signedRiver = sampleRiverSignedDist(wx, wz);
 
@@ -540,7 +619,7 @@ export class HudController {
         let g = 201;
         let b = 172;
 
-        if (signedRiver < 0) {
+        if (scenario === 'sarhu' && signedRiver < 0) {
           if (isInRiverFord(wx, wz)) {
             r = 168;
             g = 152;
@@ -564,15 +643,23 @@ export class HudController {
           b = 168 + snow * 44 + shade + elevTone * 0.7;
 
           const onRoad =
-            distToPath(wx, wz, WORLD.fushunNorthRoad) < 5.5 ||
-            distToPath(wx, wz, WORLD.fushunSouthRoad) < 5.5;
+            scenario === 'training'
+              ? distToPath(wx, wz, TRAINING_WORLD.drillRoad) < 5.5
+              : distToPath(wx, wz, WORLD.fushunNorthRoad) < 5.5 ||
+                distToPath(wx, wz, WORLD.fushunSouthRoad) < 5.5;
           if (onRoad) {
             r *= 0.9;
             g *= 0.87;
             b *= 0.82;
           }
 
-          const bankGlow = signedRiver < 1.8 ? 0.85 : 1.0;
+          if (scenario === 'training' && isInCampZone(wx, wz)) {
+            r *= 0.92;
+            g *= 0.88;
+            b *= 0.82;
+          }
+
+          const bankGlow = scenario === 'sarhu' && signedRiver < 1.8 ? 0.85 : 1.0;
           r *= bankGlow;
           g *= bankGlow;
           b *= bankGlow;
@@ -585,6 +672,68 @@ export class HudController {
       }
     }
     ctx.putImageData(img, 0, 0);
+
+    if (scenario === 'training') {
+      ctx.save();
+      // 演武驰道虚线
+      ctx.strokeStyle = 'rgba(140, 107, 63, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      TRAINING_WORLD.drillRoad.forEach((wp, i) => {
+        const p = worldToMinimapPx(wp.x, wp.z, size, halfSpan);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 西侧点将台
+      const baseP = worldToMinimapPx(
+        TRAINING_WORLD.mingBaseCenter.x,
+        TRAINING_WORLD.mingBaseCenter.z,
+        size,
+        halfSpan,
+      );
+      ctx.fillStyle = 'rgba(157, 43, 34, 0.85)';
+      ctx.fillRect(baseP.x - 5, baseP.y - 6, 10, 12);
+
+      // 东侧敌军木寨木栅与占领圈
+      const campP = worldToMinimapPx(
+        TRAINING_WORLD.enemyCampCenter.x,
+        TRAINING_WORLD.enemyCampCenter.z,
+        size,
+        halfSpan,
+      );
+      const capR = (TRAINING_WORLD.captureRadius / span) * size;
+      ctx.fillStyle = 'rgba(40, 70, 102, 0.14)';
+      ctx.beginPath();
+      ctx.arc(campP.x, campP.y, capR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#5a3f28';
+      ctx.lineWidth = 2.2;
+      for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
+        const rPx = (arc.radius / span) * size;
+        ctx.beginPath();
+        ctx.arc(campP.x, campP.y, rPx, arc.startAngle, arc.endAngle);
+        ctx.stroke();
+      }
+
+      // 南北靶架小标
+      ctx.fillStyle = 'rgba(130, 96, 52, 0.75)';
+      for (const sz of [-32, 32]) {
+        const tp = worldToMinimapPx(0, sz, size, halfSpan);
+        ctx.fillRect(tp.x - 10, tp.y - 1.5, 20, 3);
+      }
+
+      ctx.font = 'bold 10px "PingFang SC", "Noto Serif SC", serif';
+      ctx.fillStyle = 'rgba(44, 34, 24, 0.92)';
+      ctx.fillText('点将台', Math.max(4, baseP.x - 15), baseP.y - 11);
+      ctx.fillText('演武驰道', size * 0.42, size * 0.46);
+      ctx.fillText('敌军木寨', Math.min(size - 44, campP.x - 20), campP.y - capR - 6);
+      ctx.restore();
+      return base;
+    }
 
     // 1. 西向退避虚线与抚顺关撤离域【玩法改编】
     ctx.save();
@@ -689,8 +838,13 @@ export class HudController {
     this.q('[data-action="select-all"]').addEventListener('click', () => {
       this.callbacks.onSelectAllVanguard();
     });
+    this.elSimSpeedBtn.addEventListener('click', () => this.callbacks.onCycleSimSpeed());
     this.elPauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
     this.q('[data-action="restart"]').addEventListener('click', () => this.callbacks.onRestart());
+    this.elTutorialBtn.addEventListener('click', () => this.callbacks.onToggleTutorial());
+    this.elEnterBattleBtn.addEventListener('click', () => {
+      this.callbacks.onSwitchScenario('sarhu');
+    });
     this.elMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
     this.elInspectBtn.addEventListener('click', () => this.callbacks.onToggleInspect());
     this.q('[data-action="inspect-prev"]').addEventListener('click', () => {
@@ -733,21 +887,25 @@ export class HudController {
       this.elReportToast.classList.add('hidden');
     });
 
-    const toggleRailBtn = this.q<HTMLButtonElement>('[data-action="toggle-rail"]');
-    toggleRailBtn.addEventListener('click', () => {
+    this.elSquadRailToggleBtn.addEventListener('click', () => {
       const collapsed = this.elSquadRail.classList.toggle('collapsed');
-      toggleRailBtn.textContent = collapsed ? '展开' : '收起';
+      this.elSquadRailToggleBtn.textContent = collapsed ? '展开' : '收起';
     });
 
-    this.q('[data-action="start-battle"]').addEventListener('click', () => {
+    this.elBriefingStartBtn.addEventListener('click', () => {
       this.callbacks.onStartBattle();
+    });
+    this.elBriefingAltBtn.addEventListener('click', () => {
+      this.callbacks.onStartBattleAlt();
     });
 
     const navFromPointer = (ev: PointerEvent) => {
       const rect = this.elMinimapCanvas.getBoundingClientRect();
       const mx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * this.elMinimapCanvas.width;
       const my = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * this.elMinimapCanvas.height;
-      const w = minimapPxToWorld(mx, my, this.elMinimapCanvas.width);
+      const mapHalf =
+        this.currentScenario === 'training' ? TRAINING_WORLD.minimapHalf : WORLD.half;
+      const w = minimapPxToWorld(mx, my, this.elMinimapCanvas.width, mapHalf);
       this.callbacks.onMinimapNavigate(w.x, w.z);
     };
     this.elMinimapCanvas.addEventListener('pointerdown', (ev) => {
@@ -775,6 +933,7 @@ export class HudController {
   public setInspectState(active: boolean, unitType?: UnitType): void {
     this.elInspectBtn.classList.toggle('active', active);
     this.elInspectBanner.classList.toggle('hidden', !active);
+    this.root.classList.toggle('inspect-active', active);
     if (active && unitType) {
       const lore = UNIT_LORE_LABELS[unitType];
       this.elInspectLabel.textContent = `${lore.name} ${lore.evidenceTag} · ${lore.note}`;
@@ -783,6 +942,64 @@ export class HudController {
 
   public showBriefing(visible: boolean): void {
     this.elBriefingOverlay.classList.toggle('hidden', !visible);
+  }
+
+  public setBriefingTutorialState(completedBefore: boolean): void {
+    if (completedBefore) {
+      this.elBriefingHint.textContent = '已默认选中前锋三营 · 点击旗牌即可直接点选或集火';
+      this.elBriefingAltBtn.textContent = '前往新手训练场';
+      this.elBriefingStartBtn.textContent = '击鼓出战';
+    } else {
+      this.elBriefingHint.textContent = '首次征战推荐先入「辽东演武校场」熟悉方阵操控与攻寨';
+      this.elBriefingAltBtn.textContent = '跳过训练 · 直接开战';
+      this.elBriefingStartBtn.textContent = '前往新手训练场';
+    }
+  }
+
+  public setScenarioMode(scenario: ScenarioId): void {
+    this.currentScenario = scenario;
+    const isTraining = scenario === 'training';
+    this.root.dataset.scenario = scenario;
+    this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
+
+    this.elTopbarTitle.textContent = isTraining ? '辽东校场 · 新军演武' : '1619 萨尔浒·浑河';
+    this.elTopbarBadge.textContent = isTraining ? '新手训练场' : '玩法改编';
+    this.elMingLabel.textContent = isTraining ? '我军' : '先锋';
+    this.elHalfItem.classList.toggle('hidden', isTraining);
+    this.elJinLabel.textContent = isTraining ? '守军' : '八旗';
+
+    this.elFocusVanguardBtn.textContent = isTraining ? '我军F' : '先锋F';
+    this.elFocusVanguardBtn.title = isTraining ? '定位西侧我军方阵 [F]' : '定位东半岛先锋 [F]';
+    this.elFocusFordsBtn.textContent = isTraining ? '敌寨G' : '河口G';
+    this.elFocusFordsBtn.title = isTraining
+      ? '定位东侧敌军木寨 [G]'
+      : '定位浑河—苏子河交汇渡口与西岸重炮 [G]';
+    this.elFocusCampBtn.classList.toggle('hidden', isTraining);
+    this.elEnterBattleBtn.classList.toggle('hidden', !isTraining);
+
+    this.elRailTitle.textContent = isTraining ? '演武四营' : '先锋九营';
+    this.elMinimapTitle.textContent = isTraining ? '演武校场舆图' : '萨尔浒—界藩舆图';
+    this.elMinimapScale.textContent = isTraining ? '192m · 北↑' : '360m · 北↑';
+    this.elLegendMingLabel.textContent = isTraining ? '我军' : '先锋';
+    this.elLegendAlly.classList.toggle('hidden', isTraining);
+    this.elLegendJinLabel.textContent = isTraining ? '守军' : '八旗';
+    this.elLegendPathLabel.textContent = isTraining ? '驰道' : '浅滩/退路';
+
+    const withdrawSub = this.cmdButtons.WITHDRAW.querySelector('.cmd-subkey');
+    if (withdrawSub) {
+      withdrawSub.textContent = isTraining ? '正式战场可用' : '回抚顺关【改编】';
+    }
+  }
+
+  public setTutorialActiveState(active: boolean): void {
+    this.elTutorialBtn.classList.toggle('active', active);
+  }
+
+  public expandSquadRail(): void {
+    if (this.elSquadRail.classList.contains('collapsed')) {
+      this.elSquadRail.classList.remove('collapsed');
+      this.elSquadRailToggleBtn.textContent = '收起';
+    }
   }
 
   public resetVisualCaches(): void {
@@ -874,6 +1091,9 @@ export class HudController {
     this.elTierStandardBtn.classList.toggle('active', perfInfo.tier === 'standard');
     this.elTierUltraBtn.classList.toggle('active', perfInfo.tier === 'ultra');
 
+    const simSpeed = perfInfo.simSpeed ?? 1;
+    this.elSimSpeedBtn.textContent = `${simSpeed}×`;
+    this.elSimSpeedBtn.classList.toggle('active', simSpeed > 1);
     this.elPauseBtn.textContent = state.paused ? '继续' : '暂停';
     this.elPauseBtn.classList.toggle('active', state.paused);
     this.elFinaleBanner.classList.toggle('hidden', !finaleActive);
@@ -884,7 +1104,7 @@ export class HudController {
     );
     this.updateSquadRail(playerSquads);
     this.updateSelectionCard(state.squads, perfInfo.inspectedEnemy ?? null);
-    this.updateCommandDock(state.squads);
+    this.updateCommandDock(state.squads, state.scenario);
     this.updateReports(state);
     this.drawMinimap(state, camera);
 
@@ -1200,7 +1420,10 @@ export class HudController {
     `;
   }
 
-  private updateCommandDock(squads: SquadSnapshot[]): void {
+  private updateCommandDock(
+    squads: SquadSnapshot[],
+    scenario: ScenarioId = this.currentScenario,
+  ): void {
     const selectedMing = squads.filter(
       (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
     );
@@ -1216,8 +1439,9 @@ export class HudController {
 
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
       const btn = this.cmdButtons[cmd];
-      btn.disabled = !hasSelection;
-      btn.classList.toggle('active', hasSelection && activeCmd === cmd);
+      const disabledInScenario = cmd === 'WITHDRAW' && scenario === 'training';
+      btn.disabled = !hasSelection || disabledInScenario;
+      btn.classList.toggle('active', hasSelection && !disabledInScenario && activeCmd === cmd);
     });
 
     (Object.keys(this.shapeButtons) as FormationShape[]).forEach((shape) => {
@@ -1294,12 +1518,36 @@ export class HudController {
   private drawMinimap(state: SimulationState, camera: THREE.PerspectiveCamera): void {
     const ctx = this.minimapCtx;
     const size = this.elMinimapCanvas.width;
+    const mapHalf =
+      state.scenario === 'training' ? TRAINING_WORLD.minimapHalf : WORLD.half;
     ctx.drawImage(this.minimapBaseCanvas, 0, 0);
 
-    if (state.nightTorchIntensity > 0.05) {
+    if (state.scenario === 'training' && state.trainingCampCapture > 0.01) {
+      const campP = worldToMinimapPx(
+        TRAINING_WORLD.enemyCampCenter.x,
+        TRAINING_WORLD.enemyCampCenter.z,
+        size,
+        mapHalf,
+      );
+      const capR = (TRAINING_WORLD.captureRadius / (mapHalf * 2)) * size;
+      ctx.strokeStyle =
+        state.trainingCampCapture >= 1 ? '#cf4938' : '#e0aa3e';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(
+        campP.x,
+        campP.y,
+        capR,
+        -Math.PI * 0.5,
+        -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, state.trainingCampCapture),
+      );
+      ctx.stroke();
+    }
+
+    if (state.scenario === 'sarhu' && state.nightTorchIntensity > 0.05) {
       ctx.fillStyle = `rgba(18, 24, 38, ${state.nightTorchIntensity * 0.36})`;
       ctx.fillRect(0, 0, size, size);
-      const campP = worldToMinimapPx(WORLD.campCenter.x, WORLD.campCenter.z, size);
+      const campP = worldToMinimapPx(WORLD.campCenter.x, WORLD.campCenter.z, size, mapHalf);
       ctx.fillStyle = `rgba(255, 110, 32, ${state.nightTorchIntensity * 0.6})`;
       ctx.beginPath();
       ctx.arc(campP.x, campP.y, 12, 0, Math.PI * 2);
@@ -1309,8 +1557,8 @@ export class HudController {
     for (const sq of state.squads) {
       if (sq.aliveCount <= 0 || sq.evacuated) continue;
       if (sq.faction === 'ming' && sq.selected) {
-        const p = worldToMinimapPx(sq.centerX, sq.centerZ, size);
-        const t = worldToMinimapPx(sq.targetX, sq.targetZ, size);
+        const p = worldToMinimapPx(sq.centerX, sq.centerZ, size, mapHalf);
+        const t = worldToMinimapPx(sq.targetX, sq.targetZ, size, mapHalf);
         ctx.strokeStyle =
           sq.command === 'ATTACK' || sq.command === 'CHARGE'
             ? 'rgba(232, 86, 70, 0.92)'
@@ -1327,7 +1575,7 @@ export class HudController {
 
     for (const sq of state.squads) {
       if (sq.aliveCount <= 0 || sq.evacuated) continue;
-      const p = worldToMinimapPx(sq.centerX, sq.centerZ, size);
+      const p = worldToMinimapPx(sq.centerX, sq.centerZ, size, mapHalf);
       const rad = Math.max(3, Math.min(6.2, 2.6 + Math.sqrt(sq.aliveCount) * 0.24));
 
       if (sq.faction === 'ming') {
@@ -1372,9 +1620,9 @@ export class HudController {
       this.tmpRay.setFromCamera(this.tmpNdc, camera);
       const hit = this.tmpRay.ray.intersectPlane(this.rayGroundPlane, this.tmpHit);
       if (hit) {
-        const clampedX = Math.max(-WORLD.half, Math.min(WORLD.half, hit.x));
-        const clampedZ = Math.max(-WORLD.half, Math.min(WORLD.half, hit.z));
-        pts.push(worldToMinimapPx(clampedX, clampedZ, size));
+        const clampedX = Math.max(-mapHalf, Math.min(mapHalf, hit.x));
+        const clampedZ = Math.max(-mapHalf, Math.min(mapHalf, hit.z));
+        pts.push(worldToMinimapPx(clampedX, clampedZ, size, mapHalf));
       }
     }
     if (pts.length === 4) {
@@ -1400,14 +1648,31 @@ export class HudController {
     }
 
     const copy = OUTCOME_COPY[displayOutcome];
+    const isTrainingOutcome =
+      displayOutcome === 'TRAINING_VICTORY' || state.scenario === 'training';
+    const isTrainingVictory = displayOutcome === 'TRAINING_VICTORY';
     const isBreakthrough = displayOutcome === 'TACTICAL_BREAKTHROUGH';
-    const isPartial = displayOutcome === 'EVACUATED_PARTIAL' || isBreakthrough;
-    const ratingText =
-      state.battleRating === '甲'
+    const isPartial =
+      displayOutcome === 'EVACUATED_PARTIAL' || isBreakthrough || isTrainingVictory;
+    const sealChar = isTrainingVictory ? '克' : state.battleRating;
+    const ratingText = isTrainingVictory
+      ? state.battleRating === '甲'
+        ? '甲等·破寨凌厉'
+        : '乙等·稳扎稳打'
+      : state.battleRating === '甲'
         ? '甲等·胆略绝伦'
         : state.battleRating === '乙'
           ? '乙等·死战有章'
           : '丙等·浴血苦斗';
+
+    const metricLabels = isTrainingOutcome
+      ? ['演武用时', '演武余部', '击破守军']
+      : ['先锋鏖战时长', '北岸先锋余部', '累计歼灭八旗'];
+
+    const actionsHtml = isTrainingOutcome
+      ? `<button type="button" class="outcome-secondary-btn" data-el="outcome-restart">再练一局</button>
+         <button type="button" class="outcome-restart-btn" data-el="outcome-enter-battle">开赴浑河实战（第一关）</button>`
+      : `<button type="button" class="outcome-restart-btn" data-el="outcome-restart">再战浑河</button>`;
 
     this.elOutcomeModal.innerHTML = `
       <span class="corner-ornament tl"></span>
@@ -1421,7 +1686,7 @@ export class HudController {
       </div>
 
       <div class="outcome-head-row">
-        <div class="rating-seal grade-${state.battleRating}">${state.battleRating}</div>
+        <div class="rating-seal grade-${state.battleRating}">${sealChar}</div>
         <h2 class="outcome-title ${isPartial ? 'partial' : 'overrun'}">${copy.title}</h2>
       </div>
 
@@ -1444,27 +1709,31 @@ export class HudController {
 
       <div class="outcome-summary-grid">
         <div class="outcome-metric">
-          <div class="outcome-metric-label">先锋鏖战时长</div>
+          <div class="outcome-metric-label">${metricLabels[0]}</div>
           <div class="outcome-metric-val">${formatClock(state.timeSec)}</div>
         </div>
         <div class="outcome-metric">
-          <div class="outcome-metric-label">北岸先锋余部</div>
+          <div class="outcome-metric-label">${metricLabels[1]}</div>
           <div class="outcome-metric-val">${state.mingAlive}/${state.mingInitial}</div>
         </div>
         <div class="outcome-metric">
-          <div class="outcome-metric-label">累计歼灭八旗</div>
+          <div class="outcome-metric-label">${metricLabels[2]}</div>
           <div class="outcome-metric-val">${state.jinKills}</div>
         </div>
       </div>
 
-      <div class="outcome-actions">
-        <button type="button" class="outcome-restart-btn" data-el="outcome-restart">再战浑河</button>
-      </div>
+      <div class="outcome-actions">${actionsHtml}</div>
     `;
 
     this.elOutcomeOverlay.classList.remove('hidden');
     this.q('[data-el="outcome-restart"]').addEventListener('click', () => {
       this.callbacks.onRestart();
     });
+    const enterBattleBtn = this.elOutcomeModal.querySelector('[data-el="outcome-enter-battle"]');
+    if (enterBattleBtn) {
+      enterBattleBtn.addEventListener('click', () => {
+        this.callbacks.onSwitchScenario('sarhu');
+      });
+    }
   }
 }
