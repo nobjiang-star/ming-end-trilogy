@@ -19,6 +19,7 @@ import {
   sampleRiverSignedDist,
   sampleSuziSignedDist,
   sampleTerrainHeight,
+  sampleTerrainNormal,
   sampleTerrainSlope,
   type Faction,
   type FormationShape,
@@ -89,7 +90,7 @@ const WORLD_MARGIN = 8.0;
 const PALISADE_HALF_THICKNESS = 1.45;
 const GATE_GUIDE_OFFSET = 6.5;
 const SAFE_EPS = 1e-4;
-const MAX_TRAVERSABLE_SLOPE = 0.85;
+const MAX_TRAVERSABLE_SLOPE = 0.58;
 
 // ==================== 181x181 (2m 分辨率) 静态坡度/林缘/绝壁缓存 ====================
 const CACHE_DIM = 181;
@@ -112,7 +113,7 @@ function ensureTerrainCache(): void {
       cachedSlope[row + ix] = slope;
       let flags = 0;
       if (isInForestZone(x, z)) flags |= 1;
-      if (slope > 1.25 && sampleTerrainHeight(x, z) > 24) flags |= 2;
+      if (slope > 0.68) flags |= 2;
       cachedFlags[row + ix] = flags;
     }
   }
@@ -572,16 +573,42 @@ export function resolvePalisadeCollision(
     }
   }
 
-  // 3. 外围高山绝壁阻挡
+  // 3. 高陡绝壁阻挡与下坡法线推离（走廊/营区/退路保持通行，其余全图拦截 slope > 0.75）
   if (
-    fastIsHighCliff(pos.x, pos.z) &&
     !isInCampZone(pos.x, pos.z) &&
     !isInFordApproachCorridor(pos.x, pos.z) &&
     !isOnWithdrawalPath(pos.x, pos.z)
   ) {
     const slope = fastSampleSlope(pos.x, pos.z);
-    const prevSlope = fastSampleSlope(prevX, prevZ);
-    if (slope > prevSlope) {
+    if (slope > 0.75) {
+      const prevSlope = fastSampleSlope(prevX, prevZ);
+      if (prevSlope <= 0.75 || slope >= prevSlope) {
+        const prevSafe = clampToWorld(prevX, prevZ);
+        if (!isDeepWater(prevSafe.x, prevSafe.z)) {
+          pos = prevSafe;
+        }
+      }
+      if (fastSampleSlope(pos.x, pos.z) > 0.75) {
+        const n = sampleTerrainNormal(pos.x, pos.z);
+        const nLen = hypot(n.x, n.z);
+        if (nLen > SAFE_EPS) {
+          const pushed = clampToWorld(
+            pos.x + (n.x / nLen) * 0.28,
+            pos.z + (n.z / nLen) * 0.28,
+          );
+          if (!isDeepWater(pushed.x, pushed.z)) {
+            pos = pushed;
+          }
+        }
+      }
+    }
+  }
+
+  // 4. 终检防落水：若下坡推离或木栅推出后意外接近深水，沿河岸法线外推或回退
+  if (isDeepWater(pos.x, pos.z)) {
+    const pushed = pushOutOfRiver(pos.x, pos.z, 0.85);
+    pos = clampToWorld(pushed.x, pushed.z);
+    if (isDeepWater(pos.x, pos.z)) {
       pos = clampToWorld(prevX, prevZ);
     }
   }

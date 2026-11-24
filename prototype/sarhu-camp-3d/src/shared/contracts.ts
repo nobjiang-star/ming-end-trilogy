@@ -89,6 +89,7 @@ export interface SoldierSnapshot {
   inForest: boolean;
   inFord: boolean;
   speedRatio: number;
+  hitRecoil: number; // 0..1 受击后仰硬直
 }
 
 export interface SquadSnapshot {
@@ -133,7 +134,21 @@ export interface DispatchReport {
   urgent?: boolean;
 }
 
-export type BattleOutcome = 'ONGOING' | 'EVACUATED_PARTIAL' | 'OVERRUN';
+export type BattleOutcome =
+  | 'ONGOING'
+  | 'TACTICAL_BREAKTHROUGH'
+  | 'EVACUATED_PARTIAL'
+  | 'OVERRUN';
+
+export interface TacticalObjective {
+  id: string;
+  title: string;
+  detail: string;
+  status: 'active' | 'done' | 'failed';
+  progressText: string;
+}
+
+export type BattleRating = '甲' | '乙' | '丙';
 
 export interface BattleEvent {
   type:
@@ -178,7 +193,9 @@ export interface SimulationState {
   objectiveText: string;
   windSandIntensity: number; // 0..1 狂风黄沙
   nightTorchIntensity: number; // 0..1 入夜「明兵举火」
-  scaleRatio: number; // 0.5 (流畅 1200) | 1.0 (标准/极清 2400)
+  scaleRatio: number; // 0.25 (流畅 600) | 0.5 (千人 1200) | 1.0 (大战 2400)
+  objectives: TacticalObjective[];
+  battleRating: BattleRating;
   squads: SquadSnapshot[];
   soldiers: SoldierSnapshot[];
   reports: DispatchReport[];
@@ -435,7 +452,7 @@ export function isInRiverFord(x: number, z: number): boolean {
 }
 
 export function isDeepWater(x: number, z: number): boolean {
-  if (sampleRiverSignedDist(x, z) >= -1.8) return false;
+  if (sampleRiverSignedDist(x, z) >= -0.25) return false;
   return !isInRiverFord(x, z);
 }
 
@@ -481,13 +498,18 @@ const normalZLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 const slopeLut = new Float32Array(LUT_SIZE * LUT_SIZE);
 let lutReady = false;
 
+function fordPlateau(x: number, z: number, cx: number, cz: number, radius: number): number {
+  const d = Math.hypot(x - cx, z - cz);
+  return 1 - smoothStep(radius * 0.96, radius * 1.48, d);
+}
+
 function computeFordBlend(x: number, z: number): number {
   const c1 = getConfluenceFordCenter();
-  const f1 = Math.exp(-Math.pow(Math.hypot(x - c1.x, z - c1.z) / (WORLD.suziConfluenceFord.radius * 0.96), 2));
+  const f1 = fordPlateau(x, z, c1.x, c1.z, WORLD.suziConfluenceFord.radius);
   const c2 = getSouthSuziFordCenter();
-  const f2 = Math.exp(-Math.pow(Math.hypot(x - c2.x, z - c2.z) / (WORLD.suziSouthFord.radius * 0.96), 2));
+  const f2 = fordPlateau(x, z, c2.x, c2.z, WORLD.suziSouthFord.radius);
   const c3 = getHunNorthFordCenter();
-  const f3 = Math.exp(-Math.pow(Math.hypot(x - c3.x, z - c3.z) / (WORLD.hunNorthFord.radius * 0.96), 2));
+  const f3 = fordPlateau(x, z, c3.x, c3.z, WORLD.hunNorthFord.radius);
   return clamp01(Math.max(f1, f2, f3));
 }
 
@@ -576,10 +598,10 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
 
   // 1. 浑河（东北—西南主干）下切
   const hunSigned = sampleHunSignedDist(x, z);
-  const hunBankPad = lerp(10.5, 16.5, fordFactor);
+  const hunBankPad = 16.0;
   if (hunSigned < hunBankPad) {
     const deepBedY = WORLD.waterLevel - 3.2;
-    const fordBedY = WORLD.waterLevel + 0.05 + smoothNoise(x * 0.55 + 3.1, z * 0.55 - 1.7) * 0.18;
+    const fordBedY = WORLD.waterLevel - 0.24 + smoothNoise(x * 0.55 + 3.1, z * 0.55 - 1.7) * 0.26;
     const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
     const bankEdgeY = lerp(WORLD.waterLevel - 0.35, WORLD.waterLevel + 0.34, fordFactor);
 
@@ -587,17 +609,18 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
       const chT = smoothStep(-4.0, 0, hunSigned);
       landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
     } else {
-      const slopeT = smoothStep(0, hunBankPad, hunSigned);
+      const linT = clamp01(hunSigned / hunBankPad);
+      const slopeT = lerp(linT, smoothStep(0, 1, linT), 0.45);
       landY = lerp(bankEdgeY, landY, slopeT);
     }
   }
 
   // 2. 苏子河（东南—西北支流）下切
   const suziSigned = sampleSuziSignedDist(x, z);
-  const suziBankPad = lerp(9.5, 15.5, fordFactor);
+  const suziBankPad = 16.0;
   if (suziSigned < suziBankPad) {
     const deepBedY = WORLD.waterLevel - 3.0;
-    const fordBedY = WORLD.waterLevel + 0.05 + smoothNoise(x * 0.52 - 1.4, z * 0.52 + 2.6) * 0.18;
+    const fordBedY = WORLD.waterLevel - 0.24 + smoothNoise(x * 0.52 - 1.4, z * 0.52 + 2.6) * 0.26;
     const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
     const bankEdgeY = lerp(WORLD.waterLevel - 0.32, WORLD.waterLevel + 0.34, fordFactor);
 
@@ -605,7 +628,8 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
       const chT = smoothStep(-3.8, 0, suziSigned);
       landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
     } else {
-      const slopeT = smoothStep(0, suziBankPad, suziSigned);
+      const linT = clamp01(suziSigned / suziBankPad);
+      const slopeT = lerp(linT, smoothStep(0, 1, linT), 0.45);
       landY = lerp(bankEdgeY, landY, slopeT);
     }
   }

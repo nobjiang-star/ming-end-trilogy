@@ -453,7 +453,7 @@ export interface PostPipelineConfig {
 
 /**
  * 后期管线总控：RenderPass -> BattlefieldGTAOPass -> ColorGrading -> OutputPass (ACES+sRGB) -> SMAAPass
- * 流畅档（smooth）或 ?post=0 时旁路 composer，直接原生前向渲染。
+ * 流畅档（smooth）与标准档（standard）默认直出原生 WebGL 前向渲染，极清档（ultra）才启用 EffectComposer（GTAO 仅当明确传 ?gtao=1 开启）。
  */
 export class BattlePostPipeline {
   private readonly renderer: THREE.WebGLRenderer;
@@ -466,7 +466,7 @@ export class BattlePostPipeline {
   private readonly outputPass: OutputPass;
   private readonly smaaPass: SMAAPass;
 
-  private useComposer = true;
+  private useComposer = false;
   private lastDpr = 1;
 
   constructor(
@@ -487,6 +487,7 @@ export class BattlePostPipeline {
     this.composer = new EffectComposer(renderer);
     this.renderPass = new RenderPass(scene, camera);
     this.gtaoPass = new BattlefieldGTAOPass(scene, camera, initW, initH);
+    this.gtaoPass.enabled = false;
     this.gradePass = new ShaderPass(ColorGradingShader);
     this.outputPass = new OutputPass();
     this.smaaPass = new SMAAPass(
@@ -515,28 +516,25 @@ export class BattlePostPipeline {
   }
 
   public applyConfig(cfg: PostPipelineConfig): void {
-    const enabled = cfg.tier !== 'smooth' && !cfg.disablePost;
+    const enabled = cfg.tier === 'ultra' && !cfg.disablePost;
     this.useComposer = enabled;
 
     if (enabled) {
       this.gtaoPass.enabled = !cfg.disableGtao;
-      if (cfg.tier === 'ultra') {
-        this.gtaoPass.setAoScale(0.75);
-        this.gtaoPass.blendIntensity = 0.58;
-        this.gtaoPass.updateGtaoMaterial({ samples: 12 });
-        this.gtaoPass.updatePdMaterial({ samples: 12 });
-      } else {
-        this.gtaoPass.setAoScale(0.5);
-        this.gtaoPass.blendIntensity = 0.54;
-        this.gtaoPass.updateGtaoMaterial({ samples: 9 });
-        this.gtaoPass.updatePdMaterial({ samples: 8 });
+      if (this.gtaoPass.enabled) {
+        this.gtaoPass.setAoScale(0.65);
+        this.gtaoPass.blendIntensity = 0.56;
+        this.gtaoPass.updateGtaoMaterial({ samples: 10 });
+        this.gtaoPass.updatePdMaterial({ samples: 10 });
       }
+      this.setSize(cfg.width, cfg.height, cfg.dpr);
+    } else {
+      this.gtaoPass.enabled = false;
     }
-
-    this.setSize(cfg.width, cfg.height, cfg.dpr);
   }
 
   public setSize(width: number, height: number, dpr: number): void {
+    if (!this.useComposer) return;
     const w = Math.max(1, Math.round(width));
     const h = Math.max(1, Math.round(height));
     if (Math.abs(dpr - this.lastDpr) > 1e-4) {

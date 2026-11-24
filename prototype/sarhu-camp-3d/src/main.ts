@@ -18,7 +18,7 @@ import {
   updateSoldierRig,
   type SoldierRig,
 } from './assets/unitModels';
-import { BattleVfxManager } from './assets/vfx';
+import { BattleVfxManager, type CommandPulseKind } from './assets/vfx';
 import { BattleSoundEngine } from './audio/soundEngine';
 import {
   WORLD,
@@ -40,7 +40,7 @@ import {
   type BenchResult,
 } from './qa/benchmarkAndShots';
 
-const TIER_STORAGE_KEY = 'sarhu_perf_tier';
+const TIER_STORAGE_KEY = 'sarhu_perf_tier_v2';
 
 const INSPECT_UNIT_ORDER: readonly UnitType[] = [
   'ming_spearman',
@@ -64,11 +64,11 @@ function detectInitialTier(): PerformanceTier {
     // 忽略隐私模式或受限环境下的 localStorage 异常
   }
   const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
-  return cores <= 4 ? 'smooth' : 'standard';
+  return cores <= 2 ? 'smooth' : 'standard';
 }
 
 function tierToScaleRatio(tier: PerformanceTier): number {
-  return tier === 'smooth' ? 0.5 : 1.0;
+  return tier === 'smooth' ? 0.25 : tier === 'standard' ? 0.5 : 1.0;
 }
 
 interface InspectRigState {
@@ -143,21 +143,21 @@ class SarhuBattleApp {
   private fpsAvg = 60;
   private bench: BenchmarkController | null = null;
 
-  // 摄像机轨道控制状态（开局总览东半岛千人先锋、界藩吉林崖、河口滞留重炮与萨尔浒大营）
-  private camTarget = new THREE.Vector3(28, sampleTerrainHeight(28, 2), 2);
-  private camDist = 104;
-  private camYaw = -0.35;
-  private camPitch = 0.72;
+  // 摄像机轨道控制状态（开局聚焦东半岛杜松先锋与吉林崖对峙前线）
+  private camTarget = new THREE.Vector3(64, sampleTerrainHeight(64, -12), -12);
+  private camDist = 64;
+  private camYaw = -0.58;
+  private camPitch = 0.56;
   private inspectMode = false;
   private savedCamState = {
-    x: 28,
-    z: 2,
-    dist: 104,
-    yaw: -0.35,
-    pitch: 0.72,
+    x: 64,
+    z: -12,
+    dist: 64,
+    yaw: -0.58,
+    pitch: 0.56,
   };
 
-  // 键鼠交互与终局运镜状态
+  // 键鼠交互、开局简报、微震动与终局运镜状态
   private readonly keysDown = new Set<string>();
   private pointerMode: 'none' | 'left' | 'right' | 'middle' | 'orbit' = 'none';
   private pointerStartX = 0;
@@ -174,6 +174,9 @@ class SarhuBattleApp {
   private lastHoverCheckMs = 0;
   private finaleCinematicTimer = 0;
   private lastSimOutcome: SimulationState['outcome'] = 'ONGOING';
+  private briefingOpen = false;
+  private shakeTimeLeft = 0;
+  private shakeIntensity = 0;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -196,7 +199,7 @@ class SarhuBattleApp {
 
     const initParams = new URLSearchParams(window.location.search);
     this.disablePost = initParams.get('post') === '0';
-    this.disableGtao = initParams.get('gtao') === '0';
+    this.disableGtao = initParams.get('gtao') !== '1';
     this.tier = detectInitialTier();
 
     // 1. WebGL2 渲染器
@@ -246,7 +249,8 @@ class SarhuBattleApp {
     this.sunLight = new THREE.DirectionalLight('#ffe6c4', 2.65);
     this.sunLight.position.copy(this.camTarget).addScaledVector(MORNING_SUN_DIR, 190);
     this.sunLight.castShadow = this.tier !== 'smooth';
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const initShadowRes = this.tier === 'ultra' ? 2048 : 1024;
+    this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
     this.sunLight.shadow.camera.left = -70;
     this.sunLight.shadow.camera.right = 70;
     this.sunLight.shadow.camera.top = 70;
@@ -285,6 +289,7 @@ class SarhuBattleApp {
 
     // 4. 仿真引擎 & HUD
     this.sim = new BattleSimulation(undefined, tierToScaleRatio(this.tier));
+    this.selectDefaultFrontSquads();
     this.hud = new HudController(this.hudRoot, {
       onSelectSquad: (id, additive) => {
         this.sound.unlock();
@@ -305,11 +310,21 @@ class SarhuBattleApp {
       onCommand: (cmd: SquadCommand) => {
         this.sound.unlock();
         this.sim.issueCommand(cmd);
+        this.pulseSelectedSquads(
+          cmd === 'HOLD_FORMATION'
+            ? 'hold'
+            : cmd === 'WITHDRAW'
+              ? 'withdraw'
+              : cmd === 'ATTACK' || cmd === 'CHARGE'
+                ? 'attack'
+                : 'move',
+        );
         this.refreshHudNow();
       },
       onSetFormationShape: (shape: FormationShape) => {
         this.sound.unlock();
         this.sim.setFormationShape(shape);
+        this.pulseSelectedSquads('hold');
         this.refreshHudNow();
       },
       onToggleFireAtWill: () => {
@@ -318,8 +333,46 @@ class SarhuBattleApp {
         this.refreshHudNow();
       },
       onTogglePause: () => {
+        if (this.briefingOpen) {
+          this.startBattle();
+          return;
+        }
         this.sound.unlock();
         this.sim.togglePause();
+        this.refreshHudNow();
+      },
+      onStartBattle: () => {
+        this.startBattle();
+      },
+      onAttackSquad: (enemySquadId) => {
+        this.sound.unlock();
+        if (this.briefingOpen) return;
+        const st = this.sim.getState();
+        const hasSel = st.squads.some(
+          (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
+        );
+        if (!hasSel) {
+          this.selectDefaultFrontSquads();
+        }
+        this.sim.issueAttackSquad(enemySquadId);
+        const enemy = this.sim.getState().squads.find((s) => s.id === enemySquadId);
+        if (enemy) {
+          this.vfx.spawnCommandPulse(enemy.centerX, enemy.centerZ, 'attack');
+        }
+        this.refreshHudNow();
+      },
+      onInspectEnemy: (enemySquadId) => {
+        this.sound.unlock();
+        if (enemySquadId) {
+          this.sim.selectSquads([], false);
+          this.inspectedEnemySquadId = enemySquadId;
+          const sq = this.sim.getState().squads.find((s) => s.id === enemySquadId);
+          if (sq) {
+            this.focusWorld(sq.centerX, sq.centerZ, Math.min(this.camDist, 72));
+          }
+        } else {
+          this.inspectedEnemySquadId = null;
+        }
         this.refreshHudNow();
       },
       onRestart: () => {
@@ -338,7 +391,7 @@ class SarhuBattleApp {
       },
       onFocusVanguard: () => {
         this.exitInspectIfActive();
-        this.focusWorld(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z, 88);
+        this.focusWorld(64, -12, 68);
       },
       onFocusFords: () => {
         this.exitInspectIfActive();
@@ -369,14 +422,36 @@ class SarhuBattleApp {
     this.installDebugApi();
 
     // 首帧同步场景、实例化单位与 HUD，并支持可选 URL 参数（?tier=&ff=&inspect=&pause=&shot=&bench=）
-    const initState = this.sim.getState();
-    this.syncVisuals(initState, 0.016, true);
     this.applyUrlQueryParams();
+    this.syncVisuals(this.sim.getState(), 0.016, true);
     this.renderFrame();
     this.renderDirty = false;
 
     this.lastFrameTime = performance.now();
     this.loop(this.lastFrameTime);
+  }
+
+  private selectDefaultFrontSquads(): void {
+    this.sim.selectSquads(['ming-spear-1', 'ming-spear-2', 'ming-shield-1'], false);
+  }
+
+  private startBattle(): void {
+    this.briefingOpen = false;
+    this.hud.showBriefing(false);
+    this.sound.unlock();
+    this.sound.startAmbience();
+    this.sim.setPaused(false);
+    this.refreshHudNow();
+  }
+
+  private pulseSelectedSquads(kind: CommandPulseKind): void {
+    const sel = this.sim
+      .getState()
+      .squads.filter((s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0);
+    if (sel.length === 0) return;
+    const cx = sel.reduce((sum, s) => sum + s.centerX, 0) / sel.length;
+    const cz = sel.reduce((sum, s) => sum + s.centerZ, 0) / sel.length;
+    this.vfx.spawnCommandPulse(cx, cz, kind);
   }
 
   private applyUrlQueryParams(): void {
@@ -393,19 +468,29 @@ class SarhuBattleApp {
       Number.isFinite(ffParam) && ffParam > 0 ? Math.min(180, ffParam) : undefined;
     const shotParam = Number(params.get('shot'));
     if (Number.isInteger(shotParam) && shotParam >= 1 && shotParam <= 5) {
+      this.briefingOpen = false;
+      this.hud.showBriefing(false);
       this.applyFixedShot(shotParam, overrideFfSec);
       return;
     }
     if (overrideFfSec !== undefined) {
+      this.briefingOpen = false;
+      this.hud.showBriefing(false);
       window.__SARHU_DEMO__?.fastForward(overrideFfSec);
+      return;
     }
     const inspectParam = params.get('inspect');
     if (inspectParam && INSPECT_UNIT_ORDER.includes(inspectParam as UnitType)) {
+      this.briefingOpen = false;
+      this.hud.showBriefing(false);
       this.toggleInspectMode(inspectParam as UnitType);
       this.sim.setPaused(true);
       this.syncVisuals(this.sim.getState(), 0.016, true);
+      return;
     }
     if (params.get('bench') === '1') {
+      this.briefingOpen = false;
+      this.hud.showBriefing(false);
       const benchSecRaw = Number(params.get('benchSec'));
       const benchSec =
         Number.isFinite(benchSecRaw) && benchSecRaw > 0 ? Math.min(300, benchSecRaw) : 60;
@@ -413,8 +498,16 @@ class SarhuBattleApp {
       return;
     }
     if (params.get('pause') === '1') {
+      this.briefingOpen = false;
+      this.hud.showBriefing(false);
       this.sim.setPaused(true);
-      this.syncVisuals(this.sim.getState(), 0.016, true);
+      this.renderDirty = true;
+      return;
+    }
+    if (params.get('hud') !== '0' && params.get('pause') !== '0') {
+      this.briefingOpen = true;
+      this.sim.setPaused(true);
+      this.hud.showBriefing(true);
     }
     this.renderDirty = true;
   }
@@ -422,10 +515,14 @@ class SarhuBattleApp {
   public applyFixedShot(shotIndex: number, overrideFastForwardSec?: number): boolean {
     const preset = getFixedShotPreset(shotIndex);
     if (!preset) return false;
+    this.briefingOpen = false;
+    this.hud.showBriefing(false);
     this.exitInspectIfActive();
     this.inspectedEnemySquadId = null;
     this.hoveredSquad = null;
     this.vfx.setHoveredSquad(null);
+    this.vfx.resetTransientState();
+    this.shakeTimeLeft = 0;
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
     this.armyRenderer.resetTransientState();
@@ -454,17 +551,21 @@ class SarhuBattleApp {
 
   private startBenchmark(durationSec: number): void {
     this.bench?.dispose();
+    this.briefingOpen = false;
+    this.hud.showBriefing(false);
     this.exitInspectIfActive();
+    this.vfx.resetTransientState();
+    this.shakeTimeLeft = 0;
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
     this.armyRenderer.resetTransientState();
     this.sim.reset(tierToScaleRatio(this.tier));
     this.sim.setPaused(false);
     this.hud.resetVisualCaches();
-    this.camTarget.set(28, sampleTerrainHeight(28, 2), 2);
-    this.camDist = 104;
-    this.camYaw = -0.35;
-    this.camPitch = 0.72;
+    this.camTarget.set(64, sampleTerrainHeight(64, -12), -12);
+    this.camDist = 64;
+    this.camYaw = -0.58;
+    this.camPitch = 0.56;
     this.updateCameraTransform();
     this.bench = new BenchmarkController(durationSec, this.tier);
     this.syncVisuals(this.sim.getState(), 0.016, true);
@@ -497,7 +598,15 @@ class SarhuBattleApp {
     const shadowsEnabled = tier !== 'smooth';
     this.renderer.shadowMap.enabled = shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
-    this.armyRenderer.setCastShadow(shadowsEnabled);
+    const targetShadowSize = tier === 'ultra' ? 2048 : 1024;
+    if (this.sunLight.shadow.mapSize.x !== targetShadowSize) {
+      this.sunLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    this.armyRenderer.setCastShadow(tier === 'ultra');
     this.renderer.shadowMap.needsUpdate = true;
 
     this.postPipeline.applyConfig({
@@ -518,8 +627,14 @@ class SarhuBattleApp {
 
     if (resetIfScaleChanged && Math.abs(prevScale - nextScale) > 0.01) {
       this.exitInspectIfActive();
+      this.vfx.resetTransientState();
+      this.shakeTimeLeft = 0;
       this.armyRenderer.resetTransientState();
       this.sim.reset(nextScale);
+      this.selectDefaultFrontSquads();
+      if (this.briefingOpen) {
+        this.sim.setPaused(true);
+      }
       this.hud.resetVisualCaches();
       this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
     }
@@ -529,20 +644,27 @@ class SarhuBattleApp {
 
   private restartBattle(): void {
     this.sound.unlock();
+    this.sound.startAmbience();
+    this.briefingOpen = false;
+    this.hud.showBriefing(false);
     this.exitInspectIfActive();
     this.inspectedEnemySquadId = null;
     this.hoveredSquad = null;
     this.vfx.setHoveredSquad(null);
+    this.vfx.resetTransientState();
+    this.shakeTimeLeft = 0;
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
     this.armyRenderer.resetTransientState();
     this.sim.reset(tierToScaleRatio(this.tier));
+    this.selectDefaultFrontSquads();
+    this.sim.setPaused(false);
     this.hud.resetVisualCaches();
     this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
-    this.camTarget.set(28, sampleTerrainHeight(28, 2), 2);
-    this.camDist = 104;
-    this.camYaw = -0.35;
-    this.camPitch = 0.72;
+    this.camTarget.set(64, sampleTerrainHeight(64, -12), -12);
+    this.camDist = 64;
+    this.camYaw = -0.58;
+    this.camPitch = 0.56;
     this.updateCameraTransform();
     this.syncVisuals(this.sim.getState(), 0.016, true);
     this.renderDirty = true;
@@ -650,8 +772,9 @@ class SarhuBattleApp {
   private updateSunShadowCamera(): void {
     if (!this.sunLight.castShadow) return;
 
+    const shadowRes = Math.max(512, this.sunLight.shadow.mapSize.x || 1024);
     const halfSpan = THREE.MathUtils.clamp(this.camDist * 0.85, 40, 80);
-    const texelSize = (halfSpan * 2) / 2048;
+    const texelSize = (halfSpan * 2) / shadowRes;
 
     this.shadowRight.crossVectors(this.shadowBasisUp, MORNING_SUN_DIR).normalize();
     this.shadowUp.crossVectors(MORNING_SUN_DIR, this.shadowRight).normalize();
@@ -681,6 +804,22 @@ class SarhuBattleApp {
   }
 
   private renderFrame(): void {
+    if (this.shakeTimeLeft > 0) {
+      const ratio = this.shakeTimeLeft / 0.16;
+      const amp = this.shakeIntensity * ratio;
+      const t = performance.now() * 0.075;
+      const ox = Math.sin(t * 1.7) * amp;
+      const oy = Math.cos(t * 2.3) * amp * 0.65;
+      const oz = Math.sin(t * 1.3 + 1.1) * amp;
+      this.camera.position.x += ox;
+      this.camera.position.y += oy;
+      this.camera.position.z += oz;
+      this.postPipeline.render();
+      this.camera.position.x -= ox;
+      this.camera.position.y -= oy;
+      this.camera.position.z -= oz;
+      return;
+    }
     this.postPipeline.render();
   }
 
@@ -959,12 +1098,19 @@ class SarhuBattleApp {
         if (pt) {
           if (wasLine && startWorld && Math.hypot(pt.x - startWorld.x, pt.z - startWorld.z) >= 4.0) {
             this.sim.issueMoveLine(startWorld, { x: pt.x, z: pt.z });
+            this.vfx.spawnCommandPulse(
+              (startWorld.x + pt.x) * 0.5,
+              (startWorld.z + pt.z) * 0.5,
+              'move',
+            );
           } else {
             const enemyTarget = this.sim.findSquadAt(pt.x, pt.z, 'laterjin');
             if (enemyTarget) {
               this.sim.issueAttackSquad(enemyTarget.id);
+              this.vfx.spawnCommandPulse(enemyTarget.centerX, enemyTarget.centerZ, 'attack');
             } else {
               this.sim.issueMove(pt.x, pt.z);
+              this.vfx.spawnCommandPulse(pt.x, pt.z, 'move');
             }
           }
           this.refreshHudNow();
@@ -1025,8 +1171,18 @@ class SarhuBattleApp {
       }
 
       switch (ev.code) {
+        case 'Enter':
+          if (this.briefingOpen) {
+            ev.preventDefault();
+            this.startBattle();
+          }
+          break;
         case 'Space':
           ev.preventDefault();
+          if (this.briefingOpen) {
+            this.startBattle();
+            break;
+          }
           this.sound.unlock();
           if (this.finaleCinematicTimer > 0) {
             this.finaleCinematicTimer = 0;
@@ -1038,26 +1194,31 @@ class SarhuBattleApp {
         case 'KeyH':
           this.sound.unlock();
           this.sim.issueCommand('HOLD_FORMATION');
+          this.pulseSelectedSquads('hold');
           this.refreshHudNow();
           break;
         case 'KeyC':
           this.sound.unlock();
           this.sim.issueCommand('CHARGE');
+          this.pulseSelectedSquads('attack');
           this.refreshHudNow();
           break;
         case 'KeyT':
           this.sound.unlock();
           this.sim.issueCommand('ATTACK');
+          this.pulseSelectedSquads('attack');
           this.refreshHudNow();
           break;
         case 'KeyX':
           this.sound.unlock();
           this.sim.issueCommand('STOP');
+          this.pulseSelectedSquads('move');
           this.refreshHudNow();
           break;
         case 'KeyR':
           this.sound.unlock();
           this.sim.issueCommand('WITHDRAW');
+          this.pulseSelectedSquads('withdraw');
           this.refreshHudNow();
           break;
         case 'KeyZ': {
@@ -1193,9 +1354,27 @@ class SarhuBattleApp {
       this.inspectRigState.rig.root.visible = false;
     }
 
-    this.armyRenderer.update(state.soldiers, hiddenSoldierId, dt, state.timeSec);
+    this.armyRenderer.update(state.soldiers, hiddenSoldierId, dt, state.timeSec, this.camera);
     this.vfx.spawnFromEvents(state.events);
     this.vfx.update(dt, state, this.camera.position);
+
+    if (!state.paused && state.events.length > 0 && !this.inspectMode) {
+      for (const ev of state.events) {
+        if (ev.type === 'matchlock_volley' || ev.type === 'cavalry_charge') {
+          const dist = Math.hypot(
+            ev.x - this.camera.position.x,
+            ev.z - this.camera.position.z,
+          );
+          if (dist < 95) {
+            this.shakeTimeLeft = 0.16;
+            this.shakeIntensity = Math.max(
+              this.shakeIntensity,
+              ev.type === 'cavalry_charge' ? 0.34 : 0.24,
+            );
+          }
+        }
+      }
+    }
 
     this.sound.updateListener(this.camera.position.x, this.camera.position.z);
     this.sound.setWindIntensity(state.windSandIntensity);
@@ -1215,6 +1394,8 @@ class SarhuBattleApp {
         tier: this.tier,
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
+        inspectMode: this.inspectMode,
+        hoveredSquadId: this.hoveredSquad?.id ?? null,
       },
       forceHud,
     );
@@ -1236,6 +1417,8 @@ class SarhuBattleApp {
         tier: this.tier,
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
+        inspectMode: this.inspectMode,
+        hoveredSquadId: this.hoveredSquad?.id ?? null,
       },
       true,
     );
@@ -1252,6 +1435,13 @@ class SarhuBattleApp {
     }
 
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    if (this.shakeTimeLeft > 0) {
+      this.shakeTimeLeft = Math.max(0, this.shakeTimeLeft - dt);
+      if (this.shakeTimeLeft === 0) {
+        this.shakeIntensity = 0;
+      }
+      this.renderDirty = true;
+    }
 
     if (this.finaleCinematicTimer > 0) {
       this.finaleCinematicTimer = Math.max(0, this.finaleCinematicTimer - dt);
@@ -1286,9 +1476,10 @@ class SarhuBattleApp {
     if (this.lastSimOutcome === 'ONGOING' && state.outcome === 'OVERRUN') {
       this.finaleCinematicTimer = 4.5;
     }
+    const outcomeChanged = state.outcome !== this.lastSimOutcome;
     this.lastSimOutcome = state.outcome;
     const renderT0 = performance.now();
-    this.syncVisuals(state, dt, false);
+    this.syncVisuals(state, dt, outcomeChanged);
     this.renderFrame();
     const renderMs = performance.now() - renderT0;
     this.renderDirty = false;

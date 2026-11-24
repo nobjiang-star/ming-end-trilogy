@@ -23,6 +23,9 @@ export interface HudCallbacks {
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
   onTogglePause: () => void;
+  onStartBattle: () => void;
+  onAttackSquad: (enemySquadId: string) => void;
+  onInspectEnemy: (enemySquadId: string | null) => void;
   onRestart: () => void;
   onToggleMute: () => void;
   onToggleInspect: () => void;
@@ -40,6 +43,8 @@ export interface HudPerfInfo {
   tier: PerformanceTier;
   inspectedEnemy?: SquadSnapshot | null;
   finaleActive?: boolean;
+  inspectMode?: boolean;
+  hoveredSquadId?: string | null;
 }
 
 const ORDER_TEXT: Record<OrderState, string> = {
@@ -183,11 +188,24 @@ function minimapPxToWorld(mx: number, my: number, size: number): { x: number; z:
   };
 }
 
+interface WorldBannerNode {
+  el: HTMLButtonElement;
+  role: 'ming' | 'ally' | 'jin';
+  squadId: string;
+  countEl: HTMLElement;
+  hpFillEl: HTMLElement;
+  moraleFillEl: HTMLElement;
+  stateEl: HTMLElement;
+  lastSummary: string;
+}
+
 export class HudController {
   private readonly root: HTMLElement;
   private readonly callbacks: HudCallbacks;
 
+  private readonly elWorldBanners: HTMLElement;
   private readonly elStage: HTMLElement;
+  private readonly elObjectivesBar: HTMLElement;
   private readonly elObjective: HTMLElement;
   private readonly elMingStat: HTMLElement;
   private readonly elHalfStat: HTMLElement;
@@ -207,11 +225,13 @@ export class HudController {
   private readonly elSquadRail: HTMLElement;
   private readonly elSelectionCard: HTMLElement;
   private readonly elReportScroll: HTMLElement;
+  private readonly elReportToast: HTMLElement;
   private readonly elReportList: HTMLElement;
   private readonly elReportCount: HTMLElement;
   private readonly elMinimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
   private readonly minimapBaseCanvas: HTMLCanvasElement;
+  private readonly elBriefingOverlay: HTMLElement;
   private readonly elOutcomeOverlay: HTMLElement;
   private readonly elOutcomeModal: HTMLElement;
   private readonly cmdButtons: Record<
@@ -223,9 +243,12 @@ export class HudController {
   private readonly elChargeBadge: HTMLElement;
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
+  private readonly worldBannerEls = new Map<string, WorldBannerNode>();
   private renderedReportIds = new Set<string>();
+  private reportToastTimer: number | null = null;
   private lastOutcome: SimulationState['outcome'] = 'ONGOING';
   private lastSelectionSig = '';
+  private lastObjectivesSig = '';
   private lastHudUpdateMs = -1000;
   private lastReportCount = -1;
   private lastOutcomeRendered = '';
@@ -238,6 +261,7 @@ export class HudController {
   private readonly rayGroundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -2.5);
   private readonly tmpNdc = new THREE.Vector2();
   private readonly tmpHit = new THREE.Vector3();
+  private readonly tmpProj = new THREE.Vector3();
   private readonly tmpRay = new THREE.Raycaster();
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
@@ -245,6 +269,8 @@ export class HudController {
     this.callbacks = callbacks;
 
     this.root.innerHTML = `
+      <div class="world-banners-layer" data-el="world-banners"></div>
+
       <header class="hud-topbar woodblock-panel">
         <span class="corner-ornament tl"></span>
         <span class="corner-ornament tr"></span>
@@ -258,9 +284,9 @@ export class HudController {
 
         <div class="topbar-stats">
           <span class="stat-stage" data-el="stage">爆发点一·浑河渡口</span>
-          <span class="stat-item"><span class="stat-dot ming"></span>先锋 <span class="stat-value" data-el="ming-stat">1000/1000</span></span>
-          <span class="stat-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">240/240</span></span>
-          <span class="stat-item"><span class="stat-dot jin"></span>八旗 <span class="stat-value" data-el="jin-stat">520</span></span>
+          <span class="stat-item"><span class="stat-dot ming"></span>先锋 <span class="stat-value" data-el="ming-stat">500/500</span></span>
+          <span class="stat-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">120/120</span></span>
+          <span class="stat-item"><span class="stat-dot jin"></span>八旗 <span class="stat-value" data-el="jin-stat">560</span></span>
           <span class="stat-item">歼敌 <span class="stat-value" data-el="kills-stat">0</span></span>
           <span class="stat-clock" data-el="clock">00:00</span>
           <span class="stat-fps" data-el="fps">-- FPS</span>
@@ -268,11 +294,11 @@ export class HudController {
 
         <div class="topbar-controls">
           <div class="tier-group" title="按设备性能实时切换画质与兵力规模">
-            <button type="button" class="tier-btn" data-tier="smooth">流畅1200</button>
-            <button type="button" class="tier-btn active" data-tier="standard">标准2400</button>
-            <button type="button" class="tier-btn" data-tier="ultra">极清</button>
+            <button type="button" class="tier-btn" data-tier="smooth">流畅600</button>
+            <button type="button" class="tier-btn active" data-tier="standard">千人1200</button>
+            <button type="button" class="tier-btn" data-tier="ultra">大战2400</button>
           </div>
-          <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛千人先锋 [F]">先锋F</button>
+          <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛先锋 [F]">先锋F</button>
           <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [G]">河口G</button>
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋九队 [Ctrl+A]">全选</button>
@@ -282,6 +308,8 @@ export class HudController {
           <button type="button" class="hud-btn" data-action="mute" title="开关战场音效">音:开</button>
         </div>
       </header>
+
+      <div class="hud-objectives-bar" data-el="objectives-bar"></div>
 
       <div class="inspect-banner woodblock-panel hidden" data-el="inspect-banner">
         <span class="seal-badge ink">3D 高模审视</span>
@@ -295,14 +323,14 @@ export class HudController {
         【爆发点四 · 河口南北合围】三总兵死战殉国，残部堕入浮冰浑河…（点击或按 Space 立即结案）
       </div>
 
-      <aside class="hud-squad-rail" data-el="squad-rail" aria-label="千人先锋编队">
+      <aside class="hud-squad-rail" data-el="squad-rail" aria-label="先锋九营编队">
         <div class="rail-header">
           <span>先锋九营</span>
-          <span>1–9 · Ctrl+A</span>
+          <button type="button" class="rail-toggle-btn" data-action="toggle-rail">收起</button>
         </div>
       </aside>
 
-      <section class="hud-selection-card woodblock-panel" data-el="selection-card" aria-label="选中单位状态">
+      <section class="hud-selection-card woodblock-panel empty-hidden" data-el="selection-card" aria-label="选中单位状态">
         <span class="corner-ornament tl"></span>
         <span class="corner-ornament tr"></span>
         <span class="corner-ornament bl"></span>
@@ -341,7 +369,7 @@ export class HudController {
             <span class="cmd-hotkey">T</span>
             <span class="cmd-icon">${cmdIconSvg('ATTACK')}</span>
             <span class="cmd-label">集火索敌</span>
-            <span class="cmd-subkey">或右键直点敌军</span>
+            <span class="cmd-subkey">或右键敌旗牌</span>
           </button>
           <button type="button" class="cmd-btn" data-cmd="STOP">
             <span class="cmd-hotkey">X</span>
@@ -357,18 +385,19 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点/框选(可点敌查情) · 右键移动 / 拖拽拉单队宽厚 / 直点敌阵集火冲锋 · WASD移镜 · Z变阵
+          左键点旗牌/框选 · 右键移动/拉阵/直点敌阵集火 · WASD移镜 · Z变阵 · Space暂停
         </div>
       </nav>
 
-      <aside class="hud-report-scroll" data-el="report-scroll" aria-label="军情简报卷轴">
+      <aside class="hud-report-scroll collapsed" data-el="report-scroll" aria-label="军情简报卷轴">
         <div class="scroll-roller"></div>
         <div class="scroll-body">
           <div class="scroll-header">
-            <span class="scroll-title">浑河军情卷轴 (<span data-el="report-count">0</span>)</span>
-            <button type="button" class="scroll-toggle" data-action="toggle-scroll">收卷</button>
+            <span class="scroll-title">军情卷轴 (<span data-el="report-count">0</span>)</span>
+            <button type="button" class="scroll-toggle" data-action="toggle-scroll">展卷</button>
           </div>
-          <div class="objective-strip" data-el="objective">爆发点一：率千人先锋仰攻东北【界藩山·吉林崖】</div>
+          <div class="report-toast hidden" data-el="report-toast"></div>
+          <div class="objective-strip" data-el="objective">爆发点一：率先锋仰攻东北【界藩山·吉林崖】</div>
           <div class="report-list" data-el="report-list"></div>
         </div>
         <div class="scroll-roller"></div>
@@ -395,12 +424,40 @@ export class HudController {
         </div>
       </section>
 
+      <div class="hud-briefing-overlay hidden" data-el="briefing-overlay">
+        <div class="briefing-modal woodblock-panel">
+          <span class="corner-ornament tl"></span>
+          <span class="corner-ornament tr"></span>
+          <span class="corner-ornament bl"></span>
+          <span class="corner-ornament br"></span>
+          <div class="briefing-head">
+            <span class="seal-badge filled">万历四十七年三月初一</span>
+            <span class="seal-badge">【玩法改编】可破围 / 可西渡保存残部</span>
+          </div>
+          <h2 class="briefing-title">浑河血战 · 东半岛仰攻吉林崖</h2>
+          <ul class="briefing-points">
+            <li><strong>己方态势</strong>：重炮车营滞留河西泥滩，你已率前排长枪、刀盾及火铳骑营渡过浑河交汇口，直指东北<strong>界藩山·吉林崖</strong>。</li>
+            <li><strong>兵种协同</strong>：长枪<strong>按 H 守阵</strong>对八旗骑兵造成 2.2× 拒马反制；刀盾前排可遮蔽 35% 箭矢；火绳鸟铳停步齐射破重甲。</li>
+            <li><strong>三大目标</strong>：① 击破吉林崖前哨迎击 → ② 顶住狂风夜袭稳固阵线 → ③ 击溃合围【血战破围】或 <strong>R 西渡抚顺关</strong>。</li>
+          </ul>
+          <div class="briefing-note">
+            注：辽东山野初春覆雪与半封冻浅滩属【审美复原变体 · 玩法改编】；东岸战术破围与西渡撤避均不改变 1619 年西路杜松军历史总败局。
+          </div>
+          <div class="briefing-actions">
+            <span class="briefing-hint">已默认选中前锋三营 · 点击旗牌即可直接点选或集火</span>
+            <button type="button" class="briefing-start-btn" data-action="start-battle">击鼓出战</button>
+          </div>
+        </div>
+      </div>
+
       <div class="hud-outcome-overlay hidden" data-el="outcome-overlay">
         <div class="outcome-modal woodblock-panel" data-el="outcome-modal"></div>
       </div>
     `;
 
+    this.elWorldBanners = this.q('[data-el="world-banners"]');
     this.elStage = this.q('[data-el="stage"]');
+    this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
     this.elObjective = this.q('[data-el="objective"]');
     this.elMingStat = this.q('[data-el="ming-stat"]');
     this.elHalfStat = this.q('[data-el="half-stat"]');
@@ -420,6 +477,7 @@ export class HudController {
     this.elSquadRail = this.q('[data-el="squad-rail"]');
     this.elSelectionCard = this.q('[data-el="selection-card"]');
     this.elReportScroll = this.q('[data-el="report-scroll"]');
+    this.elReportToast = this.q('[data-el="report-toast"]');
     this.elReportList = this.q('[data-el="report-list"]');
     this.elReportCount = this.q('[data-el="report-count"]');
     this.elMinimapCanvas = this.q<HTMLCanvasElement>('[data-el="minimap"]');
@@ -428,6 +486,7 @@ export class HudController {
     this.minimapCtx = ctx;
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220);
 
+    this.elBriefingOverlay = this.q('[data-el="briefing-overlay"]');
     this.elOutcomeOverlay = this.q('[data-el="outcome-overlay"]');
     this.elOutcomeModal = this.q('[data-el="outcome-modal"]');
 
@@ -663,6 +722,25 @@ export class HudController {
     toggleScrollBtn.addEventListener('click', () => {
       const collapsed = this.elReportScroll.classList.toggle('collapsed');
       toggleScrollBtn.textContent = collapsed ? '展卷' : '收卷';
+      if (!collapsed) {
+        this.elReportToast.classList.add('hidden');
+      }
+    });
+
+    this.elReportToast.addEventListener('click', () => {
+      this.elReportScroll.classList.remove('collapsed');
+      toggleScrollBtn.textContent = '收卷';
+      this.elReportToast.classList.add('hidden');
+    });
+
+    const toggleRailBtn = this.q<HTMLButtonElement>('[data-action="toggle-rail"]');
+    toggleRailBtn.addEventListener('click', () => {
+      const collapsed = this.elSquadRail.classList.toggle('collapsed');
+      toggleRailBtn.textContent = collapsed ? '展开' : '收起';
+    });
+
+    this.q('[data-action="start-battle"]').addEventListener('click', () => {
+      this.callbacks.onStartBattle();
     });
 
     const navFromPointer = (ev: PointerEvent) => {
@@ -703,16 +781,30 @@ export class HudController {
     }
   }
 
+  public showBriefing(visible: boolean): void {
+    this.elBriefingOverlay.classList.toggle('hidden', !visible);
+  }
+
   public resetVisualCaches(): void {
     this.renderedReportIds.clear();
     this.elReportList.innerHTML = '';
+    this.elReportToast.classList.add('hidden');
+    if (this.reportToastTimer !== null) {
+      window.clearTimeout(this.reportToastTimer);
+      this.reportToastTimer = null;
+    }
     this.squadCardEls.clear();
+    for (const node of this.worldBannerEls.values()) {
+      node.el.remove();
+    }
+    this.worldBannerEls.clear();
     const header = this.elSquadRail.querySelector('.rail-header');
     this.elSquadRail.innerHTML = '';
     if (header) this.elSquadRail.appendChild(header);
     this.lastOutcome = 'ONGOING';
     this.lastOutcomeRendered = '';
     this.lastSelectionSig = '';
+    this.lastObjectivesSig = '';
     this.lastReportCount = -1;
     this.lastEnemyIdRendered = '';
     this.lastFinaleRendered = false;
@@ -727,12 +819,18 @@ export class HudController {
     perfInfo: HudPerfInfo,
     force = false,
   ): void {
+    // 3D 世界编队旗牌每帧无节流投影刷新，避免转镜掉帧脱节
+    this.updateWorldBanners(state, camera, perfInfo);
+
     const selectedSquads = state.squads.filter((s) => s.selected);
     const selSig = selectedSquads
       .map(
         (s) =>
           `${s.id}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.orderState}:${s.aliveCount}:${s.attackTargetSquadId ?? ''}`,
       )
+      .join('|');
+    const objSig = state.objectives
+      .map((o) => `${o.id}:${o.status}:${o.progressText}`)
       .join('|');
     const enemyId = perfInfo.inspectedEnemy?.id ?? '';
     const finaleActive = Boolean(perfInfo.finaleActive);
@@ -741,6 +839,7 @@ export class HudController {
     const urgentChange =
       force ||
       selSig !== this.lastSelectionSig ||
+      objSig !== this.lastObjectivesSig ||
       enemyId !== this.lastEnemyIdRendered ||
       finaleActive !== this.lastFinaleRendered ||
       state.reports.length !== this.lastReportCount ||
@@ -754,6 +853,7 @@ export class HudController {
 
     this.lastHudUpdateMs = now;
     this.lastSelectionSig = selSig;
+    this.lastObjectivesSig = objSig;
     this.lastEnemyIdRendered = enemyId;
     this.lastFinaleRendered = finaleActive;
     this.lastReportCount = state.reports.length;
@@ -778,6 +878,7 @@ export class HudController {
     this.elPauseBtn.classList.toggle('active', state.paused);
     this.elFinaleBanner.classList.toggle('hidden', !finaleActive);
 
+    this.updateObjectivesBar(state);
     const playerSquads = state.squads.filter(
       (s) => s.faction === 'ming' && s.isVanguardPlayer,
     );
@@ -791,6 +892,140 @@ export class HudController {
     if (displayOutcome !== this.lastOutcome) {
       this.lastOutcome = displayOutcome;
       this.renderOutcomeModal(state, displayOutcome);
+    }
+  }
+
+  private updateObjectivesBar(state: SimulationState): void {
+    this.elObjectivesBar.innerHTML = state.objectives
+      .map((obj) => {
+        const mark = obj.status === 'done' ? '✓' : obj.status === 'failed' ? '✕' : '○';
+        return `<div class="obj-pill ${obj.status}" title="${obj.detail}">
+          <span class="obj-pill-mark">${mark}</span>
+          <span class="obj-pill-title">${obj.title}</span>
+          <span class="obj-pill-progress">${obj.progressText}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
+  private updateWorldBanners(
+    state: SimulationState,
+    camera: THREE.PerspectiveCamera,
+    perfInfo: HudPerfInfo,
+  ): void {
+    if (perfInfo.inspectMode) {
+      this.elWorldBanners.classList.add('hidden');
+      return;
+    }
+    this.elWorldBanners.classList.remove('hidden');
+
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const activeIds = new Set<string>();
+
+    for (const sq of state.squads) {
+      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      activeIds.add(sq.id);
+
+      let node = this.worldBannerEls.get(sq.id);
+      if (!node) {
+        const role: 'ming' | 'ally' | 'jin' =
+          sq.faction === 'laterjin' ? 'jin' : sq.isVanguardPlayer ? 'ming' : 'ally';
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = `world-banner ${role}`;
+        const lore = UNIT_LORE_LABELS[sq.unitType];
+        el.innerHTML = `
+          <div class="wb-top">
+            <span class="wb-name"><span class="wb-dot"></span>${lore.shortName}</span>
+            <span class="wb-count"></span>
+          </div>
+          <div class="wb-bars">
+            <div class="wb-bar-track"><div class="wb-hp-fill"></div></div>
+            <div class="wb-bar-track"><div class="wb-morale-fill"></div></div>
+          </div>
+          <div class="wb-state"></div>
+        `;
+        el.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (role === 'ming') {
+            this.callbacks.onSelectSquad(sq.id, ev.shiftKey);
+          } else {
+            this.callbacks.onInspectEnemy(sq.id);
+          }
+        });
+        el.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (role === 'jin') {
+            this.callbacks.onAttackSquad(sq.id);
+          }
+        });
+
+        node = {
+          el,
+          role,
+          squadId: sq.id,
+          countEl: el.querySelector('.wb-count') as HTMLElement,
+          hpFillEl: el.querySelector('.wb-hp-fill') as HTMLElement,
+          moraleFillEl: el.querySelector('.wb-morale-fill') as HTMLElement,
+          stateEl: el.querySelector('.wb-state') as HTMLElement,
+          lastSummary: '',
+        };
+        this.worldBannerEls.set(sq.id, node);
+        this.elWorldBanners.appendChild(el);
+      }
+
+      this.tmpProj.set(sq.centerX, sq.centerY + 4.0, sq.centerZ).project(camera);
+      const nx = this.tmpProj.x * 0.5 + 0.5;
+      const ny = -this.tmpProj.y * 0.5 + 0.5;
+      if (
+        this.tmpProj.z < -1 ||
+        this.tmpProj.z > 1 ||
+        nx < -0.04 ||
+        nx > 1.04 ||
+        ny < -0.02 ||
+        ny > 1.05
+      ) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      node.el.style.display = '';
+      const px = Math.round(nx * vw);
+      const py = Math.round(ny * vh);
+      node.el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, -100%)`;
+
+      const hpPct = Math.max(0, Math.min(100, Math.round((sq.aliveCount / Math.max(1, sq.initialCount)) * 100)));
+      const moralePct = Math.max(0, Math.min(100, Math.round(sq.morale)));
+      const isInspected = perfInfo.inspectedEnemy?.id === sq.id;
+      const isHovered = perfInfo.hoveredSquadId === sq.id;
+      const isRouted = sq.orderState === 'ROUTED';
+      const stateText = isRouted
+        ? '溃散'
+        : sq.inFord
+          ? '涉渡'
+          : sq.faction === 'ming' && !sq.isVanguardPlayer
+            ? '友军'
+            : COMMAND_TEXT[sq.command];
+      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isRouted ? 1 : 0}`;
+      if (summary !== node.lastSummary) {
+        node.lastSummary = summary;
+        node.countEl.textContent = `${sq.aliveCount}`;
+        node.hpFillEl.style.width = `${hpPct}%`;
+        node.moraleFillEl.style.width = `${moralePct}%`;
+        node.stateEl.textContent = stateText;
+        node.el.classList.toggle('selected', sq.selected || isInspected);
+        node.el.classList.toggle('hovered', isHovered);
+        node.el.classList.toggle('routed', isRouted);
+      }
+    }
+
+    for (const [id, node] of this.worldBannerEls.entries()) {
+      if (!activeIds.has(id)) {
+        node.el.style.display = 'none';
+      }
     }
   }
 
@@ -858,19 +1093,10 @@ export class HudController {
     const primaryList = selected.length > 0 ? selected : inspectedEnemy ? [inspectedEnemy] : [];
 
     if (primaryList.length === 0) {
-      this.elSelectionCard.innerHTML = `
-        <span class="corner-ornament tl"></span>
-        <span class="corner-ornament tr"></span>
-        <span class="corner-ornament bl"></span>
-        <span class="corner-ornament br"></span>
-        <div class="sel-empty">
-          未选中编队。<br />
-          <strong>左键</strong>点选/框选我方或<strong>点击敌阵</strong>察看兵种情报。<br />
-          选中后 <strong>右键</strong>点地移动、<strong>拖拽</strong>拉阵宽、<strong>直点敌军</strong>集火冲锋。
-        </div>
-      `;
+      this.elSelectionCard.classList.add('empty-hidden');
       return;
     }
+    this.elSelectionCard.classList.remove('empty-hidden');
 
     const isEnemyPreview = selected.length === 0 && inspectedEnemy !== null;
     const primary = primaryList[0];
@@ -1024,9 +1250,11 @@ export class HudController {
 
   private updateReports(state: SimulationState): void {
     this.elReportCount.textContent = `${state.reports.length}`;
+    let newestReport = null as SimulationState['reports'][number] | null;
     for (const rep of state.reports) {
       if (this.renderedReportIds.has(rep.id)) continue;
       this.renderedReportIds.add(rep.id);
+      newestReport = rep;
       const item = document.createElement('div');
       item.className = `report-item${rep.urgent ? ' urgent' : ''}`;
       item.innerHTML = `
@@ -1038,6 +1266,28 @@ export class HudController {
         <div class="report-body">${rep.body}</div>
       `;
       this.elReportList.prepend(item);
+    }
+
+    if (
+      newestReport &&
+      state.timeSec > 0.5 &&
+      this.elReportScroll.classList.contains('collapsed')
+    ) {
+      this.elReportToast.innerHTML = `
+        <div class="report-toast-head">
+          <span class="seal-badge ${newestReport.urgent ? 'filled' : ''}">${newestReport.tag}</span>
+          <span>点击展卷</span>
+        </div>
+        <div class="report-toast-title">${newestReport.title}</div>
+      `;
+      this.elReportToast.classList.remove('hidden');
+      if (this.reportToastTimer !== null) {
+        window.clearTimeout(this.reportToastTimer);
+      }
+      this.reportToastTimer = window.setTimeout(() => {
+        this.elReportToast.classList.add('hidden');
+        this.reportToastTimer = null;
+      }, 5000);
     }
   }
 
@@ -1150,7 +1400,14 @@ export class HudController {
     }
 
     const copy = OUTCOME_COPY[displayOutcome];
-    const isPartial = displayOutcome === 'EVACUATED_PARTIAL';
+    const isBreakthrough = displayOutcome === 'TACTICAL_BREAKTHROUGH';
+    const isPartial = displayOutcome === 'EVACUATED_PARTIAL' || isBreakthrough;
+    const ratingText =
+      state.battleRating === '甲'
+        ? '甲等·胆略绝伦'
+        : state.battleRating === '乙'
+          ? '乙等·死战有章'
+          : '丙等·浴血苦斗';
 
     this.elOutcomeModal.innerHTML = `
       <span class="corner-ornament tl"></span>
@@ -1160,13 +1417,30 @@ export class HudController {
 
       <div class="outcome-eyebrow">
         <span class="seal-badge ${isPartial ? 'gold' : 'filled'}">${copy.badge}</span>
+        <span class="seal-badge">${ratingText}</span>
       </div>
 
-      <h2 class="outcome-title ${isPartial ? 'partial' : 'overrun'}">${copy.title}</h2>
+      <div class="outcome-head-row">
+        <div class="rating-seal grade-${state.battleRating}">${state.battleRating}</div>
+        <h2 class="outcome-title ${isPartial ? 'partial' : 'overrun'}">${copy.title}</h2>
+      </div>
 
       <div class="outcome-history-note">${copy.historicalNote}</div>
 
       <p class="outcome-desc">${copy.body}</p>
+
+      <div class="outcome-objectives-list">
+        ${state.objectives
+          .map(
+            (obj) => `
+          <div class="outcome-obj-item ${obj.status}">
+            <strong>${obj.status === 'done' ? '✓' : '○'} ${obj.title}</strong>
+            <span>${obj.progressText}</span>
+          </div>
+        `,
+          )
+          .join('')}
+      </div>
 
       <div class="outcome-summary-grid">
         <div class="outcome-metric">

@@ -22,6 +22,7 @@ import {
   smoothStep,
   type BattleEvent,
   type BattleOutcome,
+  type BattleRating,
   type DispatchReport,
   type Faction,
   type FormationShape,
@@ -31,6 +32,7 @@ import {
   type SoldierSnapshot,
   type SquadCommand,
   type SquadSnapshot,
+  type TacticalObjective,
   type UnitType,
   type Vec2,
 } from '../shared/contracts';
@@ -38,6 +40,7 @@ import { DISPATCH_TIMELINE } from '../shared/dispatches';
 import {
   INITIAL_JIN_SQUADS,
   LaterJinAIController,
+  REINFORCEMENT_WAVES,
   type AiSquadDirective,
   type AiSquadView,
   type JinSquadSpawnSpec,
@@ -198,6 +201,9 @@ interface InternalSoldier {
   aimAnimTimer: number;
   stuckTimer: number;
   routAngleOffset: number;
+  hitRecoil: number;
+  knockVx: number;
+  knockVz: number;
 }
 
 interface InternalSquad {
@@ -281,11 +287,16 @@ export class BattleSimulation {
   private mingInitial = 0;
   private halfCrossingInitial = 0;
   private jinInitial = 0;
+  private wave1InitialJin = 0;
+  private totalExpectedJin = 0;
   private jinKills = 0;
   private waveIndex = 1;
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
-  private objectiveText = '爆发点一：率千人先锋仰攻东北【界藩山·吉林崖】（重炮滞留西岸）';
+  private obj1Done = false;
+  private obj2Done = false;
+  private forceWave3 = false;
+  private objectiveText = '目标一：率先锋东仰吉林崖，挫败前哨后金二队或歼敌 35%';
   private windSandIntensity = 0;
   private nightTorchIntensity = 0;
 
@@ -302,6 +313,14 @@ export class BattleSimulation {
   private readonly formationSlotsScratch: FormationSlot[] = [];
   private readonly separationBodiesBuffer: SeparationBody[] = [];
   private readonly cohesionSamplesScratch: CohesionSample[] = [];
+  private readonly squadsOutCache: SquadSnapshot[] = [];
+  private readonly soldiersOutCache: SoldierSnapshot[] = [];
+  private readonly aiViewsCache: AiSquadView[] = [];
+  private readonly objectivesCache: TacticalObjective[] = [
+    { id: 'obj-1', title: '破敌前哨', detail: '', status: 'active', progressText: '' },
+    { id: 'obj-2', title: '狂风稳阵', detail: '', status: 'active', progressText: '' },
+    { id: 'obj-3', title: '破围或西渡', detail: '', status: 'active', progressText: '' },
+  ];
   private readonly sepForceScratch: Vec2 = { x: 0, z: 0 };
   private readonly unstuckScratch: Vec2 = { x: 0, z: 0 };
 
@@ -330,11 +349,16 @@ export class BattleSimulation {
     this.mingInitial = 0;
     this.halfCrossingInitial = 0;
     this.jinInitial = 0;
+    this.wave1InitialJin = 0;
+    this.totalExpectedJin = 0;
     this.jinKills = 0;
     this.waveIndex = 1;
     this.battleStage = 2;
     this.jilinReinforcementTriggered = false;
-    this.objectiveText = '爆发点一：率千人先锋仰攻东北【界藩山·吉林崖】（重炮滞留西岸）';
+    this.obj1Done = false;
+    this.obj2Done = false;
+    this.forceWave3 = false;
+    this.objectiveText = '目标一：率先锋东仰吉林崖，挫败前哨后金二队或歼敌 35%';
     this.windSandIntensity = 0;
     this.nightTorchIntensity = 0;
     this.rngState = 16190301;
@@ -347,9 +371,18 @@ export class BattleSimulation {
     this.triggeredReportIds.clear();
     this.frameEvents.length = 0;
     this.separationBodiesBuffer.length = 0;
+    this.squadsOutCache.length = 0;
+    this.soldiersOutCache.length = 0;
+    this.aiViewsCache.length = 0;
 
     this.ai.reset(this.scaleRatio);
     this.spawnInitialForces();
+    this.wave1InitialJin = this.jinInitial;
+    let extraJin = 0;
+    for (const w of REINFORCEMENT_WAVES) {
+      extraJin += Math.max(12, Math.round(w.spec.count * this.scaleRatio));
+    }
+    this.totalExpectedJin = this.wave1InitialJin + extraJin;
     this.processDispatches();
   }
 
@@ -684,15 +717,54 @@ export class BattleSimulation {
 
     this.timeSec += safeDt;
 
+    // 评估目标 1（破敌前哨）与动态触发第 2 波援军
+    const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
+    let defeatedInitJin = 0;
+    let vanguardAliveNow = 0;
+    let curJinAlive = 0;
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated) {
+        vanguardAliveNow += sq.aliveCount;
+      } else if (sq.faction === 'laterjin') {
+        curJinAlive += sq.aliveCount;
+        if (
+          INITIAL_JIN_SQUADS.some((sp) => sp.id === sq.id) &&
+          (sq.aliveCount <= 0 || sq.orderState === 'ROUTED')
+        ) {
+          defeatedInitJin++;
+        }
+      }
+    }
+
+    if (!this.obj1Done && (defeatedInitJin >= 2 || this.jinKills >= obj1KillTarget)) {
+      this.obj1Done = true;
+      this.jilinReinforcementTriggered = true;
+      for (const sq of this.squads) {
+        if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0) {
+          this.applyMoraleDelta(sq, 12);
+        }
+      }
+    }
+
+    const obj2KillTarget = Math.max(1, Math.ceil(this.totalExpectedJin * 0.45));
+    const vanguardRatio = vanguardAliveNow / Math.max(1, this.mingInitial);
+    if (
+      !this.obj2Done &&
+      ((this.timeSec >= 115 && vanguardRatio >= 0.45) || this.jinKills >= obj2KillTarget)
+    ) {
+      this.obj2Done = true;
+    }
+
     if (!this.jilinReinforcementTriggered) {
-      if (this.timeSec >= 20) {
+      if (this.timeSec >= 45) {
         this.jilinReinforcementTriggered = true;
       } else {
         for (const sq of this.squads) {
           if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0) {
             if (
               hypot(sq.centerX - WORLD.jilinCliffCenter.x, sq.centerZ - WORLD.jilinCliffCenter.z) <=
-              58
+              50
             ) {
               this.jilinReinforcementTriggered = true;
               break;
@@ -702,25 +774,29 @@ export class BattleSimulation {
       }
     }
 
-    if (this.timeSec >= 100) {
-      this.battleStage = 5;
-      this.objectiveText = '爆发点四：八旗南北合围河口！死战到底（或按 R 西渡退往抚顺关【玩法改编】）';
-    } else if (this.timeSec >= 75) {
-      this.battleStage = 4;
-      this.objectiveText = '爆发点三：入夜「明兵举火」萨尔浒山大营覆灭！谨防暗箭攒射';
-    } else if (this.timeSec >= 45) {
-      this.battleStage = 4;
-      this.objectiveText = '爆发点三：狂风起沙削弱鸟铳，努尔哈赤六旗扑向南岸！稳住阵脚';
-    } else if (this.jilinReinforcementTriggered) {
-      this.battleStage = 3;
-      this.objectiveText = '爆发点二：正东二旗援军驰上吉林崖！立即 H 守阵 / Z 变阵由攻转守';
-    } else {
-      this.battleStage = 2;
-      this.objectiveText = '爆发点一：率千人先锋仰攻东北【界藩山·吉林崖】（重炮滞留西岸）';
+    if (this.jilinReinforcementTriggered && this.waveIndex < 3 && curJinAlive <= 4) {
+      this.forceWave3 = true;
     }
 
-    this.windSandIntensity = smoothStep(45, 56, this.timeSec);
-    this.nightTorchIntensity = smoothStep(75, 88, this.timeSec);
+    if (this.timeSec >= 140) {
+      this.battleStage = 5;
+      this.objectiveText = '目标三：八旗合围！击溃在场八旗主力（破围）或按 R 撤出 30% 西渡抚顺关';
+    } else if (this.timeSec >= 115) {
+      this.battleStage = 4;
+      this.objectiveText = '目标三：入夜「明兵举火」萨尔浒营覆灭！防暗箭攒射，择机破围或按 R 西渡';
+    } else if (this.timeSec >= 85) {
+      this.battleStage = 4;
+      this.objectiveText = '目标二：狂风起沙削弱鸟铳，努尔哈赤六旗扑向南岸！稳阵抗敌至 115s';
+    } else if (this.jilinReinforcementTriggered) {
+      this.battleStage = 3;
+      this.objectiveText = '目标二：正东二旗援军驰上吉林崖！H 守阵拒骑、Z 变阵协同破敌';
+    } else {
+      this.battleStage = 2;
+      this.objectiveText = '目标一：东仰吉林崖，击溃前哨 2 队或歼敌 35%（触发先锋士气振奋）';
+    }
+
+    this.windSandIntensity = smoothStep(85, 98, this.timeSec);
+    this.nightTorchIntensity = smoothStep(115, 130, this.timeSec);
 
     this.processDispatches();
     this.updateAI(safeDt);
@@ -736,48 +812,56 @@ export class BattleSimulation {
     return this.getState();
   }
 
+  private writeSquadSnapshotInto(sq: InternalSquad, target?: SquadSnapshot): SquadSnapshot {
+    const out: SquadSnapshot = target ?? ({} as SquadSnapshot);
+    out.id = sq.id;
+    out.name = sq.name;
+    out.faction = sq.faction;
+    out.unitType = sq.unitType;
+    out.isCavalry = sq.isCavalry;
+    out.command = sq.command;
+    out.formationShape = sq.formationShape;
+    out.customCols = sq.customCols;
+    out.attackTargetSquadId = sq.attackTargetSquadId;
+    out.fireAtWill = sq.fireAtWill;
+    out.chargeReadyRatio = sq.isCavalry ? clamp(sq.chargeReadyRatio, 0, 1) : 0;
+    out.orderState = sq.orderState;
+    out.morale = Math.round(sq.morale * 10) * 0.1;
+    out.cohesion = Math.round(sq.cohesion * 100) * 0.01;
+    out.aliveCount = sq.aliveCount;
+    out.initialCount = sq.initialCount;
+    out.centerX = sq.centerX;
+    out.centerY = sq.centerY;
+    out.centerZ = sq.centerZ;
+    out.targetX = sq.targetX;
+    out.targetZ = sq.targetZ;
+    out.facing = sq.facing;
+    out.selected = sq.selected;
+    out.evacuated = sq.evacuated;
+    out.inCamp = sq.inCamp;
+    out.inForest = sq.inForest;
+    out.inFord = sq.inFord;
+    out.onWithdrawalPath = sq.onWithdrawalPath;
+    out.volleyReady = sq.unitType === 'ming_matchlock' ? clamp(sq.volleyReady, 0, 1) : 0;
+    out.isVanguardPlayer = sq.isVanguardPlayer;
+    return out;
+  }
+
   private toSquadSnapshot(sq: InternalSquad): SquadSnapshot {
-    return {
-      id: sq.id,
-      name: sq.name,
-      faction: sq.faction,
-      unitType: sq.unitType,
-      isCavalry: sq.isCavalry,
-      command: sq.command,
-      formationShape: sq.formationShape,
-      customCols: sq.customCols,
-      attackTargetSquadId: sq.attackTargetSquadId,
-      fireAtWill: sq.fireAtWill,
-      chargeReadyRatio: sq.isCavalry ? clamp(sq.chargeReadyRatio, 0, 1) : 0,
-      orderState: sq.orderState,
-      morale: Math.round(sq.morale * 10) * 0.1,
-      cohesion: Math.round(sq.cohesion * 100) * 0.01,
-      aliveCount: sq.aliveCount,
-      initialCount: sq.initialCount,
-      centerX: sq.centerX,
-      centerY: sq.centerY,
-      centerZ: sq.centerZ,
-      targetX: sq.targetX,
-      targetZ: sq.targetZ,
-      facing: sq.facing,
-      selected: sq.selected,
-      evacuated: sq.evacuated,
-      inCamp: sq.inCamp,
-      inForest: sq.inForest,
-      inFord: sq.inFord,
-      onWithdrawalPath: sq.onWithdrawalPath,
-      volleyReady: sq.unitType === 'ming_matchlock' ? clamp(sq.volleyReady, 0, 1) : 0,
-      isVanguardPlayer: sq.isVanguardPlayer,
-    };
+    return this.writeSquadSnapshotInto(sq);
   }
 
   public getState(): SimulationState {
     let mingAlive = 0;
     let halfCrossingAlive = 0;
     let jinAlive = 0;
+    let defeatedInitJin = 0;
 
-    const squadsOut: SquadSnapshot[] = new Array(this.squads.length);
-    for (let i = 0; i < this.squads.length; i++) {
+    const sqLen = this.squads.length;
+    if (this.squadsOutCache.length !== sqLen) {
+      this.squadsOutCache.length = sqLen;
+    }
+    for (let i = 0; i < sqLen; i++) {
       const sq = this.squads[i];
       if (sq.faction === 'ming' && !sq.evacuated) {
         if (sq.isVanguardPlayer) mingAlive += sq.aliveCount;
@@ -785,34 +869,107 @@ export class BattleSimulation {
       }
       if (sq.faction === 'laterjin' && !sq.evacuated) {
         jinAlive += sq.aliveCount;
+        if (
+          INITIAL_JIN_SQUADS.some((sp) => sp.id === sq.id) &&
+          (sq.aliveCount <= 0 || sq.orderState === 'ROUTED')
+        ) {
+          defeatedInitJin++;
+        }
       }
 
-      squadsOut[i] = this.toSquadSnapshot(sq);
+      this.squadsOutCache[i] = this.writeSquadSnapshotInto(sq, this.squadsOutCache[i]);
     }
 
-    const soldiersOut: SoldierSnapshot[] = [];
+    let sWrite = 0;
     for (let i = 0; i < this.soldiers.length; i++) {
       const s = this.soldiers[i];
       if (s.squadRef.evacuated) continue;
-      soldiersOut.push({
-        id: s.id,
-        squadId: s.squadId,
-        faction: s.faction,
-        unitType: s.unitType,
-        x: s.x,
-        y: s.y,
-        z: s.z,
-        facing: s.facing,
-        alive: s.alive,
-        hpRatio: s.alive && s.maxHp > 0 ? clamp(s.hp / s.maxHp, 0, 1) : 0,
-        anim: s.anim,
-        animTime: s.animTime,
-        inMelee: s.inMelee,
-        slope: s.slope,
-        inForest: s.inForest,
-        inFord: s.inFord,
-        speedRatio: s.alive ? clamp(s.speedRatio, 0, 1.6) : 0,
-      });
+      let snap = this.soldiersOutCache[sWrite];
+      if (!snap) {
+        snap = {} as SoldierSnapshot;
+        this.soldiersOutCache[sWrite] = snap;
+      }
+      snap.id = s.id;
+      snap.squadId = s.squadId;
+      snap.faction = s.faction;
+      snap.unitType = s.unitType;
+      snap.x = s.x;
+      snap.y = s.y;
+      snap.z = s.z;
+      snap.facing = s.facing;
+      snap.alive = s.alive;
+      snap.hpRatio = s.alive && s.maxHp > 0 ? clamp(s.hp / s.maxHp, 0, 1) : 0;
+      snap.anim = s.anim;
+      snap.animTime = s.animTime;
+      snap.inMelee = s.inMelee;
+      snap.slope = s.slope;
+      snap.inForest = s.inForest;
+      snap.inFord = s.inFord;
+      snap.speedRatio = s.alive ? clamp(s.speedRatio, 0, 1.6) : 0;
+      snap.hitRecoil = s.alive ? clamp(s.hitRecoil, 0, 1) : 0;
+      sWrite++;
+    }
+    this.soldiersOutCache.length = sWrite;
+
+    const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
+    const obj2KillTarget = Math.max(1, Math.ceil(this.totalExpectedJin * 0.45));
+    const evacRatio = this.evacuatedSoldiers / Math.max(1, this.mingInitial);
+
+    const o1 = this.objectivesCache[0];
+    o1.title = '破敌前哨';
+    o1.detail = `击溃 2 支先头后金或歼敌 ${obj1KillTarget}（先锋士气+12）`;
+    o1.status = this.obj1Done
+      ? 'done'
+      : this.outcome === 'OVERRUN'
+        ? 'failed'
+        : 'active';
+    o1.progressText = this.obj1Done
+      ? '已达成'
+      : `${Math.min(2, defeatedInitJin)}/2队 · ${Math.min(this.jinKills, obj1KillTarget)}/${obj1KillTarget}歼敌`;
+
+    const o2 = this.objectivesCache[1];
+    o2.title = '狂风稳阵';
+    o2.detail = `115s 时存留 ≥45% 先锋或总歼敌 ${obj2KillTarget}`;
+    o2.status = this.obj2Done
+      ? 'done'
+      : this.outcome === 'OVERRUN' || (this.timeSec >= 140 && !this.obj2Done && mingAlive / Math.max(1, this.mingInitial) < 0.45)
+        ? 'failed'
+        : 'active';
+    o2.progressText = this.obj2Done
+      ? '已达成'
+      : `${Math.min(115, Math.floor(this.timeSec))}/115s · ${Math.min(this.jinKills, obj2KillTarget)}/${obj2KillTarget}`;
+
+    const o3 = this.objectivesCache[2];
+    o3.title = '破围或西渡';
+    o3.detail = '击溃全部八旗主力 或 按R撤出≥30%先锋';
+    o3.status =
+      this.outcome === 'TACTICAL_BREAKTHROUGH' ||
+      (this.outcome === 'EVACUATED_PARTIAL' && evacRatio >= 0.3)
+        ? 'done'
+        : this.outcome === 'OVERRUN' || (this.outcome === 'EVACUATED_PARTIAL' && evacRatio < 0.3)
+          ? 'failed'
+          : 'active';
+    o3.progressText =
+      o3.status === 'done'
+        ? this.outcome === 'TACTICAL_BREAKTHROUGH'
+          ? '血战破围'
+          : `西渡${Math.round(evacRatio * 100)}%`
+        : `余敌${jinAlive} · 撤${Math.round(evacRatio * 100)}%`;
+
+    const doneCount =
+      (o1.status === 'done' ? 1 : 0) +
+      (o2.status === 'done' ? 1 : 0) +
+      (o3.status === 'done' ? 1 : 0);
+    const preservedRatio = (mingAlive + this.evacuatedSoldiers) / Math.max(1, this.mingInitial);
+    let battleRating: BattleRating = '丙';
+    if (
+      doneCount >= 3 ||
+      (this.outcome === 'TACTICAL_BREAKTHROUGH' && doneCount >= 2) ||
+      (doneCount >= 2 && preservedRatio >= 0.45)
+    ) {
+      battleRating = '甲';
+    } else if (doneCount >= 2 || evacRatio >= 0.3 || this.jinKills >= obj2KillTarget) {
+      battleRating = '乙';
     }
 
     return {
@@ -835,8 +992,10 @@ export class BattleSimulation {
       windSandIntensity: this.windSandIntensity,
       nightTorchIntensity: this.nightTorchIntensity,
       scaleRatio: this.scaleRatio,
-      squads: squadsOut,
-      soldiers: soldiersOut,
+      objectives: this.objectivesCache,
+      battleRating,
+      squads: this.squadsOutCache,
+      soldiers: this.soldiersOutCache,
       reports: [...this.triggeredReports],
       events: [...this.frameEvents],
     };
@@ -849,18 +1008,18 @@ export class BattleSimulation {
   }
 
   private spawnInitialForces(): void {
-    // 1. 玩家可指挥的东半岛千人先锋战阵（9 队 = 1,000 @ 1.0 | 501 @ 0.5），面朝东北方界藩吉林崖 (1.93 rad)
-    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), 54, -22, 1.9, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), 58, -6, 1.93, 'HOLD_FORMATION', 0, true);
+    // 1. 玩家可指挥的东半岛先锋战阵（9 队 = 1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25），避开河岸陡崖直指界藩吉林崖
+    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), 58, -12, 1.88, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), 60, -2, 1.92, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), 60, 10, 1.96, 'HOLD_FORMATION', 0, true);
 
-    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), 44, -15, 1.91, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), 50, -8, 1.90, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), 48, 3, 1.94, 'HOLD_FORMATION', 0, true);
 
-    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), 36, -12, 1.92, 'HOLD_FORMATION', 0.9, true);
+    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), 42, -2, 1.92, 'HOLD_FORMATION', 0.9, true);
     this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), 40, 4, 1.94, 'HOLD_FORMATION', 0.9, true);
 
-    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), 62, -32, 1.88, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), 64, -12, 1.88, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), 56, 20, 1.98, 'HOLD_FORMATION', 0, true);
 
     // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（3 队 = 240 @ 1.0 | 120 @ 0.5）
@@ -1028,6 +1187,9 @@ export class BattleSimulation {
         aimAnimTimer: 0,
         stuckTimer: 0,
         routAngleOffset: (this.nextRand() - 0.5) * 0.85,
+        hitRecoil: 0,
+        knockVx: 0,
+        knockVz: 0,
       };
       this.soldiers.push(soldier);
       squad.members.push(soldier);
@@ -1057,32 +1219,44 @@ export class BattleSimulation {
   }
 
   private updateAI(dt: number): void {
-    const aiViews: AiSquadView[] = new Array(this.squads.length);
-    for (let i = 0; i < this.squads.length; i++) {
+    const sqLen = this.squads.length;
+    if (this.aiViewsCache.length !== sqLen) {
+      this.aiViewsCache.length = sqLen;
+    }
+    for (let i = 0; i < sqLen; i++) {
       const sq = this.squads[i];
-      aiViews[i] = {
-        id: sq.id,
-        faction: sq.faction,
-        unitType: sq.unitType,
-        command: sq.command,
-        orderState: sq.orderState,
-        morale: sq.morale,
-        aliveCount: sq.aliveCount,
-        initialCount: sq.initialCount,
-        centerX: sq.centerX,
-        centerZ: sq.centerZ,
-        facing: sq.facing,
-        evacuated: sq.evacuated,
-        inCamp: sq.inCamp,
-        inForest: sq.inForest,
-        inFord: sq.inFord,
-        onWithdrawalPath: sq.onWithdrawalPath,
-        meleeRatio: sq.meleeRatio,
-        isVanguardPlayer: sq.isVanguardPlayer,
-      };
+      let v = this.aiViewsCache[i];
+      if (!v) {
+        v = {} as AiSquadView;
+        this.aiViewsCache[i] = v;
+      }
+      v.id = sq.id;
+      v.faction = sq.faction;
+      v.unitType = sq.unitType;
+      v.command = sq.command;
+      v.orderState = sq.orderState;
+      v.morale = sq.morale;
+      v.aliveCount = sq.aliveCount;
+      v.initialCount = sq.initialCount;
+      v.centerX = sq.centerX;
+      v.centerZ = sq.centerZ;
+      v.facing = sq.facing;
+      v.evacuated = sq.evacuated;
+      v.inCamp = sq.inCamp;
+      v.inForest = sq.inForest;
+      v.inFord = sq.inFord;
+      v.onWithdrawalPath = sq.onWithdrawalPath;
+      v.meleeRatio = sq.meleeRatio;
+      v.isVanguardPlayer = sq.isVanguardPlayer;
     }
 
-    const result = this.ai.update(dt, this.timeSec, aiViews, this.jilinReinforcementTriggered);
+    const result = this.ai.update(
+      dt,
+      this.timeSec,
+      this.aiViewsCache,
+      this.jilinReinforcementTriggered,
+      this.forceWave3,
+    );
     this.waveIndex = result.waveIndex;
 
     for (const spec of result.newSpawns) {
@@ -1370,6 +1544,14 @@ export class BattleSimulation {
       if (s.aimAnimTimer > 0) s.aimAnimTimer = Math.max(0, s.aimAnimTimer - dt);
       if (s.chargeAnimTimer > 0) s.chargeAnimTimer = Math.max(0, s.chargeAnimTimer - dt);
       if (s.chargeMomentumTimer > 0) s.chargeMomentumTimer = Math.max(0, s.chargeMomentumTimer - dt);
+      if (s.hitRecoil > 0) s.hitRecoil = Math.max(0, s.hitRecoil - dt * 3.8);
+      if (s.knockVx !== 0 || s.knockVz !== 0) {
+        const kDecay = Math.exp(-7.5 * dt);
+        s.knockVx *= kDecay;
+        s.knockVz *= kDecay;
+        if (Math.abs(s.knockVx) < 0.03) s.knockVx = 0;
+        if (Math.abs(s.knockVz) < 0.03) s.knockVz = 0;
+      }
 
       const profile = UNIT_PROFILES[s.unitType];
       const prevX = s.x;
@@ -1462,10 +1644,14 @@ export class BattleSimulation {
       const vMag = hypot(vx, vz);
       let actualSpeed = 0;
 
+      let stepX = s.knockVx * dt;
+      let stepZ = s.knockVz * dt;
       if (vMag > 0.06) {
         const scale = (Math.min(1, vMag) * maxSpeed) / vMag;
-        const stepX = vx * scale * dt;
-        const stepZ = vz * scale * dt;
+        stepX += vx * scale * dt;
+        stepZ += vz * scale * dt;
+      }
+      if (Math.abs(stepX) > 1e-5 || Math.abs(stepZ) > 1e-5) {
         const resolved = resolvePalisadeCollision(
           s.x + stepX,
           s.z + stepZ,
@@ -1787,12 +1973,19 @@ export class BattleSimulation {
 
       for (let shot = 0; shot < imp.shooterCount; shot++) {
         if (this.nextRand() > baseHitChance) continue;
-        const victimIdx = Math.min(targetCount - 1, (this.nextRand() * targetCount) | 0);
-        const victim = aliveList[victimIdx];
-        if (!victim.alive) continue;
+        const victim = this.pickFrontRankVictim(aliveList, imp.attackerX, imp.attackerZ);
+        if (!victim || !victim.alive) continue;
         hits++;
         const dmg = (26 + this.nextRand() * 14) * heavyPen;
         this.applySoldierDamage(victim, targetSq, dmg);
+        if (victim.alive) {
+          victim.hitRecoil = Math.max(victim.hitRecoil, 0.78);
+          const pdx = victim.x - imp.attackerX;
+          const pdz = victim.z - imp.attackerZ;
+          const pdLen = hypot(pdx, pdz) || 1;
+          victim.knockVx += (pdx / pdLen) * 1.1;
+          victim.knockVz += (pdz / pdLen) * 1.1;
+        }
       }
 
       const hitRatio = hits / Math.max(12, targetSq.initialCount);
@@ -1807,12 +2000,26 @@ export class BattleSimulation {
       const effectiveArrowDef = isFlankOrRear ? profile.arrowDefense * 0.35 : profile.arrowDefense;
       const holdCover = targetSq.command === 'HOLD_FORMATION' ? 0.78 : 1.0;
       const nightTorchBonus = 1 + this.nightTorchIntensity * 0.28;
+      const shieldScreenMul =
+        imp.attackerFaction === 'laterjin' &&
+        targetSq.faction === 'ming' &&
+        targetSq.unitType !== 'ming_shield_guard' &&
+        this.hasMingShieldScreenBetween(
+          imp.attackerX,
+          imp.attackerZ,
+          targetSq.centerX,
+          targetSq.centerZ,
+        )
+          ? 0.65
+          : 1.0;
+
       const baseHitChance = clamp(
         (0.34 + elevationBonus) *
           forestCover *
           cliffCover *
           shapeArrowCover *
           holdCover *
+          shieldScreenMul *
           (1 - effectiveArrowDef) *
           nightTorchBonus,
         0.09,
@@ -1822,12 +2029,14 @@ export class BattleSimulation {
 
       for (let shot = 0; shot < imp.shooterCount; shot++) {
         if (this.nextRand() > baseHitChance) continue;
-        const victimIdx = Math.min(targetCount - 1, (this.nextRand() * targetCount) | 0);
-        const victim = aliveList[victimIdx];
-        if (!victim.alive) continue;
+        const victim = this.pickFrontRankVictim(aliveList, imp.attackerX, imp.attackerZ);
+        if (!victim || !victim.alive) continue;
         hits++;
         const dmg = (9.0 + this.nextRand() * 4.5) * (isFlankOrRear ? 1.25 : 1.0) * nightTorchBonus;
         this.applySoldierDamage(victim, targetSq, dmg);
+        if (victim.alive) {
+          victim.hitRecoil = Math.max(victim.hitRecoil, 0.68);
+        }
       }
 
       const hitRatio = hits / Math.max(12, targetSq.initialCount);
@@ -1913,6 +2122,11 @@ export class BattleSimulation {
         attacker.chargeImpactReady = false;
         attacker.chargeMomentumTimer = 0;
         attacker.chargeRearmTimer = 0;
+        attacker.hitRecoil = 1.0;
+        if (toAtkLen > 1e-4) {
+          attacker.knockVx += toAtkX * invLen * 4.2;
+          attacker.knockVz += toAtkZ * invLen * 4.2;
+        }
 
         const counterDmg =
           UNIT_PROFILES.ming_spearman.meleeDamage *
@@ -1929,6 +2143,23 @@ export class BattleSimulation {
         attacker.chargeAnimTimer = 0.72;
         const wedgeBonus = atkSq.formationShape === 'special' ? 1.35 : 1.0;
         dmg += CHARGE_BONUS_DAMAGE * wedgeBonus;
+
+        defender.hitRecoil = 1.0;
+        defender.knockVx += atkFwdX * 5.6;
+        defender.knockVz += atkFwdZ * 5.6;
+        let splashed = 0;
+        for (let m = 0; m < defSq.members.length && splashed < 2; m++) {
+          const nb = defSq.members[m];
+          if (!nb.alive || nb === defender) continue;
+          const ndx = nb.x - defender.x;
+          const ndz = nb.z - defender.z;
+          if (ndx * ndx + ndz * ndz <= 5.76) {
+            nb.hitRecoil = Math.max(nb.hitRecoil, 0.85);
+            nb.knockVx += atkFwdX * 4.8;
+            nb.knockVz += atkFwdZ * 4.8;
+            splashed++;
+          }
+        }
 
         const flankOrRear = !defInfCircle && dot <= 0.35;
         const shockMul = atkSq.formationShape === 'special' ? 1.4 : 1.0;
@@ -1980,6 +2211,13 @@ export class BattleSimulation {
       if (defSq.orderState === 'ROUTED') dmg *= 1.35;
 
       this.applySoldierDamage(defender, defSq, dmg);
+      if (defender.alive && !isCavalryChargeStrike) {
+        defender.hitRecoil = Math.max(defender.hitRecoil, 0.7);
+        if (toAtkLen > 1e-4) {
+          defender.knockVx -= toAtkX * invLen * 1.6;
+          defender.knockVz -= toAtkZ * invLen * 1.6;
+        }
+      }
       defSq.timeSinceDamage = 0;
 
       if (!bracedSpearCounter) {
@@ -2061,7 +2299,7 @@ export class BattleSimulation {
       const recoveryMul = strengthRatio < 0.35 ? 0.55 : 1.0;
 
       if (sq.orderState === 'ROUTED') {
-        if (sq.faction === 'laterjin' && this.timeSec >= 45) {
+        if (sq.faction === 'laterjin' && this.timeSec >= 85) {
           if (nearestDist > 14.0 && sq.timeSinceDamage > 2.0) {
             this.applyMoraleDelta(sq, 4.8 * recoveryMul * dt);
           } else if (nearestDist > 9.5 && sq.timeSinceDamage > 3.0) {
@@ -2083,7 +2321,7 @@ export class BattleSimulation {
         if (sq.faction === 'ming' && sq.inCamp && sq.flankPressureThisStep <= 0) {
           this.applyMoraleDelta(sq, 0.75 * recoveryMul * dt);
         }
-        if (sq.faction === 'laterjin' && this.timeSec >= 45) {
+        if (sq.faction === 'laterjin' && this.timeSec >= 85) {
           const bannerPush = sq.unitType === 'laterjin_heavy_melee' ? 1.8 : 1.1;
           this.applyMoraleDelta(sq, bannerPush * dt);
         }
@@ -2204,20 +2442,91 @@ export class BattleSimulation {
   private evaluateOutcome(): void {
     let vanguardAlive = 0;
     let vanguardFighting = 0;
+    let jinAlive = 0;
+    let jinFighting = 0;
+
     for (const sq of this.squads) {
-      if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0) {
+      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      if (sq.faction === 'ming' && sq.isVanguardPlayer) {
         vanguardAlive += sq.aliveCount;
         if (sq.orderState !== 'ROUTED') vanguardFighting += sq.aliveCount;
+      } else if (sq.faction === 'laterjin') {
+        jinAlive += sq.aliveCount;
+        if (sq.orderState !== 'ROUTED') jinFighting += sq.aliveCount;
       }
     }
 
-    const collapseThreshold = Math.max(20, Math.round(85 * this.scaleRatio));
+    if (this.waveIndex >= 3 && (jinAlive === 0 || jinFighting === 0)) {
+      this.outcome = 'TACTICAL_BREAKTHROUGH';
+      return;
+    }
+
+    const collapseThreshold = Math.max(12, Math.round(85 * this.scaleRatio));
     if (
       vanguardAlive === 0 ||
-      (this.timeSec >= 115 && vanguardFighting === 0 && vanguardAlive < collapseThreshold)
+      (this.timeSec >= 150 && vanguardFighting === 0 && vanguardAlive < collapseThreshold)
     ) {
       this.outcome = this.evacuatedSoldiers > 0 ? 'EVACUATED_PARTIAL' : 'OVERRUN';
     }
+  }
+
+  private pickFrontRankVictim(
+    aliveList: readonly InternalSoldier[],
+    atkX: number,
+    atkZ: number,
+  ): InternalSoldier | null {
+    const n = aliveList.length;
+    if (n === 0) return null;
+    let best: InternalSoldier | null = null;
+    let bestDistSq = Infinity;
+    const samples = Math.min(3, n);
+    for (let k = 0; k < samples; k++) {
+      const idx = Math.min(n - 1, (this.nextRand() * n) | 0);
+      const cand = aliveList[idx];
+      if (!cand.alive) continue;
+      const dx = cand.x - atkX;
+      const dz = cand.z - atkZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = cand;
+      }
+    }
+    return best;
+  }
+
+  private hasMingShieldScreenBetween(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+  ): boolean {
+    const abx = bx - ax;
+    const abz = bz - az;
+    const abLenSq = abx * abx + abz * abz;
+    if (abLenSq < 4.0) return false;
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (
+        sq.faction !== 'ming' ||
+        sq.unitType !== 'ming_shield_guard' ||
+        sq.evacuated ||
+        sq.aliveCount <= 0 ||
+        sq.orderState === 'ROUTED'
+      ) {
+        continue;
+      }
+      const t = ((sq.centerX - ax) * abx + (sq.centerZ - az) * abz) / abLenSq;
+      if (t <= 0.1 || t >= 0.92) continue;
+      const px = ax + abx * t;
+      const pz = az + abz * t;
+      const dx = sq.centerX - px;
+      const dz = sq.centerZ - pz;
+      if (dx * dx + dz * dz <= 81.0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // ==================== 查询与伪随机数 ====================

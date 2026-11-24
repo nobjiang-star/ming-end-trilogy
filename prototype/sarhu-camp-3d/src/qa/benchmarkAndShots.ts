@@ -85,7 +85,7 @@ export const FIXED_SHOT_PRESETS: readonly FixedShotPreset[] = [
   {
     index: 5,
     name: '吉林崖远景',
-    fastForwardSec: 22,
+    fastForwardSec: 46,
     target: { x: 94, z: -22 },
     dist: 76,
     yaw: -0.95,

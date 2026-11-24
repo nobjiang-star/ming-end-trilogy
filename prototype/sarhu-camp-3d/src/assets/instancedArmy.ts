@@ -36,9 +36,10 @@ const UNIT_TYPES: readonly UnitType[] = [
 ];
 
 const VARIANT_COUNT = 2;
-const ACTION_BUCKETS = 4; // 0=stand, 1=move(8f), 2=melee(4f), 3=brace/charge(4f)/ranged(3f)
+const ACTION_BUCKETS = 4; // 0=stand, 1=move(4f), 2=melee(3f), 3=brace/charge(3f)/ranged(3f)
 const BUCKET_COUNT = UNIT_TYPES.length * VARIANT_COUNT * ACTION_BUCKETS; // 56
-const INITIAL_BUCKET_CAPACITY = 768;
+const INITIAL_BUCKET_CAPACITY = 512;
+const INITIAL_SHADOW_CAPACITY = 1024;
 
 const texAvgColorCache = new Map<string, THREE.Color>();
 
@@ -84,6 +85,29 @@ function getTextureAverageColor(tex: THREE.Texture | null | undefined): THREE.Co
     texAvgColorCache.set(tex.uuid, fallback);
     return fallback;
   }
+}
+
+/** 程序化脚底柔和接地接触影贴图 */
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0.0, 'rgba(18, 22, 28, 0.56)');
+    grad.addColorStop(0.5, 'rgba(18, 22, 28, 0.36)');
+    grad.addColorStop(0.82, 'rgba(18, 22, 28, 0.10)');
+    grad.addColorStop(1.0, 'rgba(18, 22, 28, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** 程序化 256×256 可平铺微细节数据贴图：R=织物经纬纹，G=锻铁锤纹，B=低频风尘泥渍 */
@@ -186,6 +210,7 @@ function buildSnapshotForAnim(
     inForest: false,
     inFord: false,
     speedRatio,
+    hitRecoil: 0,
   };
 }
 
@@ -258,8 +283,51 @@ function bakeRigToMergedGeometry(
       }
     }
 
-    const posAttr = nonIdx.attributes.position as THREE.BufferAttribute;
-    const normAttr = nonIdx.attributes.normal as THREE.BufferAttribute;
+    const isThinSheet = srcGeo.userData?.isThinSheet === true;
+    let workingGeo = nonIdx;
+    if (isThinSheet) {
+      const pSrc = nonIdx.attributes.position as THREE.BufferAttribute;
+      const nSrc = nonIdx.attributes.normal as THREE.BufferAttribute;
+      const origCount = pSrc.count;
+      const dblPos = new Float32Array(origCount * 2 * 3);
+      const dblNorm = new Float32Array(origCount * 2 * 3);
+      const pArr = pSrc.array as Float32Array;
+      const nArr = nSrc.array as Float32Array;
+      dblPos.set(pArr, 0);
+      dblNorm.set(nArr, 0);
+      for (let tri = 0; tri < origCount; tri += 3) {
+        const i0 = tri * 3;
+        const i1 = (tri + 1) * 3;
+        const i2 = (tri + 2) * 3;
+        const outBase = (origCount + tri) * 3;
+        dblPos[outBase] = pArr[i0];
+        dblPos[outBase + 1] = pArr[i0 + 1];
+        dblPos[outBase + 2] = pArr[i0 + 2];
+        dblPos[outBase + 3] = pArr[i2];
+        dblPos[outBase + 4] = pArr[i2 + 1];
+        dblPos[outBase + 5] = pArr[i2 + 2];
+        dblPos[outBase + 6] = pArr[i1];
+        dblPos[outBase + 7] = pArr[i1 + 1];
+        dblPos[outBase + 8] = pArr[i1 + 2];
+
+        dblNorm[outBase] = -nArr[i0];
+        dblNorm[outBase + 1] = -nArr[i0 + 1];
+        dblNorm[outBase + 2] = -nArr[i0 + 2];
+        dblNorm[outBase + 3] = -nArr[i2];
+        dblNorm[outBase + 4] = -nArr[i2 + 1];
+        dblNorm[outBase + 5] = -nArr[i2 + 2];
+        dblNorm[outBase + 6] = -nArr[i1];
+        dblNorm[outBase + 7] = -nArr[i1 + 1];
+        dblNorm[outBase + 8] = -nArr[i1 + 2];
+      }
+      workingGeo = new THREE.BufferGeometry();
+      workingGeo.setAttribute('position', new THREE.BufferAttribute(dblPos, 3));
+      workingGeo.setAttribute('normal', new THREE.BufferAttribute(dblNorm, 3));
+      nonIdx.dispose();
+    }
+
+    const posAttr = workingGeo.attributes.position as THREE.BufferAttribute;
+    const normAttr = workingGeo.attributes.normal as THREE.BufferAttribute;
     const count = posAttr.count;
     const colors = new Float32Array(count * 3);
     const roughMetal = new Float32Array(count * 2);
@@ -287,10 +355,10 @@ function bakeRigToMergedGeometry(
       partMask[v * 3 + 2] = swayW;
     }
 
-    nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    nonIdx.setAttribute('aRoughMetal', new THREE.BufferAttribute(roughMetal, 2));
-    nonIdx.setAttribute('aPartMask', new THREE.BufferAttribute(partMask, 3));
-    parts.push(nonIdx);
+    workingGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    workingGeo.setAttribute('aRoughMetal', new THREE.BufferAttribute(roughMetal, 2));
+    workingGeo.setAttribute('aPartMask', new THREE.BufferAttribute(partMask, 3));
+    parts.push(workingGeo);
   });
 
   const merged = mergeGeometries(parts, false);
@@ -313,7 +381,6 @@ function buildMultiFrameBucketGeometry(
 
   const baseCount = baseGeo.attributes.position.count;
   const morphPos: THREE.BufferAttribute[] = [];
-  const morphNorm: THREE.BufferAttribute[] = [];
 
   for (let f = 1; f < frames.length; f++) {
     settleRigPose(rig, frames[f]);
@@ -326,15 +393,12 @@ function buildMultiFrameBucketGeometry(
       break;
     }
     const posCopy = new Float32Array((frameGeo.attributes.position as THREE.BufferAttribute).array);
-    const normCopy = new Float32Array((frameGeo.attributes.normal as THREE.BufferAttribute).array);
     morphPos.push(new THREE.BufferAttribute(posCopy, 3));
-    morphNorm.push(new THREE.BufferAttribute(normCopy, 3));
     frameGeo.dispose();
   }
 
   if (morphPos.length > 0) {
     baseGeo.morphAttributes.position = morphPos;
-    baseGeo.morphAttributes.normal = morphNorm;
     baseGeo.morphTargetsRelative = false;
   }
   baseGeo.computeBoundingSphere();
@@ -352,16 +416,16 @@ function buildActionBucketFrames(unitType: UnitType, actionIdx: number): Soldier
     const freq = isCav ? 7.2 : 6.6;
     const period = (Math.PI * 2) / freq;
     const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 8; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'march', (k / 8) * period, 1.0, false));
+    for (let k = 0; k < 4; k++) {
+      frames.push(buildSnapshotForAnim(unitType, 'march', (k / 4) * period, 1.0, false));
     }
     return frames;
   }
   if (actionIdx === 2) {
     const period = (Math.PI * 2) / 5.8;
     const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 4; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'melee', (k / 4) * period, 0, true));
+    for (let k = 0; k < 3; k++) {
+      frames.push(buildSnapshotForAnim(unitType, 'melee', (k / 3) * period, 0, true));
     }
     return frames;
   }
@@ -376,8 +440,8 @@ function buildActionBucketFrames(unitType: UnitType, actionIdx: number): Soldier
   if (unitType === 'ming_cavalry') {
     const period = (Math.PI * 2) / 10.5;
     const frames: SoldierSnapshot[] = [];
-    for (let k = 0; k < 4; k++) {
-      frames.push(buildSnapshotForAnim(unitType, 'charge', (k / 4) * period, 1.25, false));
+    for (let k = 0; k < 3; k++) {
+      frames.push(buildSnapshotForAnim(unitType, 'charge', (k / 3) * period, 1.25, false));
     }
     return frames;
   }
@@ -405,6 +469,18 @@ export class InstancedArmyRenderer {
   private readonly initColor = new THREE.Color(1, 1, 1);
   private readonly initMat = new THREE.Matrix4();
 
+  // 脚底接地接触影 InstancedMesh（1 DrawCall，替代全军实时阴影贴图）
+  private readonly shadowTexture: THREE.CanvasTexture;
+  private readonly shadowMaterial: THREE.MeshBasicMaterial;
+  private readonly shadowGeo: THREE.PlaneGeometry;
+  private shadowMesh: THREE.InstancedMesh;
+  private shadowCapacity = INITIAL_SHADOW_CAPACITY;
+
+  // 视锥剔除缓存
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMatrix = new THREE.Matrix4();
+  private readonly cullSphere = new THREE.Sphere(new THREE.Vector3(), 14.0);
+
   // 平滑死亡倒地状态跟踪（按 soldier.id 追踪由活转死的 0.48-0.62s 倒地进度）
   private readonly seenAliveIds = new Set<string>();
   private readonly deathTimers = new Map<string, number>();
@@ -413,6 +489,10 @@ export class InstancedArmyRenderer {
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpAlignQuat = new THREE.Quaternion();
+  private readonly tmpYawQuat = new THREE.Quaternion();
+  private readonly tmpNormal = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpScale = new THREE.Vector3(1, 1, 1);
   private readonly tmpColor = new THREE.Color();
@@ -428,8 +508,33 @@ export class InstancedArmyRenderer {
       vertexColors: true,
       roughness: 1.0,
       metalness: 1.0,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     });
+
+    this.shadowTexture = createContactShadowTexture();
+    this.shadowGeo = new THREE.PlaneGeometry(1, 1);
+    this.shadowGeo.rotateX(-Math.PI / 2);
+    this.shadowMaterial = new THREE.MeshBasicMaterial({
+      map: this.shadowTexture,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.shadowMesh = new THREE.InstancedMesh(
+      this.shadowGeo,
+      this.shadowMaterial,
+      INITIAL_SHADOW_CAPACITY,
+    );
+    this.shadowMesh.name = 'army_contact_shadows';
+    this.shadowMesh.frustumCulled = false;
+    this.shadowMesh.renderOrder = 1;
+    this.shadowMesh.userData.excludeFromAO = true;
+    this.shadowMesh.setMatrixAt(0, this.initMat);
+    this.shadowMesh.count = 0;
+    this.group.add(this.shadowMesh);
     this.sharedMaterial.customProgramCacheKey = () => 'sarhu_army_pbr_v2';
     this.sharedMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.shaderUniforms.uTime;
@@ -632,6 +737,27 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     return newMesh;
   }
 
+  private growShadowMesh(minCapacity: number): THREE.InstancedMesh {
+    const oldMesh = this.shadowMesh;
+    const curCap = this.shadowCapacity;
+    const nextCap = Math.max(curCap * 2, minCapacity + 256);
+    const newMesh = new THREE.InstancedMesh(this.shadowGeo, this.shadowMaterial, nextCap);
+    newMesh.name = 'army_contact_shadows';
+    newMesh.frustumCulled = false;
+    newMesh.renderOrder = 1;
+    newMesh.userData.excludeFromAO = true;
+    (newMesh.instanceMatrix.array as Float32Array).set(
+      (oldMesh.instanceMatrix.array as Float32Array).subarray(0, curCap * 16),
+    );
+    newMesh.count = 0;
+    this.group.remove(oldMesh);
+    oldMesh.dispose();
+    this.shadowMesh = newMesh;
+    this.shadowCapacity = nextCap;
+    this.group.add(newMesh);
+    return newMesh;
+  }
+
   public resetTransientState(): void {
     this.seenAliveIds.clear();
     this.deathTimers.clear();
@@ -642,6 +768,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     for (let i = 0; i < this.buckets.length; i++) {
       this.buckets[i].castShadow = enabled;
     }
+    this.shadowMesh.visible = !enabled;
   }
 
   private setCyclicMorph(
@@ -674,23 +801,58 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
     hiddenSoldierId: string | null,
     dt = 0.016,
     timeSec = 0,
+    camera?: THREE.Camera,
   ): void {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     this.shaderUniforms.uTime.value = timeSec;
     this.bucketCounts.fill(0);
 
+    const doCull = camera !== undefined;
+    if (camera) {
+      camera.updateMatrixWorld();
+      this.projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+    }
+
+    let shadowWriteIdx = 0;
+
     for (let i = 0; i < soldiers.length; i++) {
       const s = soldiers[i];
       if (hiddenSoldierId !== null && s.id === hiddenSoldierId) continue;
 
+      const isDead = !s.alive || s.anim === 'dead';
+      const hash = (Math.imul(i + 1, 2654435761) >>> 0) & 0x7fffffff;
+      let deathDur = 1.0;
+
+      if (isDead) {
+        let cur = this.deathTimers.get(s.id);
+        if (cur === undefined) {
+          cur = this.seenAliveIds.has(s.id) ? 0 : 1.0;
+          this.deathTimers.set(s.id, cur);
+        } else {
+          const speedMult = 1 / (0.48 + (hash % 15) * 0.01);
+          cur = Math.min(1.0, cur + safeDt * speedMult);
+          this.deathTimers.set(s.id, cur);
+        }
+        deathDur = cur;
+      } else {
+        this.seenAliveIds.add(s.id);
+        this.deathTimers.delete(s.id);
+      }
+
+      if (doCull) {
+        this.cullSphere.center.set(s.x, s.y + 1.0, s.z);
+        if (!this.frustum.intersectsSphere(this.cullSphere)) {
+          continue;
+        }
+      }
+
       const uIdx = unitTypeToIndex(s.unitType);
       const isCav = uIdx === 3 || uIdx === 6;
       const ranged = isRangedUnit(s.unitType);
-      const hash = (Math.imul(i + 1, 2654435761) >>> 0) & 0x7fffffff;
       const hash2 = (Math.imul(hash ^ 0x9e3779b9, 2246822519) >>> 0) & 0x7fffffff;
 
       const equipVariant = hash & 1;
-      const isDead = !s.alive || s.anim === 'dead';
       const isRout = s.anim === 'rout';
 
       const jitterSpan = isDead || isRout ? (isCav ? 0.32 : 0.44) : isCav ? 0.16 : 0.24;
@@ -715,22 +877,13 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
 
       if (isDead) {
         instPhase = 0;
-        let deathDur = this.deathTimers.get(s.id);
-        if (deathDur === undefined) {
-          deathDur = this.seenAliveIds.has(s.id) ? 0 : 1.0;
-          this.deathTimers.set(s.id, deathDur);
-        } else {
-          const speedMult = 1 / (0.48 + (hash % 15) * 0.01);
-          deathDur = Math.min(1.0, deathDur + safeDt * speedMult);
-          this.deathTimers.set(s.id, deathDur);
-        }
-
         const ease = 1 - Math.pow(1 - deathDur, 3);
         const normal = sampleTerrainNormal(jx, jz);
-        const forwardSlope = Math.atan2(
+        const rawSlope = Math.atan2(
           normal.x * Math.sin(facing) + normal.z * Math.cos(facing),
           normal.y,
         );
+        const forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
         const rollSign = (hash & 2) === 0 ? 1 : -1;
         const targetPitch = isCav ? 0 : ((hash & 4) === 0 ? 1.44 : -1.42) + forwardSlope * 0.82;
         const targetRoll = isCav ? rollSign * 1.48 : rollSign * (0.16 + (hash2 % 12) * 0.02);
@@ -743,14 +896,12 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
         this.tmpColor.setRGB(deadTint, deadTint * 0.96, deadTint * 0.92);
         actionIdx = 0;
       } else {
-        this.seenAliveIds.add(s.id);
-        this.deathTimers.delete(s.id);
-
+        const recoil = Math.max(0, Math.min(1, s.hitRecoil ?? 0));
         this.tmpPos.set(jx, jy, jz);
-        this.tmpEuler.set(0, facing, 0, 'YXZ');
+        this.tmpEuler.set(-recoil * 0.34, facing, 0, 'YXZ');
         this.tmpQuat.setFromEuler(this.tmpEuler);
-        const tone = 0.96 + (hash % 9) * 0.01;
-        this.tmpColor.setRGB(tone, tone, tone);
+        const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
+        this.tmpColor.setRGB(tone, tone * (1 - recoil * 0.08), tone * (1 - recoil * 0.12));
 
         switch (s.anim) {
           case 'march':
@@ -807,7 +958,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
             mesh,
             writeIdx,
             morphCount,
-            8,
+            4,
             (s.animTime + phaseOffset) * speedScale,
             (Math.PI * 2) / freq,
           );
@@ -816,7 +967,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
             mesh,
             writeIdx,
             morphCount,
-            4,
+            3,
             s.animTime + phaseOffset,
             (Math.PI * 2) / 5.8,
           );
@@ -826,7 +977,7 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
               mesh,
               writeIdx,
               morphCount,
-              4,
+              3,
               s.animTime + phaseOffset,
               (Math.PI * 2) / 10.5,
             );
@@ -850,6 +1001,23 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
       }
 
       this.bucketCounts[bIdx] = writeIdx + 1;
+
+      if (!this.castShadowEnabled && (!isDead || deathDur < 0.85)) {
+        const normal = sampleTerrainNormal(jx, jz);
+        this.tmpNormal.set(normal.x, normal.y, normal.z).normalize();
+        this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNormal);
+        this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facing);
+        this.tmpQuat.multiplyQuaternions(this.tmpAlignQuat, this.tmpYawQuat);
+        this.tmpPos.set(jx, jy + 0.055, jz);
+        this.tmpScale.set(isCav ? 1.35 : 0.92, 1, isCav ? 1.9 : 0.92);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        const sm =
+          shadowWriteIdx >= this.shadowCapacity
+            ? this.growShadowMesh(shadowWriteIdx + 1)
+            : this.shadowMesh;
+        sm.setMatrixAt(shadowWriteIdx, this.tmpMat);
+        shadowWriteIdx++;
+      }
     }
 
     for (let b = 0; b < BUCKET_COUNT; b++) {
@@ -857,11 +1025,28 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
       const mesh = this.buckets[b];
       mesh.count = count;
       if (count > 0) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, count * 16);
         mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        this.bucketInstAttrs[b].needsUpdate = true;
+        if (mesh.instanceColor) {
+          mesh.instanceColor.clearUpdateRanges();
+          mesh.instanceColor.addUpdateRange(0, count * 3);
+          mesh.instanceColor.needsUpdate = true;
+        }
+        const pAttr = this.bucketInstAttrs[b];
+        pAttr.clearUpdateRanges();
+        pAttr.addUpdateRange(0, count * 4);
+        pAttr.needsUpdate = true;
         if (mesh.morphTexture) mesh.morphTexture.needsUpdate = true;
       }
+    }
+
+    this.shadowMesh.visible = !this.castShadowEnabled && shadowWriteIdx > 0;
+    this.shadowMesh.count = shadowWriteIdx;
+    if (shadowWriteIdx > 0) {
+      this.shadowMesh.instanceMatrix.clearUpdateRanges();
+      this.shadowMesh.instanceMatrix.addUpdateRange(0, shadowWriteIdx * 16);
+      this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -870,6 +1055,10 @@ metalnessFactor = clamp(vRoughMetal.y, 0.0, 0.96);`,
       mesh.geometry.dispose();
       mesh.dispose();
     }
+    this.shadowMesh.dispose();
+    this.shadowGeo.dispose();
+    this.shadowMaterial.dispose();
+    this.shadowTexture.dispose();
     this.detailTexture.dispose();
     this.sharedMaterial.dispose();
   }

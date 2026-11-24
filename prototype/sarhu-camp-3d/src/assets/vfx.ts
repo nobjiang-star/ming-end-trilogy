@@ -1,13 +1,19 @@
 /**
- * 模块：vfx（ADR-021 / ADR-022 360x360 大战场特效、骑兵雪尘、飘雪黄沙、世界战旗标与拉阵预览线）
- * 严格遵循零每帧材质创建与对象池复用，确保 2400 人大战场 WebGL2 长期运行无 GC 抖动。
+ * 模块：vfx（ADR-021 / ADR-029 GPU 合批战场特效、合批羽箭与轨迹、雪地倒伏痕迹、指令脉冲环与世界战旗）
+ * 严格遵循零每帧材质创建与全合批 InstancedMesh / InstancedBufferGeometry 复用：
+ *  - 羽箭与尾迹：1 个合并 InstancedMesh（360 上限）+ 1 个 LineSegments 轨迹合批
+ *  - 烟尘/闪光/火花/飘雪黄沙：2 个 GPU Billboard InstancedBufferGeometry 池（普通 704 / 加法 240）
+ *  - 雪地倒伏痕迹：1 个 InstancedMesh（320 上限，泥雪灰褐印记，严禁血雾红浆）
+ *  - 指令脉冲环：1 个 InstancedBufferGeometry（16 上限）
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   WORLD,
   isOnJilinCliff,
   sampleSnowMask,
   sampleTerrainHeight,
+  sampleTerrainNormal,
   type BattleEvent,
   type OrderState,
   type SimulationState,
@@ -16,43 +22,85 @@ import {
 } from '../shared/contracts';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
-type ParticleKind = 'smoke' | 'dust' | 'flash' | 'spark';
+type NormalParticleKind = 'smoke' | 'dust';
+type AdditiveParticleKind = 'flash' | 'spark';
 
-interface PooledParticle {
+export type CommandPulseKind = 'move' | 'attack' | 'hold' | 'withdraw';
+
+interface PooledNormalParticle {
   active: boolean;
-  sprite: THREE.Sprite;
-  kind: ParticleKind;
-  age: number;
-  life: number;
+  kind: NormalParticleKind;
+  x: number;
+  y: number;
+  z: number;
   vx: number;
   vy: number;
   vz: number;
+  age: number;
+  life: number;
   startScale: number;
   endScale: number;
   peakOpacity: number;
+  rot: number;
   spin: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+interface PooledAdditiveParticle {
+  active: boolean;
+  kind: AdditiveParticleKind;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  startScale: number;
+  endScale: number;
+  peakOpacity: number;
+  rot: number;
+  spin: number;
+  r: number;
+  g: number;
+  b: number;
 }
 
 interface PooledArrow {
   active: boolean;
-  group: THREE.Group;
-  trailLine: THREE.Line;
-  trailPositions: Float32Array;
+  planted: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
-  planted: boolean;
   age: number;
   maxAge: number;
+  matrix: THREE.Matrix4;
 }
 
 interface AmbientFlake {
-  sprite: THREE.Sprite;
   offX: number;
   offY: number;
   offZ: number;
   fallSpeed: number;
   swayPhase: number;
   baseScale: number;
+  rot: number;
+}
+
+interface CommandPulseEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  life: number;
+  startScale: number;
+  endScale: number;
+  r: number;
+  g: number;
+  b: number;
 }
 
 interface SquadVisualOverlay {
@@ -74,6 +122,32 @@ interface SquadVisualOverlay {
   bannerGroup: THREE.Group;
   bannerMat: THREE.MeshStandardMaterial;
   flagMat: THREE.MeshStandardMaterial;
+}
+
+interface BillboardPool {
+  mesh: THREE.Mesh;
+  geo: THREE.InstancedBufferGeometry;
+  mat: THREE.ShaderMaterial;
+  capacity: number;
+  posScaleAttr: THREE.InstancedBufferAttribute;
+  colorAlphaAttr: THREE.InstancedBufferAttribute;
+  rotAttr: THREE.InstancedBufferAttribute;
+}
+
+const MAX_COMBAT_NORMAL = 640;
+const SNOW_SAND_COUNT = 64;
+const MAX_NORMAL_POOL = MAX_COMBAT_NORMAL + SNOW_SAND_COUNT; // 704
+const MAX_ADDITIVE_POOL = 240;
+const MAX_ARROWS = 360;
+const MAX_STAINS = 320;
+const MAX_PULSES = 16;
+
+const RING_SEGMENTS = 36;
+const FRONT_ARC_STEPS = 18;
+const CMD_STEPS = 16;
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
 }
 
 function buildSwallowtailFlagGeometry(
@@ -119,12 +193,194 @@ function buildSwallowtailFlagGeometry(
   return geo;
 }
 
-const MAX_PARTICLES = 220;
-const MAX_ARROWS = 120;
-const SNOW_SAND_COUNT = 64;
-const RING_SEGMENTS = 36;
-const FRONT_ARC_STEPS = 18;
-const CMD_STEPS = 16;
+function buildMergedArrowGeometry(): THREE.BufferGeometry {
+  const col = new THREE.Color();
+  const prepPart = (raw: THREE.BufferGeometry, hex: number): THREE.BufferGeometry => {
+    const nonIdx = raw.index ? raw.toNonIndexed() : raw.clone();
+    raw.dispose();
+    if (!nonIdx.attributes.normal) {
+      nonIdx.computeVertexNormals();
+    }
+    for (const key of Object.keys(nonIdx.attributes)) {
+      if (key !== 'position' && key !== 'normal') {
+        nonIdx.deleteAttribute(key);
+      }
+    }
+    const count = nonIdx.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    col.setHex(hex);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return nonIdx;
+  };
+
+  const shaft = new THREE.CylinderGeometry(0.008, 0.009, 0.86, 5);
+  shaft.rotateX(Math.PI / 2);
+
+  const tip = new THREE.ConeGeometry(0.017, 0.08, 4);
+  tip.rotateX(Math.PI / 2);
+  tip.translate(0, 0, 0.45);
+
+  const fletch = new THREE.ConeGeometry(0.032, 0.14, 3, 1, true);
+  fletch.rotateX(-Math.PI / 2);
+  fletch.translate(0, 0, -0.35);
+
+  const parts = [
+    prepPart(shaft, 0x8b6742),
+    prepPart(tip, 0x62676d),
+    prepPart(fletch, 0xd9d2c3),
+  ];
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge instanced arrow geometry.');
+  }
+  return merged;
+}
+
+function buildSnowStainTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const blobs = [
+      { x: 0.5, y: 0.5, r: 0.36, a: 0.56 },
+      { x: 0.4, y: 0.45, r: 0.24, a: 0.44 },
+      { x: 0.61, y: 0.54, r: 0.22, a: 0.42 },
+      { x: 0.47, y: 0.62, r: 0.2, a: 0.36 },
+      { x: 0.56, y: 0.38, r: 0.18, a: 0.32 },
+    ];
+    for (const b of blobs) {
+      const cx = b.x * size;
+      const cy = b.y * size;
+      const rad = b.r * size;
+      const grad = ctx.createRadialGradient(cx, cy, rad * 0.08, cx, cy, rad);
+      grad.addColorStop(0, `rgba(68, 56, 46, ${b.a})`);
+      grad.addColorStop(0.55, `rgba(82, 70, 58, ${b.a * 0.48})`);
+      grad.addColorStop(1, 'rgba(90, 78, 66, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createBillboardPool(
+  name: string,
+  capacity: number,
+  map: THREE.Texture,
+  additive: boolean,
+): BillboardPool {
+  const base = new THREE.PlaneGeometry(1, 1);
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = base.index;
+  geo.attributes.position = base.attributes.position;
+  geo.attributes.uv = base.attributes.uv;
+  geo.instanceCount = 0;
+
+  const posScaleAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  const colorAlphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  const rotAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+  posScaleAttr.setUsage(THREE.DynamicDrawUsage);
+  colorAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+  rotAttr.setUsage(THREE.DynamicDrawUsage);
+
+  geo.setAttribute('aPosScale', posScaleAttr);
+  geo.setAttribute('aColorAlpha', colorAlphaAttr);
+  geo.setAttribute('aRot', rotAttr);
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    premultipliedAlpha: additive,
+    toneMapped: true,
+    vertexShader: /* glsl */ `
+      attribute vec4 aPosScale;
+      attribute vec4 aColorAlpha;
+      attribute float aRot;
+      varying vec2 vUv;
+      varying vec4 vColorAlpha;
+      void main() {
+        vUv = uv;
+        vColorAlpha = aColorAlpha;
+        float s = aPosScale.w;
+        if (s <= 0.0001 || aColorAlpha.a <= 0.0001) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float c = cos(aRot);
+        float sn = sin(aRot);
+        vec2 rotated = vec2(
+          position.x * c - position.y * sn,
+          position.x * sn + position.y * c
+        ) * s;
+        vec4 mvPos = modelViewMatrix * vec4(aPosScale.xyz, 1.0);
+        mvPos.xy += rotated;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: additive
+      ? /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying vec4 vColorAlpha;
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        float alpha = tex.a * vColorAlpha.a;
+        if (alpha < 0.003) discard;
+        gl_FragColor = vec4(tex.rgb * vColorAlpha.rgb * alpha, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+      : /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying vec4 vColorAlpha;
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        float alpha = tex.a * vColorAlpha.a;
+        if (alpha < 0.003) discard;
+        gl_FragColor = vec4(tex.rgb * vColorAlpha.rgb, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = name;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = additive ? 5 : 4;
+  mesh.userData.excludeFromAO = true;
+
+  return {
+    mesh,
+    geo,
+    mat,
+    capacity,
+    posScaleAttr,
+    colorAlphaAttr,
+    rotAttr,
+  };
+}
 
 function orderStateColor(order: OrderState, isMing: boolean): number {
   switch (order) {
@@ -144,23 +400,46 @@ export class BattleVfxManager {
   private readonly textures: AssetTextureSet;
   private readonly root = new THREE.Group();
 
-  private readonly particles: PooledParticle[] = [];
-  private particleCursor = 0;
+  // GPU Billboard 粒子合批池
+  private readonly normalPool: BillboardPool;
+  private readonly additivePool: BillboardPool;
+  private readonly normalParticles: PooledNormalParticle[] = [];
+  private normalCursor = 0;
+  private readonly additiveParticles: PooledAdditiveParticle[] = [];
+  private additiveCursor = 0;
+  private readonly flakes: AmbientFlake[] = [];
 
+  // 合批羽箭与尾迹
+  private readonly arrowGeo: THREE.BufferGeometry;
+  private readonly arrowMat: THREE.MeshStandardMaterial;
+  private readonly arrowMesh: THREE.InstancedMesh;
   private readonly arrows: PooledArrow[] = [];
   private arrowCursor = 0;
 
-  private readonly flakes: AmbientFlake[] = [];
-  private readonly squadOverlays = new Map<string, SquadVisualOverlay>();
+  private readonly trailPositions = new Float32Array(MAX_ARROWS * 6);
+  private readonly trailPosAttr: THREE.BufferAttribute;
+  private readonly trailGeo: THREE.BufferGeometry;
+  private readonly trailMat: THREE.LineBasicMaterial;
+  private readonly trailLines: THREE.LineSegments;
 
-  // 共享箭头几何与材质
-  private readonly arrowShaftGeo: THREE.BufferGeometry;
-  private readonly arrowFletchGeo: THREE.BufferGeometry;
-  private readonly arrowTipGeo: THREE.BufferGeometry;
-  private readonly arrowWoodMat: THREE.MeshStandardMaterial;
-  private readonly arrowFletchMat: THREE.MeshStandardMaterial;
-  private readonly arrowIronMat: THREE.MeshStandardMaterial;
-  private readonly arrowTrailMat: THREE.LineBasicMaterial;
+  // 雪地倒伏痕迹
+  private readonly stainGeo: THREE.PlaneGeometry;
+  private readonly stainTexture: THREE.CanvasTexture;
+  private readonly stainMat: THREE.MeshBasicMaterial;
+  private readonly stainMesh: THREE.InstancedMesh;
+  private stainCursor = 0;
+  private stainTotal = 0;
+
+  // 指令脉冲地面环
+  private readonly pulseGeo: THREE.InstancedBufferGeometry;
+  private readonly pulsePosScaleAttr: THREE.InstancedBufferAttribute;
+  private readonly pulseColorAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly pulseMat: THREE.ShaderMaterial;
+  private readonly pulseMesh: THREE.Mesh;
+  private readonly pulses: CommandPulseEntry[] = [];
+  private pulseCursor = 0;
+
+  private readonly squadOverlays = new Map<string, SquadVisualOverlay>();
 
   // 共享世界战旗几何与受光材质
   private readonly bannerPoleGeo: THREE.BufferGeometry;
@@ -183,7 +462,19 @@ export class BattleVfxManager {
   private clock = 0;
   private campfireTimer = 0;
   private campfireCursor = 0;
+
+  // 零分配临时演算对象
   private readonly lookScratch = new THREE.Vector3();
+  private readonly arrowDummy = new THREE.Object3D();
+  private readonly tmpCol = new THREE.Color();
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpNorm = new THREE.Vector3();
+  private readonly tmpAlignQuat = new THREE.Quaternion();
+  private readonly tmpYawQuat = new THREE.Quaternion();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpMat = new THREE.Matrix4();
 
   constructor(scene: THREE.Scene, textures?: AssetTextureSet) {
     this.scene = scene;
@@ -191,33 +482,203 @@ export class BattleVfxManager {
     this.root.name = 'battle_vfx_layer';
     this.scene.add(this.root);
 
-    this.arrowShaftGeo = new THREE.CylinderGeometry(0.008, 0.009, 0.86, 5);
-    this.arrowShaftGeo.rotateX(Math.PI / 2);
-    this.arrowTipGeo = new THREE.ConeGeometry(0.017, 0.08, 4);
-    this.arrowTipGeo.rotateX(Math.PI / 2);
-    this.arrowTipGeo.translate(0, 0, 0.45);
-    this.arrowFletchGeo = new THREE.ConeGeometry(0.032, 0.14, 3, 1, true);
-    this.arrowFletchGeo.rotateX(-Math.PI / 2);
-    this.arrowFletchGeo.translate(0, 0, -0.35);
+    // 1. GPU Billboard 粒子合批池
+    this.normalPool = createBillboardPool(
+      'vfx_billboard_normal',
+      MAX_NORMAL_POOL,
+      this.textures.smokeSprite,
+      false,
+    );
+    this.additivePool = createBillboardPool(
+      'vfx_billboard_additive',
+      MAX_ADDITIVE_POOL,
+      this.textures.glowSprite,
+      true,
+    );
+    this.root.add(this.normalPool.mesh, this.additivePool.mesh);
 
-    this.arrowWoodMat = new THREE.MeshStandardMaterial({ color: 0x8b6742, roughness: 0.85 });
-    this.arrowFletchMat = new THREE.MeshStandardMaterial({
-      color: 0xd9d2c3,
-      roughness: 0.9,
+    for (let i = 0; i < MAX_COMBAT_NORMAL; i++) {
+      this.normalParticles.push({
+        active: false,
+        kind: 'smoke',
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 1,
+        startScale: 1,
+        endScale: 2,
+        peakOpacity: 0.4,
+        rot: 0,
+        spin: 0,
+        r: 1,
+        g: 1,
+        b: 1,
+      });
+    }
+    for (let i = 0; i < MAX_ADDITIVE_POOL; i++) {
+      this.additiveParticles.push({
+        active: false,
+        kind: 'flash',
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.2,
+        startScale: 0.5,
+        endScale: 1,
+        peakOpacity: 0.85,
+        rot: 0,
+        spin: 0,
+        r: 1,
+        g: 0.8,
+        b: 0.4,
+      });
+    }
+    this.prewarmSnowAndSand();
+
+    // 2. 合批羽箭与轨迹
+    this.arrowGeo = buildMergedArrowGeometry();
+    this.arrowMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.18,
       side: THREE.DoubleSide,
     });
-    this.arrowIronMat = new THREE.MeshStandardMaterial({
-      color: 0x62676d,
-      metalness: 0.78,
-      roughness: 0.45,
-    });
-    this.arrowTrailMat = new THREE.LineBasicMaterial({
+    this.arrowMesh = new THREE.InstancedMesh(this.arrowGeo, this.arrowMat, MAX_ARROWS);
+    this.arrowMesh.name = 'vfx_arrows_instanced';
+    this.arrowMesh.frustumCulled = false;
+    this.arrowMesh.count = 0;
+    this.arrowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.root.add(this.arrowMesh);
+
+    for (let i = 0; i < MAX_ARROWS; i++) {
+      this.arrows.push({
+        active: false,
+        planted: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 8,
+        matrix: new THREE.Matrix4(),
+      });
+    }
+
+    this.trailGeo = new THREE.BufferGeometry();
+    this.trailPosAttr = new THREE.BufferAttribute(this.trailPositions, 3);
+    this.trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.trailGeo.setAttribute('position', this.trailPosAttr);
+    this.trailGeo.setDrawRange(0, 0);
+    this.trailMat = new THREE.LineBasicMaterial({
       color: 0xd8d3c8,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.3,
       depthWrite: false,
     });
+    this.trailLines = new THREE.LineSegments(this.trailGeo, this.trailMat);
+    this.trailLines.name = 'vfx_arrow_trails';
+    this.trailLines.frustumCulled = false;
+    this.trailLines.renderOrder = 4;
+    this.root.add(this.trailLines);
 
+    // 3. 雪地倒伏痕迹（泥雪灰褐印记，无血雾红浆）
+    this.stainGeo = new THREE.PlaneGeometry(1, 1);
+    this.stainGeo.rotateX(-Math.PI / 2);
+    this.stainTexture = buildSnowStainTexture();
+    this.stainMat = new THREE.MeshBasicMaterial({
+      map: this.stainTexture,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.stainMesh = new THREE.InstancedMesh(this.stainGeo, this.stainMat, MAX_STAINS);
+    this.stainMesh.name = 'vfx_snow_stains';
+    this.stainMesh.frustumCulled = false;
+    this.stainMesh.renderOrder = 2;
+    this.stainMesh.count = 0;
+    this.stainMesh.userData.excludeFromAO = true;
+    this.root.add(this.stainMesh);
+
+    // 4. 指令地面脉冲环
+    const baseRing = new THREE.RingGeometry(0.76, 1.0, 28);
+    baseRing.rotateX(-Math.PI / 2);
+    this.pulseGeo = new THREE.InstancedBufferGeometry();
+    this.pulseGeo.index = baseRing.index;
+    this.pulseGeo.attributes.position = baseRing.attributes.position;
+    this.pulseGeo.instanceCount = 0;
+
+    this.pulsePosScaleAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PULSES * 4), 4);
+    this.pulseColorAlphaAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_PULSES * 4),
+      4,
+    );
+    this.pulsePosScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pulseColorAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.pulseGeo.setAttribute('aPosScale', this.pulsePosScaleAttr);
+    this.pulseGeo.setAttribute('aColorAlpha', this.pulseColorAlphaAttr);
+
+    this.pulseMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: true,
+      vertexShader: /* glsl */ `
+        attribute vec4 aPosScale;
+        attribute vec4 aColorAlpha;
+        varying vec4 vColorAlpha;
+        void main() {
+          vColorAlpha = aColorAlpha;
+          vec3 worldCenter = aPosScale.xyz;
+          vec3 pos = vec3(
+            position.x * aPosScale.w + worldCenter.x,
+            position.y + worldCenter.y,
+            position.z * aPosScale.w + worldCenter.z
+          );
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec4 vColorAlpha;
+        void main() {
+          if (vColorAlpha.a < 0.005) discard;
+          gl_FragColor = vColorAlpha;
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    this.pulseMesh = new THREE.Mesh(this.pulseGeo, this.pulseMat);
+    this.pulseMesh.name = 'vfx_command_pulses';
+    this.pulseMesh.frustumCulled = false;
+    this.pulseMesh.renderOrder = 7;
+    this.pulseMesh.userData.excludeFromAO = true;
+    this.root.add(this.pulseMesh);
+
+    for (let i = 0; i < MAX_PULSES; i++) {
+      this.pulses.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        life: 0.6,
+        startScale: 0.8,
+        endScale: 3.6,
+        r: 1,
+        g: 0.85,
+        b: 0.45,
+      });
+    }
+
+    // 5. 世界空间编队战旗资源
     this.bannerPoleGeo = new THREE.CylinderGeometry(0.028, 0.036, 2.85, 6);
     this.bannerPoleGeo.translate(0, 1.425, 0);
     this.bannerTipGeo = new THREE.ConeGeometry(0.032, 0.12, 6);
@@ -234,12 +695,7 @@ export class BattleVfxManager {
       metalness: 0.86,
     });
 
-    // 预热粒子池、羽箭池、冬雪黄沙池
-    this.prewarmParticles();
-    this.prewarmArrows();
-    this.prewarmSnowAndSand();
-
-    // 右键拖拽拉阵预览
+    // 6. 右键拖拽拉阵地面预览
     const previewGeo = new THREE.BufferGeometry();
     previewGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 3), 3));
     const previewMat = new THREE.LineBasicMaterial({
@@ -276,92 +732,22 @@ export class BattleVfxManager {
     this.root.add(this.previewGroup);
   }
 
-  private prewarmParticles(): void {
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const mat = new THREE.SpriteMaterial({
-        map: this.textures.smokeSprite,
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      sprite.visible = false;
-      this.root.add(sprite);
-      this.particles.push({
-        active: false,
-        sprite,
-        kind: 'smoke',
-        age: 0,
-        life: 1,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        startScale: 1,
-        endScale: 2,
-        peakOpacity: 0.4,
-        spin: 0,
-      });
-    }
-  }
-
-  private prewarmArrows(): void {
-    for (let i = 0; i < MAX_ARROWS; i++) {
-      const group = new THREE.Group();
-      group.add(
-        new THREE.Mesh(this.arrowShaftGeo, this.arrowWoodMat),
-        new THREE.Mesh(this.arrowTipGeo, this.arrowIronMat),
-        new THREE.Mesh(this.arrowFletchGeo, this.arrowFletchMat),
-      );
-      group.visible = false;
-      this.root.add(group);
-
-      const trailPositions = new Float32Array(6);
-      const trailGeo = new THREE.BufferGeometry();
-      trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
-      const trailLine = new THREE.Line(trailGeo, this.arrowTrailMat);
-      trailLine.visible = false;
-      this.root.add(trailLine);
-
-      this.arrows.push({
-        active: false,
-        group,
-        trailLine,
-        trailPositions,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        planted: false,
-        age: 0,
-        maxAge: 8,
-      });
-    }
-  }
-
   private prewarmSnowAndSand(): void {
     for (let i = 0; i < SNOW_SAND_COUNT; i++) {
-      const mat = new THREE.SpriteMaterial({
-        map: this.textures.smokeSprite,
-        color: 0xe6edf4,
-        transparent: true,
-        opacity: 0.32,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      this.root.add(sprite);
       this.flakes.push({
-        sprite,
         offX: (Math.random() - 0.5) * 76,
         offY: Math.random() * 34,
         offZ: (Math.random() - 0.5) * 76,
         fallSpeed: 1.8 + Math.random() * 1.6,
         swayPhase: Math.random() * Math.PI * 2,
         baseScale: 0.16 + Math.random() * 0.14,
+        rot: Math.random() * Math.PI * 2,
       });
     }
   }
 
-  private spawnParticle(opts: {
-    kind: ParticleKind;
+  private spawnNormalParticle(opts: {
+    kind: NormalParticleKind;
     x: number;
     y: number;
     z: number;
@@ -373,33 +759,63 @@ export class BattleVfxManager {
     endScale: number;
     peakOpacity: number;
     color: number;
-    additive?: boolean;
   }): void {
-    const p = this.particles[this.particleCursor++ % this.particles.length];
-    const useGlow = opts.kind === 'flash' || opts.kind === 'spark';
-    const mat = p.sprite.material;
-    mat.map = useGlow ? this.textures.glowSprite : this.textures.smokeSprite;
-    mat.color.setHex(opts.color);
-    mat.blending = opts.additive ? THREE.AdditiveBlending : THREE.NormalBlending;
-    mat.opacity = 0;
-    mat.rotation = Math.random() * Math.PI * 2;
-
+    const p = this.normalParticles[this.normalCursor++ % this.normalParticles.length];
+    this.tmpCol.setHex(opts.color);
     p.active = true;
     p.kind = opts.kind;
-    p.age = 0;
-    p.life = opts.life;
+    p.x = opts.x;
+    p.y = opts.y;
+    p.z = opts.z;
     p.vx = opts.vx;
     p.vy = opts.vy;
     p.vz = opts.vz;
+    p.age = 0;
+    p.life = opts.life;
     p.startScale = opts.startScale;
     p.endScale = opts.endScale;
     p.peakOpacity = opts.peakOpacity;
+    p.rot = Math.random() * Math.PI * 2;
     p.spin = (Math.random() - 0.5) * (opts.kind === 'smoke' ? 0.45 : 0.8);
+    p.r = this.tmpCol.r;
+    p.g = this.tmpCol.g;
+    p.b = this.tmpCol.b;
+  }
 
-    p.sprite.position.set(opts.x, opts.y, opts.z);
-    p.sprite.scale.setScalar(opts.startScale);
-    p.sprite.renderOrder = useGlow ? 5 : 4;
-    p.sprite.visible = true;
+  private spawnAdditiveParticle(opts: {
+    kind: AdditiveParticleKind;
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+    startScale: number;
+    endScale: number;
+    peakOpacity: number;
+    color: number;
+  }): void {
+    const p = this.additiveParticles[this.additiveCursor++ % this.additiveParticles.length];
+    this.tmpCol.setHex(opts.color);
+    p.active = true;
+    p.kind = opts.kind;
+    p.x = opts.x;
+    p.y = opts.y;
+    p.z = opts.z;
+    p.vx = opts.vx;
+    p.vy = opts.vy;
+    p.vz = opts.vz;
+    p.age = 0;
+    p.life = opts.life;
+    p.startScale = opts.startScale;
+    p.endScale = opts.endScale;
+    p.peakOpacity = opts.peakOpacity;
+    p.rot = Math.random() * Math.PI * 2;
+    p.spin = (Math.random() - 0.5) * 0.8;
+    p.r = this.tmpCol.r;
+    p.g = this.tmpCol.g;
+    p.b = this.tmpCol.b;
   }
 
   private spawnMatchlockVolley(ev: BattleEvent): void {
@@ -411,43 +827,48 @@ export class BattleVfxManager {
     const perpX = -dirZ;
     const perpZ = dirX;
 
-    const shooters = Math.max(2, Math.min(8, ev.count ? Math.ceil(ev.count * 0.12) : 5));
-    for (let s = 0; s < shooters; s++) {
-      const lateral =
-        shooters > 1 ? (s / (shooters - 1) - 0.5) * Math.min(14.0, shooters * 1.8) : 0;
-      const ox = ev.x + perpX * lateral + (Math.random() - 0.5) * 1.2 + dirX * 0.7;
-      const oz = ev.z + perpZ * lateral + (Math.random() - 0.5) * 1.2 + dirZ * 0.7;
+    // 每次齐射喷出 20–32 团厚重白灰前装硝烟与枪口火光
+    const puffCount = clamp(Math.ceil((ev.count ?? 36) * 0.65), 20, 32);
+    const frontSpan = Math.min(18.0, Math.max(9.0, puffCount * 0.65));
+
+    for (let s = 0; s < puffCount; s++) {
+      const t = puffCount > 1 ? s / (puffCount - 1) - 0.5 : 0;
+      const lateral = t * frontSpan + (Math.random() - 0.5) * 1.4;
+      const depth = (Math.random() - 0.3) * 1.8;
+      const ox = ev.x + perpX * lateral + dirX * (0.65 + depth);
+      const oz = ev.z + perpZ * lateral + dirZ * (0.65 + depth);
       const oy = sampleTerrainHeight(ox, oz) + 1.38;
 
-      this.spawnParticle({
-        kind: 'flash',
-        x: ox + dirX * 0.35,
-        y: oy,
-        z: oz + dirZ * 0.35,
-        vx: dirX * 1.5,
-        vy: 0.15,
-        vz: dirZ * 1.5,
-        life: 0.1,
-        startScale: 0.45,
-        endScale: 0.9,
-        peakOpacity: 0.9,
-        color: 0xffb257,
-        additive: true,
-      });
+      if (s % 2 === 0 || s < 14) {
+        this.spawnAdditiveParticle({
+          kind: 'flash',
+          x: ox + dirX * 0.32,
+          y: oy,
+          z: oz + dirZ * 0.32,
+          vx: dirX * 1.8,
+          vy: 0.16,
+          vz: dirZ * 1.8,
+          life: 0.11,
+          startScale: 0.48,
+          endScale: 0.98,
+          peakOpacity: 0.92,
+          color: 0xffb257,
+        });
+      }
 
-      this.spawnParticle({
+      this.spawnNormalParticle({
         kind: 'smoke',
-        x: ox + dirX * 0.55,
-        y: oy + 0.1,
-        z: oz + dirZ * 0.55,
-        vx: dirX * 1.6 + 0.7,
-        vy: 0.52 + Math.random() * 0.4,
-        vz: dirZ * 1.6 + 0.5,
-        life: 4.5 + Math.random() * 2.2,
-        startScale: 0.8,
-        endScale: 3.6 + Math.random() * 1.4,
-        peakOpacity: 0.48,
-        color: Math.random() > 0.45 ? 0xe8e4dc : 0xd9d4ca,
+        x: ox + dirX * 0.5,
+        y: oy + 0.08 + Math.random() * 0.14,
+        z: oz + dirZ * 0.5,
+        vx: dirX * (1.5 + Math.random() * 0.6) + 0.65,
+        vy: 0.48 + Math.random() * 0.42,
+        vz: dirZ * (1.5 + Math.random() * 0.6) + 0.45,
+        life: 4.4 + Math.random() * 2.2,
+        startScale: 0.78 + Math.random() * 0.25,
+        endScale: 3.5 + Math.random() * 1.5,
+        peakOpacity: 0.46,
+        color: Math.random() > 0.42 ? 0xebe6de : 0xd9d4ca,
       });
     }
   }
@@ -455,20 +876,20 @@ export class BattleVfxManager {
   private spawnArrowVolley(ev: BattleEvent): void {
     const tx = ev.targetX ?? ev.x - 16;
     const tz = ev.targetZ ?? ev.z + 16;
-    const arrowCount = Math.max(5, Math.min(16, Math.ceil((ev.count ?? 20) * 0.18)));
+    const arrowCount = clamp(Math.ceil((ev.count ?? 40) * 0.45), 24, 48);
 
     for (let i = 0; i < arrowCount; i++) {
       const a = this.arrows[this.arrowCursor++ % this.arrows.length];
-      const sx = ev.x + (Math.random() - 0.5) * 10.5;
-      const sz = ev.z + (Math.random() - 0.5) * 8.5;
-      const sy = sampleTerrainHeight(sx, sz) + 1.6;
+      const sx = ev.x + (Math.random() - 0.5) * 12.0;
+      const sz = ev.z + (Math.random() - 0.5) * 9.5;
+      const sy = sampleTerrainHeight(sx, sz) + 1.58;
 
-      const ex = tx + (Math.random() - 0.5) * 11.5;
-      const ez = tz + (Math.random() - 0.5) * 11.5;
-      const ey = sampleTerrainHeight(ex, ez) + 0.35 + Math.random() * 0.5;
+      const ex = tx + (Math.random() - 0.5) * 13.0;
+      const ez = tz + (Math.random() - 0.5) * 13.0;
+      const ey = sampleTerrainHeight(ex, ez) + 0.3 + Math.random() * 0.45;
 
       const horizDist = Math.hypot(ex - sx, ez - sz);
-      const flightTime = Math.max(0.45, Math.min(1.55, horizDist / 26 + (Math.random() - 0.5) * 0.14));
+      const flightTime = clamp(horizDist / 26 + (Math.random() - 0.5) * 0.14, 0.45, 1.55);
       const gravity = 15.5;
       const vx = (ex - sx) / flightTime;
       const vz = (ez - sz) / flightTime;
@@ -477,18 +898,15 @@ export class BattleVfxManager {
       a.active = true;
       a.planted = false;
       a.age = 0;
-      a.maxAge = 8.5 + Math.random() * 2.5;
+      a.maxAge = 8.2 + Math.random() * 2.4;
       a.pos.set(sx, sy, sz);
       a.vel.set(vx, vy, vz);
-      a.group.position.copy(a.pos);
-      a.group.visible = true;
-      a.trailLine.visible = true;
-      a.trailPositions[0] = sx;
-      a.trailPositions[1] = sy;
-      a.trailPositions[2] = sz;
-      a.trailPositions[3] = sx;
-      a.trailPositions[4] = sy;
-      a.trailPositions[5] = sz;
+
+      this.arrowDummy.position.copy(a.pos);
+      this.lookScratch.copy(a.pos).add(a.vel);
+      this.arrowDummy.lookAt(this.lookScratch);
+      this.arrowDummy.updateMatrix();
+      a.matrix.copy(this.arrowDummy.matrix);
     }
   }
 
@@ -509,7 +927,7 @@ export class BattleVfxManager {
       const py = sampleTerrainHeight(px, pz) + 0.25;
       const snow = sampleSnowMask(px, pz);
       const col = snow > 0.45 ? 0xd9e2ea : 0x9c896d;
-      this.spawnParticle({
+      this.spawnNormalParticle({
         kind: 'dust',
         x: px,
         y: py,
@@ -529,7 +947,7 @@ export class BattleVfxManager {
   private spawnMeleeClash(ev: BattleEvent): void {
     const baseY = sampleTerrainHeight(ev.x, ev.z);
     for (let i = 0; i < 2; i++) {
-      this.spawnParticle({
+      this.spawnNormalParticle({
         kind: 'dust',
         x: ev.x + (Math.random() - 0.5) * 2.4,
         y: baseY + 0.35,
@@ -548,7 +966,7 @@ export class BattleVfxManager {
     for (let i = 0; i < 2; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 1.8 + Math.random() * 2.2;
-      this.spawnParticle({
+      this.spawnAdditiveParticle({
         kind: 'spark',
         x: ev.x + (Math.random() - 0.5) * 0.8,
         y: baseY + 1.15,
@@ -561,9 +979,78 @@ export class BattleVfxManager {
         endScale: 0.04,
         peakOpacity: 0.82,
         color: 0xffd796,
-        additive: true,
       });
     }
+  }
+
+  private spawnSnowStain(x: number, z: number): void {
+    const y = sampleTerrainHeight(x, z);
+    if (y < WORLD.waterLevel + 0.08) return;
+
+    const normal = sampleTerrainNormal(x, z);
+    this.tmpNorm.set(normal.x, normal.y, normal.z).normalize();
+    this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNorm);
+    this.tmpYawQuat.setFromAxisAngle(this.tmpUp, Math.random() * Math.PI * 2);
+    this.tmpQuat.multiplyQuaternions(this.tmpAlignQuat, this.tmpYawQuat);
+    this.tmpPos.set(x, y + 0.04, z);
+    const s = 0.85 + Math.random() * 0.6;
+    this.tmpScale.set(s, 1, s * (0.85 + Math.random() * 0.3));
+    this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+
+    const writeIdx = this.stainCursor++ % MAX_STAINS;
+    this.stainMesh.setMatrixAt(writeIdx, this.tmpMat);
+    this.stainTotal = Math.min(MAX_STAINS, this.stainTotal + 1);
+    this.stainMesh.count = this.stainTotal;
+    this.stainMesh.instanceMatrix.clearUpdateRanges();
+    this.stainMesh.instanceMatrix.addUpdateRange(writeIdx * 16, 16);
+    this.stainMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public spawnCommandPulse(x: number, z: number, kind: CommandPulseKind): void {
+    const p = this.pulses[this.pulseCursor++ % MAX_PULSES];
+    const hex =
+      kind === 'attack'
+        ? 0xeb5646
+        : kind === 'hold'
+          ? 0x7ae394
+          : kind === 'withdraw'
+            ? 0xedd088
+            : 0xf4cf6b;
+    this.tmpCol.setHex(hex);
+    p.active = true;
+    p.x = x;
+    p.y = sampleTerrainHeight(x, z) + 0.24;
+    p.z = z;
+    p.age = 0;
+    p.life = 0.6;
+    p.startScale = 0.8;
+    p.endScale = 3.6;
+    p.r = this.tmpCol.r;
+    p.g = this.tmpCol.g;
+    p.b = this.tmpCol.b;
+  }
+
+  public resetTransientState(): void {
+    for (const p of this.normalParticles) p.active = false;
+    for (const p of this.additiveParticles) p.active = false;
+    for (const a of this.arrows) a.active = false;
+    for (const p of this.pulses) p.active = false;
+    this.normalCursor = 0;
+    this.additiveCursor = 0;
+    this.arrowCursor = 0;
+    this.stainCursor = 0;
+    this.stainTotal = 0;
+    this.pulseCursor = 0;
+    this.campfireTimer = 0;
+    this.hoveredSquadId = null;
+
+    this.normalPool.geo.instanceCount = 0;
+    this.additivePool.geo.instanceCount = 0;
+    this.arrowMesh.count = 0;
+    this.trailGeo.setDrawRange(0, 0);
+    this.stainMesh.count = 0;
+    this.pulseGeo.instanceCount = 0;
+    this.previewGroup.visible = false;
   }
 
   public spawnFromEvents(events: BattleEvent[]): void {
@@ -572,6 +1059,7 @@ export class BattleVfxManager {
       else if (ev.type === 'arrow_volley') this.spawnArrowVolley(ev);
       else if (ev.type === 'melee_clash') this.spawnMeleeClash(ev);
       else if (ev.type === 'cavalry_charge') this.spawnCavalryChargeDust(ev);
+      else if (ev.type === 'soldier_down') this.spawnSnowStain(ev.x, ev.z);
     }
   }
 
@@ -658,7 +1146,12 @@ export class BattleVfxManager {
     );
     const selectLine = new THREE.Line(
       selectGeo,
-      new THREE.LineBasicMaterial({ color: 0xfaf7ef, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xfaf7ef,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      }),
     );
     selectLine.renderOrder = 6;
 
@@ -669,7 +1162,12 @@ export class BattleVfxManager {
     );
     const hoverLine = new THREE.Line(
       hoverGeo,
-      new THREE.LineBasicMaterial({ color: 0xf6cf68, transparent: true, opacity: 0.88, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xf6cf68,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      }),
     );
     hoverLine.renderOrder = 7;
 
@@ -680,7 +1178,12 @@ export class BattleVfxManager {
     );
     const frontArcLine = new THREE.Line(
       frontArcGeo,
-      new THREE.LineBasicMaterial({ color: 0x7ae394, transparent: true, opacity: 0.9, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0x7ae394,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
     );
     frontArcLine.renderOrder = 7;
 
@@ -691,7 +1194,12 @@ export class BattleVfxManager {
     );
     const rangeLine = new THREE.Line(
       rangeGeo,
-      new THREE.LineBasicMaterial({ color: 0xe6ad52, transparent: true, opacity: 0.45, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xe6ad52,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      }),
     );
     rangeLine.renderOrder = 4;
 
@@ -702,7 +1210,12 @@ export class BattleVfxManager {
     );
     const orderLine = new THREE.Line(
       orderGeo,
-      new THREE.LineBasicMaterial({ color: 0xc9ab6e, transparent: true, opacity: 0.42, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xc9ab6e,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      }),
     );
     orderLine.renderOrder = 5;
 
@@ -713,7 +1226,12 @@ export class BattleVfxManager {
     );
     const cmdLine = new THREE.Line(
       cmdLineGeo,
-      new THREE.LineBasicMaterial({ color: 0xf4ecd8, transparent: true, opacity: 0.72, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xf4ecd8,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      }),
     );
     cmdLine.renderOrder = 6;
 
@@ -721,7 +1239,12 @@ export class BattleVfxManager {
     cmdArrowGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
     const cmdArrow = new THREE.Line(
       cmdArrowGeo,
-      new THREE.LineBasicMaterial({ color: 0xf4ecd8, transparent: true, opacity: 0.85, depthWrite: false }),
+      new THREE.LineBasicMaterial({
+        color: 0xf4ecd8,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      }),
     );
     cmdArrow.renderOrder = 6;
 
@@ -772,7 +1295,16 @@ transformed.y -= fx * fx * 0.055;`,
     const bannerMat = flagMat;
     bannerGroup.add(pole, tip, flag);
 
-    group.add(orderLine, rangeLine, selectLine, hoverLine, frontArcLine, cmdLine, cmdArrow, bannerGroup);
+    group.add(
+      orderLine,
+      rangeLine,
+      selectLine,
+      hoverLine,
+      frontArcLine,
+      cmdLine,
+      cmdArrow,
+      bannerGroup,
+    );
     this.root.add(group);
 
     const overlay: SquadVisualOverlay = {
@@ -874,7 +1406,6 @@ transformed.y -= fx * fx * 0.055;`,
         );
       }
 
-      // 悬停高亮框（友军金 / 敌军朱红）
       const isHovered = this.hoveredSquadId === sq.id;
       ov.hoverLine.visible = isHovered;
       if (isHovered) {
@@ -892,7 +1423,6 @@ transformed.y -= fx * fx * 0.055;`,
         );
       }
 
-      // 正面朝向防线弧 / 四面圆阵 360° 护盾环
       const showFront = isMing && sq.isVanguardPlayer && sq.selected && sq.orderState !== 'ROUTED';
       ov.frontArcLine.visible = showFront;
       if (showFront) {
@@ -917,7 +1447,6 @@ transformed.y -= fx * fx * 0.055;`,
         fPos.needsUpdate = true;
       }
 
-      // 火绳鸟铳 44m（吉林崖 +20% -> 52.8m）射程提示圈
       const showRange = isMing && sq.unitType === 'ming_matchlock' && sq.selected;
       ov.rangeLine.visible = showRange;
       if (showRange) {
@@ -925,7 +1454,6 @@ transformed.y -= fx * fx * 0.055;`,
         this.updateRingGeometry(ov.rangeGeo, sq.centerX, sq.centerZ, rangeR, rangeR, 0, 0.2);
       }
 
-      // 世界空间军旗跟随编队重心
       ov.bannerGroup.position.set(sq.centerX, sq.centerY + 0.4, sq.centerZ);
       ov.bannerGroup.rotation.y = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
       if (isMing) {
@@ -978,9 +1506,19 @@ transformed.y -= fx * fx * 0.055;`,
         const sideX = -dirZ * (wing * 0.65);
         const sideZ = dirX * (wing * 0.65);
         const arrowPos = ov.cmdArrowGeo.attributes.position as THREE.BufferAttribute;
-        arrowPos.setXYZ(0, backX + sideX, sampleTerrainHeight(backX + sideX, backZ + sideZ) + 0.28, backZ + sideZ);
+        arrowPos.setXYZ(
+          0,
+          backX + sideX,
+          sampleTerrainHeight(backX + sideX, backZ + sideZ) + 0.28,
+          backZ + sideZ,
+        );
         arrowPos.setXYZ(1, sq.targetX, sampleTerrainHeight(sq.targetX, sq.targetZ) + 0.28, sq.targetZ);
-        arrowPos.setXYZ(2, backX - sideX, sampleTerrainHeight(backX - sideX, backZ - sideZ) + 0.28, backZ - sideZ);
+        arrowPos.setXYZ(
+          2,
+          backX - sideX,
+          sampleTerrainHeight(backX - sideX, backZ - sideZ) + 0.28,
+          backZ - sideZ,
+        );
         arrowPos.needsUpdate = true;
       }
     }
@@ -996,7 +1534,7 @@ transformed.y -= fx * fx * 0.055;`,
     this.flagShaderUniforms.uTime.value = this.clock;
     this.flagShaderUniforms.uWind.value = 0.65 + state.windSandIntensity * 1.1;
 
-    // 0. 萨尔浒南岸大营篝火/陷落黑烟
+    // 0. 萨尔浒大营与先锋台地篝火/战火黑烟
     if (!state.paused) {
       this.campfireTimer += safeDt;
       if (this.campfireTimer >= 0.45) {
@@ -1008,7 +1546,7 @@ transformed.y -= fx * fx * 0.055;`,
         ];
         const sp = spots[this.campfireCursor++ % spots.length];
         const darkBurn = state.nightTorchIntensity > 0.3 ? 0x4b433a : 0xb2b6bc;
-        this.spawnParticle({
+        this.spawnNormalParticle({
           kind: 'smoke',
           x: sp.x + (Math.random() - 0.5) * 1.2,
           y: sampleTerrainHeight(sp.x, sp.z) + 0.65,
@@ -1025,14 +1563,18 @@ transformed.y -= fx * fx * 0.055;`,
       }
     }
 
-    // 1. 粒子更新
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
+    // 1. 普通粒子合批池（硝烟 + 尘土 + 飘雪/黄沙）
+    const normPS = this.normalPool.posScaleAttr.array as Float32Array;
+    const normCA = this.normalPool.colorAlphaAttr.array as Float32Array;
+    const normRot = this.normalPool.rotAttr.array as Float32Array;
+    let normWrite = 0;
+
+    for (let i = 0; i < this.normalParticles.length; i++) {
+      const p = this.normalParticles[i];
       if (!p.active) continue;
       p.age += safeDt;
       if (p.age >= p.life) {
         p.active = false;
-        p.sprite.visible = false;
         continue;
       }
 
@@ -1041,81 +1583,42 @@ transformed.y -= fx * fx * 0.055;`,
         p.vx += (1.1 + state.windSandIntensity * 3.5 - p.vx) * safeDt * 0.7;
         p.vz += (0.8 + state.windSandIntensity * 1.8 - p.vz) * safeDt * 0.7;
         p.vy *= 1 - safeDt * 0.35;
-      } else if (p.kind === 'dust') {
+      } else {
         p.vx *= 1 - safeDt * 1.1;
         p.vz *= 1 - safeDt * 1.1;
         p.vy *= 1 - safeDt * 0.8;
-      } else if (p.kind === 'spark') {
-        p.vy -= 9.8 * safeDt;
       }
 
-      p.sprite.position.x += p.vx * safeDt;
-      p.sprite.position.y += p.vy * safeDt;
-      p.sprite.position.z += p.vz * safeDt;
+      p.x += p.vx * safeDt;
+      p.y += p.vy * safeDt;
+      p.z += p.vz * safeDt;
+      p.rot += p.spin * safeDt;
 
       const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, Math.pow(t, 0.65));
-      p.sprite.scale.setScalar(scale);
+      const fadeIn = Math.min(1, t / 0.14);
+      const fadeOut = Math.pow(1 - t, 1.35);
+      const alpha = p.peakOpacity * fadeIn * fadeOut;
 
-      const mat = p.sprite.material;
-      mat.rotation += p.spin * safeDt;
-      if (p.kind === 'flash' || p.kind === 'spark') {
-        mat.opacity = p.peakOpacity * (1 - t) * (1 - t);
-      } else {
-        const fadeIn = Math.min(1, t / 0.14);
-        const fadeOut = Math.pow(1 - t, 1.35);
-        mat.opacity = p.peakOpacity * fadeIn * fadeOut;
-      }
+      const i4 = normWrite * 4;
+      normPS[i4] = p.x;
+      normPS[i4 + 1] = p.y;
+      normPS[i4 + 2] = p.z;
+      normPS[i4 + 3] = scale;
+
+      normCA[i4] = p.r;
+      normCA[i4 + 1] = p.g;
+      normCA[i4 + 2] = p.b;
+      normCA[i4 + 3] = alpha;
+
+      normRot[normWrite] = p.rot;
+      normWrite++;
     }
 
-    // 2. 飞矢池更新
-    const gravity = 15.5;
-    for (let i = 0; i < this.arrows.length; i++) {
-      const a = this.arrows[i];
-      if (!a.active) continue;
-      a.age += safeDt;
-      if (a.age >= a.maxAge) {
-        a.active = false;
-        a.group.visible = false;
-        a.trailLine.visible = false;
-        continue;
-      }
-
-      if (!a.planted) {
-        const prevX = a.pos.x;
-        const prevY = a.pos.y;
-        const prevZ = a.pos.z;
-
-        a.vel.y -= gravity * safeDt;
-        a.pos.addScaledVector(a.vel, safeDt);
-        a.group.position.copy(a.pos);
-        this.lookScratch.copy(a.pos).add(a.vel);
-        a.group.lookAt(this.lookScratch);
-
-        const trailLen = 0.075;
-        a.trailPositions[0] = prevX - a.vel.x * trailLen;
-        a.trailPositions[1] = prevY - a.vel.y * trailLen;
-        a.trailPositions[2] = prevZ - a.vel.z * trailLen;
-        a.trailPositions[3] = a.pos.x;
-        a.trailPositions[4] = a.pos.y;
-        a.trailPositions[5] = a.pos.z;
-        (a.trailLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-
-        const groundY = sampleTerrainHeight(a.pos.x, a.pos.z);
-        if (a.pos.y <= groundY + 0.08) {
-          a.planted = true;
-          a.pos.y = groundY + 0.08;
-          a.group.position.copy(a.pos);
-          a.trailLine.visible = false;
-        }
-      }
-    }
-
-    // 3. 冬山飘雪 & 阶段四狂风起沙粒子跟随相机锚点
     if (camPos) {
       const sandWind = state.windSandIntensity;
       const windX = 1.6 + sandWind * 14.0;
       const windZ = 0.9 + sandWind * 6.5;
-      for (let i = 0; i < this.flakes.length; i++) {
+      for (let i = 0; i < this.flakes.length && normWrite < MAX_NORMAL_POOL; i++) {
         const f = this.flakes[i];
         f.offX += (windX + Math.sin(this.clock * 1.4 + f.swayPhase) * 0.5) * safeDt;
         f.offZ += (windZ + Math.cos(this.clock * 1.2 + f.swayPhase) * 0.5) * safeDt;
@@ -1126,27 +1629,230 @@ transformed.y -= fx * fx * 0.055;`,
         if (f.offZ > 38) f.offZ -= 76;
         if (f.offZ < -38) f.offZ += 76;
 
-        f.sprite.position.set(
-          camPos.x + f.offX,
-          Math.max(WORLD.waterLevel + 1, camPos.y - 16 + f.offY),
-          camPos.z + f.offZ,
-        );
         const isSandGrain = sandWind > 0.25 && (i & 1) === 0;
-        f.sprite.material.color.setHex(isSandGrain ? 0xc2a678 : 0xe4ecf4);
-        f.sprite.material.opacity = isSandGrain ? 0.35 + sandWind * 0.2 : 0.32;
-        f.sprite.scale.setScalar(f.baseScale * (isSandGrain ? 1.8 : 1.0));
+        this.tmpCol.setHex(isSandGrain ? 0xc2a678 : 0xe4ecf4);
+        const i4 = normWrite * 4;
+        normPS[i4] = camPos.x + f.offX;
+        normPS[i4 + 1] = Math.max(WORLD.waterLevel + 1, camPos.y - 16 + f.offY);
+        normPS[i4 + 2] = camPos.z + f.offZ;
+        normPS[i4 + 3] = f.baseScale * (isSandGrain ? 1.8 : 1.0);
+
+        normCA[i4] = this.tmpCol.r;
+        normCA[i4 + 1] = this.tmpCol.g;
+        normCA[i4 + 2] = this.tmpCol.b;
+        normCA[i4 + 3] = isSandGrain ? 0.35 + sandWind * 0.2 : 0.32;
+
+        normRot[normWrite] = f.rot;
+        normWrite++;
       }
     }
 
-    // 4. 更新全部编队战术环、指挥箭头与世界军旗
+    this.normalPool.geo.instanceCount = normWrite;
+    if (normWrite > 0) {
+      this.normalPool.posScaleAttr.clearUpdateRanges();
+      this.normalPool.posScaleAttr.addUpdateRange(0, normWrite * 4);
+      this.normalPool.posScaleAttr.needsUpdate = true;
+
+      this.normalPool.colorAlphaAttr.clearUpdateRanges();
+      this.normalPool.colorAlphaAttr.addUpdateRange(0, normWrite * 4);
+      this.normalPool.colorAlphaAttr.needsUpdate = true;
+
+      this.normalPool.rotAttr.clearUpdateRanges();
+      this.normalPool.rotAttr.addUpdateRange(0, normWrite);
+      this.normalPool.rotAttr.needsUpdate = true;
+    }
+
+    // 2. 加法粒子合批池（火铳闪光 + 兵刃火花）
+    const addPS = this.additivePool.posScaleAttr.array as Float32Array;
+    const addCA = this.additivePool.colorAlphaAttr.array as Float32Array;
+    const addRot = this.additivePool.rotAttr.array as Float32Array;
+    let addWrite = 0;
+
+    for (let i = 0; i < this.additiveParticles.length; i++) {
+      const p = this.additiveParticles[i];
+      if (!p.active) continue;
+      p.age += safeDt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+
+      const t = p.age / p.life;
+      if (p.kind === 'spark') {
+        p.vy -= 9.8 * safeDt;
+      }
+      p.x += p.vx * safeDt;
+      p.y += p.vy * safeDt;
+      p.z += p.vz * safeDt;
+      p.rot += p.spin * safeDt;
+
+      const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, Math.pow(t, 0.65));
+      const alpha = p.peakOpacity * (1 - t) * (1 - t);
+
+      const i4 = addWrite * 4;
+      addPS[i4] = p.x;
+      addPS[i4 + 1] = p.y;
+      addPS[i4 + 2] = p.z;
+      addPS[i4 + 3] = scale;
+
+      addCA[i4] = p.r;
+      addCA[i4 + 1] = p.g;
+      addCA[i4 + 2] = p.b;
+      addCA[i4 + 3] = alpha;
+
+      addRot[addWrite] = p.rot;
+      addWrite++;
+    }
+
+    this.additivePool.geo.instanceCount = addWrite;
+    if (addWrite > 0) {
+      this.additivePool.posScaleAttr.clearUpdateRanges();
+      this.additivePool.posScaleAttr.addUpdateRange(0, addWrite * 4);
+      this.additivePool.posScaleAttr.needsUpdate = true;
+
+      this.additivePool.colorAlphaAttr.clearUpdateRanges();
+      this.additivePool.colorAlphaAttr.addUpdateRange(0, addWrite * 4);
+      this.additivePool.colorAlphaAttr.needsUpdate = true;
+
+      this.additivePool.rotAttr.clearUpdateRanges();
+      this.additivePool.rotAttr.addUpdateRange(0, addWrite);
+      this.additivePool.rotAttr.needsUpdate = true;
+    }
+
+    // 3. 合批羽箭与尾迹
+    const gravity = 15.5;
+    let arrowWrite = 0;
+    let trailVertCount = 0;
+
+    for (let i = 0; i < this.arrows.length; i++) {
+      const a = this.arrows[i];
+      if (!a.active) continue;
+      a.age += safeDt;
+      if (a.age >= a.maxAge) {
+        a.active = false;
+        continue;
+      }
+
+      if (!a.planted) {
+        const prevX = a.pos.x;
+        const prevY = a.pos.y;
+        const prevZ = a.pos.z;
+
+        a.vel.y -= gravity * safeDt;
+        a.pos.addScaledVector(a.vel, safeDt);
+
+        const groundY = sampleTerrainHeight(a.pos.x, a.pos.z);
+        if (a.pos.y <= groundY + 0.08) {
+          a.planted = true;
+          a.pos.y = groundY + 0.08;
+        }
+
+        this.arrowDummy.position.copy(a.pos);
+        this.lookScratch.copy(a.pos).add(a.vel);
+        this.arrowDummy.lookAt(this.lookScratch);
+        this.arrowDummy.updateMatrix();
+        a.matrix.copy(this.arrowDummy.matrix);
+
+        if (!a.planted) {
+          const trailLen = 0.075;
+          const base = trailVertCount * 3;
+          this.trailPositions[base] = prevX - a.vel.x * trailLen;
+          this.trailPositions[base + 1] = prevY - a.vel.y * trailLen;
+          this.trailPositions[base + 2] = prevZ - a.vel.z * trailLen;
+          this.trailPositions[base + 3] = a.pos.x;
+          this.trailPositions[base + 4] = a.pos.y;
+          this.trailPositions[base + 5] = a.pos.z;
+          trailVertCount += 2;
+        }
+      }
+
+      this.arrowMesh.setMatrixAt(arrowWrite, a.matrix);
+      arrowWrite++;
+    }
+
+    this.arrowMesh.count = arrowWrite;
+    if (arrowWrite > 0) {
+      this.arrowMesh.instanceMatrix.clearUpdateRanges();
+      this.arrowMesh.instanceMatrix.addUpdateRange(0, arrowWrite * 16);
+      this.arrowMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    this.trailGeo.setDrawRange(0, trailVertCount);
+    if (trailVertCount > 0) {
+      this.trailPosAttr.clearUpdateRanges();
+      this.trailPosAttr.addUpdateRange(0, trailVertCount * 3);
+      this.trailPosAttr.needsUpdate = true;
+    }
+
+    // 4. 指令地面脉冲环
+    const pulsePS = this.pulsePosScaleAttr.array as Float32Array;
+    const pulseCA = this.pulseColorAlphaAttr.array as Float32Array;
+    let pulseWrite = 0;
+
+    for (let i = 0; i < this.pulses.length; i++) {
+      const p = this.pulses[i];
+      if (!p.active) continue;
+      p.age += safeDt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+
+      const t = p.age / p.life;
+      const ease = 1 - Math.pow(1 - t, 2.2);
+      const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, ease);
+      const alpha = (1 - t) * (1 - t) * 0.92;
+
+      const i4 = pulseWrite * 4;
+      pulsePS[i4] = p.x;
+      pulsePS[i4 + 1] = p.y;
+      pulsePS[i4 + 2] = p.z;
+      pulsePS[i4 + 3] = scale;
+
+      pulseCA[i4] = p.r;
+      pulseCA[i4 + 1] = p.g;
+      pulseCA[i4 + 2] = p.b;
+      pulseCA[i4 + 3] = alpha;
+      pulseWrite++;
+    }
+
+    this.pulseGeo.instanceCount = pulseWrite;
+    if (pulseWrite > 0) {
+      this.pulsePosScaleAttr.clearUpdateRanges();
+      this.pulsePosScaleAttr.addUpdateRange(0, pulseWrite * 4);
+      this.pulsePosScaleAttr.needsUpdate = true;
+
+      this.pulseColorAlphaAttr.clearUpdateRanges();
+      this.pulseColorAlphaAttr.addUpdateRange(0, pulseWrite * 4);
+      this.pulseColorAlphaAttr.needsUpdate = true;
+    }
+
+    // 5. 更新全部编队战术环、指挥箭头与世界军旗
     this.updateSquadOverlays(state.squads);
   }
 
   public dispose(): void {
     this.scene.remove(this.root);
-    for (const p of this.particles) p.sprite.material.dispose();
-    for (const a of this.arrows) a.trailLine.geometry.dispose();
-    for (const f of this.flakes) f.sprite.material.dispose();
+
+    this.normalPool.geo.dispose();
+    this.normalPool.mat.dispose();
+    this.additivePool.geo.dispose();
+    this.additivePool.mat.dispose();
+
+    this.arrowGeo.dispose();
+    this.arrowMat.dispose();
+    this.arrowMesh.dispose();
+    this.trailGeo.dispose();
+    this.trailMat.dispose();
+
+    this.stainGeo.dispose();
+    this.stainTexture.dispose();
+    this.stainMat.dispose();
+    this.stainMesh.dispose();
+
+    this.pulseGeo.dispose();
+    this.pulseMat.dispose();
+
     for (const ov of this.squadOverlays.values()) {
       ov.selectGeo.dispose();
       ov.hoverGeo.dispose();
@@ -1165,18 +1871,13 @@ transformed.y -= fx * fx * 0.055;`,
       ov.flagMat.dispose();
     }
     this.squadOverlays.clear();
-    this.arrowShaftGeo.dispose();
-    this.arrowFletchGeo.dispose();
-    this.arrowTipGeo.dispose();
-    this.arrowWoodMat.dispose();
-    this.arrowFletchMat.dispose();
-    this.arrowIronMat.dispose();
-    this.arrowTrailMat.dispose();
+
     this.bannerPoleGeo.dispose();
     this.bannerTipGeo.dispose();
     this.bannerFlagGeo.dispose();
     this.bannerPoleMat.dispose();
     this.bannerTipMat.dispose();
+
     this.previewLine.geometry.dispose();
     this.previewFootprintLine.geometry.dispose();
     for (const pa of this.previewArrows) pa.geometry.dispose();

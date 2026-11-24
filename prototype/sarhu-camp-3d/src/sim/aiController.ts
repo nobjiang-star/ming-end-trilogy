@@ -100,8 +100,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '正白旗 · 吉林崖西坡弓营',
     unitType: 'laterjin_archer',
     count: 90,
-    spawnX: 92,
-    spawnZ: -32,
+    spawnX: 96,
+    spawnZ: -24,
     facing: -1.45,
     role: 'front_harass',
     activationDelaySec: 0,
@@ -124,8 +124,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶黄旗 · 浑河渡口铁骑',
     unitType: 'laterjin_cavalry',
     count: 80,
-    spawnX: 78,
-    spawnZ: -44,
+    spawnX: 88,
+    spawnZ: -28,
     facing: -1.8,
     role: 'flank_envelop',
     activationDelaySec: 3,
@@ -176,10 +176,10 @@ interface ScheduledReinforcement {
   spec: JinSquadSpawnSpec;
 }
 
-/** 第 2 波（推进至吉林崖半山腰/20s 触发东路二旗援军 +320 @ 1.0）与第 3 波（45s 六旗扑萨尔浒 +320 @ 1.0），总计 1,160 */
-const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
+/** 第 2 波（破敌前哨/推进吉林崖/45s 触发东路二旗援军 +320 @ 1.0）与第 3 波（85s 六旗扑萨尔浒 +320 @ 1.0），总计 1,160 */
+export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
   {
-    triggerTimeSec: 20,
+    triggerTimeSec: 45,
     triggerOnJilin: true,
     waveIndex: 2,
     spec: {
@@ -188,7 +188,7 @@ const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       unitType: 'laterjin_archer',
       count: 160,
       spawnX: 144,
-      spawnZ: -38,
+      spawnZ: -28,
       facing: -1.6,
       role: 'north_pressure',
       activationDelaySec: 0,
@@ -196,7 +196,7 @@ const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 20,
+    triggerTimeSec: 45,
     triggerOnJilin: true,
     waveIndex: 2,
     spec: {
@@ -213,7 +213,7 @@ const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 45,
+    triggerTimeSec: 85,
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
@@ -229,7 +229,7 @@ const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 45,
+    triggerTimeSec: 85,
     waveIndex: 3,
     spec: {
       id: 'jin-arch-4',
@@ -289,11 +289,14 @@ export class LaterJinAIController {
     timeSec: number,
     squads: readonly AiSquadView[],
     jilinTriggered = false,
+    forceWave3 = false,
   ): AiUpdateResult {
     const newSpawns: JinSquadSpawnSpec[] = [];
 
     for (const wave of REINFORCEMENT_WAVES) {
-      const fired = wave.triggerOnJilin ? jilinTriggered : timeSec >= wave.triggerTimeSec;
+      const fired = wave.triggerOnJilin
+        ? jilinTriggered || forceWave3
+        : timeSec >= wave.triggerTimeSec || forceWave3;
       if (fired && !this.spawnedReinforcementIds.has(wave.spec.id)) {
         this.spawnedReinforcementIds.add(wave.spec.id);
         if (wave.waveIndex > this.currentWaveIndex) {

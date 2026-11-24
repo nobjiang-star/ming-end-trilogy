@@ -199,6 +199,7 @@ function buildHunSuziRiverAndIceFloes(
 ): {
   group: THREE.Group;
   waterMat: THREE.MeshStandardMaterial;
+  waterBump: THREE.Texture;
   floeMesh: THREE.InstancedMesh;
   floes: IceFloeEntry[];
 } {
@@ -208,10 +209,18 @@ function buildHunSuziRiverAndIceFloes(
   const waterGeo = new THREE.PlaneGeometry(WORLD.size + 18, WORLD.size + 18, 4, 4);
   waterGeo.rotateX(-Math.PI / 2);
 
+  const waterBump = textures.terrainBump.clone();
+  waterBump.wrapS = THREE.RepeatWrapping;
+  waterBump.wrapT = THREE.RepeatWrapping;
+  waterBump.repeat.set(18, 18);
+  waterBump.needsUpdate = true;
+
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x456072,
-    roughness: 0.22,
-    metalness: 0.2,
+    color: 0x3b5568,
+    bumpMap: waterBump,
+    bumpScale: 0.16,
+    roughness: 0.58,
+    metalness: 0.06,
     transparent: true,
     opacity: 0.88,
   });
@@ -251,7 +260,7 @@ function buildHunSuziRiverAndIceFloes(
   floeMesh.receiveShadow = true;
   group.add(floeMesh);
 
-  return { group, waterMat, floeMesh, floes };
+  return { group, waterMat, waterBump, floeMesh, floes };
 }
 
 /** 3. 浑河南岸萨尔浒山大营木栅、帐幕与苏子河界藩山吉林崖要塞墙 */
@@ -260,11 +269,13 @@ function buildPalisadesAndCampProps(
   rng: () => number,
 ): {
   group: THREE.Group;
-  banners: { geo: THREE.PlaneGeometry; basePos: Float32Array; phase: number }[];
+  flagUniforms: {
+    uFlagTime: { value: number };
+    uFlagWind: { value: number };
+  };
 } {
   const group = new THREE.Group();
   group.name = 'camps_palisades_and_forts';
-  const banners: { geo: THREE.PlaneGeometry; basePos: Float32Array; phase: number }[] = [];
 
   const logPts = [
     new THREE.Vector2(0.14, -0.35),
@@ -493,7 +504,39 @@ function buildPalisadesAndCampProps(
   tentInst.instanceMatrix.needsUpdate = true;
   group.add(tentInst);
 
-  // E. 明军（萨尔浒营 + 杜松先锋台地）与后金八旗（吉林崖）飘扬主旗
+  // E. 明军（萨尔浒营 + 杜松先锋台地）与后金八旗（吉林崖）飘扬主旗（GPU 顶点波浪，零每帧法线重算）
+  const flagUniforms = {
+    uFlagTime: { value: 0 },
+    uFlagWind: { value: 0.5 },
+  };
+  const patchMainFlagMaterial = (mat: THREE.MeshStandardMaterial): void => {
+    mat.customProgramCacheKey = () => 'sarhu_main_flag_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uFlagTime = flagUniforms.uFlagTime;
+      shader.uniforms.uFlagWind = flagUniforms.uFlagWind;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aFlagPhase;
+uniform float uFlagTime;
+uniform float uFlagWind;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float flagFactor = clamp(transformed.x / 1.9, 0.0, 1.0);
+float flagSpeed = 4.6 + uFlagWind * 2.2;
+float flagAmp = 0.18 + uFlagWind * 0.10;
+float flagWave = sin(transformed.x * 3.1 - uFlagTime * flagSpeed + aFlagPhase) * flagAmp * flagFactor
+  + sin(transformed.x * 6.4 - uFlagTime * (flagSpeed * 1.55) + transformed.y * 1.9 + aFlagPhase) * (0.06 * flagFactor);
+float flagDroop = -0.1 * flagFactor * flagFactor + sin(uFlagTime * 3.1 + aFlagPhase) * (0.03 * flagFactor);
+transformed.y += flagDroop;
+transformed.z += flagWave;`,
+        );
+    };
+  };
+
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
   const mingFlagMat = new THREE.MeshStandardMaterial({
     color: 0xba3a2a,
@@ -504,6 +547,8 @@ function buildPalisadesAndCampProps(
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
+  patchMainFlagMaterial(mingFlagMat);
+
   const jinFlagMat = new THREE.MeshStandardMaterial({
     color: 0x4b7cb3,
     map: textures.canvasTent.map,
@@ -513,6 +558,7 @@ function buildPalisadesAndCampProps(
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
+  patchMainFlagMaterial(jinFlagMat);
 
   const bannerSpecs = [
     { x: WORLD.vanguardCenter.x - 4, z: WORLD.vanguardCenter.z - 2, rot: 0.3, phase: 0.0, mat: mingFlagMat },
@@ -533,7 +579,9 @@ function buildPalisadesAndCampProps(
 
     const flagGeo = new THREE.PlaneGeometry(1.9, 1.12, 12, 6);
     flagGeo.translate(0.95, 0, 0);
-    const basePos = new Float32Array((flagGeo.attributes.position as THREE.BufferAttribute).array);
+    const phaseArr = new Float32Array(flagGeo.attributes.position.count);
+    phaseArr.fill(b.phase);
+    flagGeo.setAttribute('aFlagPhase', new THREE.BufferAttribute(phaseArr, 1));
     const flagMesh = new THREE.Mesh(flagGeo, b.mat);
     flagMesh.position.set(0.04, 4.35, 0);
     flagMesh.rotation.y = b.rot;
@@ -541,11 +589,10 @@ function buildPalisadesAndCampProps(
     flagMesh.userData.excludeFromAO = true;
     holder.add(flagMesh);
 
-    banners.push({ geo: flagGeo, basePos, phase: b.phase });
     group.add(holder);
   }
 
-  return { group, banners };
+  return { group, flagUniforms };
 }
 
 /** 4. InstancedMesh 辽东林木（180 棵松树与早春枯木）+ 140 块山坡巨岩，Draw Call <= 10 */
@@ -1072,23 +1119,9 @@ export function buildBattlefieldEnvironment(
     }
     river.floeMesh.instanceMatrix.needsUpdate = true;
 
-    // 2. 军旗风摆
-    for (const b of camps.banners) {
-      const pos = b.geo.attributes.position as THREE.BufferAttribute;
-      const base = b.basePos;
-      for (let i = 0; i < pos.count; i++) {
-        const bx = base[i * 3];
-        const by = base[i * 3 + 1];
-        const factor = clamp01(bx / 1.9);
-        const wave =
-          Math.sin(bx * 3.1 - timeSec * 5.2 + b.phase) * 0.22 * factor +
-          Math.sin(bx * 6.4 - timeSec * 8.1 + by * 1.9 + b.phase) * 0.07 * factor;
-        const droop = -0.1 * factor * factor + Math.sin(timeSec * 3.1 + b.phase) * 0.03 * factor;
-        pos.setXYZ(i, bx, by + droop, wave);
-      }
-      pos.needsUpdate = true;
-      b.geo.computeVertexNormals();
-    }
+    // 2. GPU 主旗波浪 + 水面细波纹理漂移
+    river.waterBump.offset.set(timeSec * 0.015, timeSec * 0.012);
+    camps.flagUniforms.uFlagTime.value = timeSec;
 
     // 3. 火炬轻微摇曳
     if (torches.vanguardTorches[0]?.visible) {
@@ -1149,6 +1182,8 @@ export function buildBattlefieldEnvironment(
       (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.72);
     lights.setNightGradeMix?.(nightTorchIntensity);
 
+    camps.flagUniforms.uFlagWind.value = 0.45 + windSandIntensity * 0.95;
+
     const torchVisible = nightTorchIntensity > 0.05;
     for (const sp of torches.vanguardTorches) {
       sp.visible = torchVisible;
@@ -1164,6 +1199,7 @@ export function buildBattlefieldEnvironment(
 
   const dispose = (): void => {
     scene.remove(root);
+    river.waterBump.dispose();
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
         obj.geometry.dispose();

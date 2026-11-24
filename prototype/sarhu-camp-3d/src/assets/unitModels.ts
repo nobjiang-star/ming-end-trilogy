@@ -202,8 +202,14 @@ function enableShadow(obj: THREE.Object3D): void {
   });
 }
 
-/** 雕塑感人物头颅（颧骨、下颌、鼻梁、眉骨，非球体！） */
-function buildSculptedHeadGeometry(): THREE.BufferGeometry {
+/** 雕塑感人物头颅（颧骨、下颌、鼻梁、眉骨，非球体！army 档降面为低多边形椭球） */
+function buildSculptedHeadGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.SphereGeometry(0.1, 6, 4);
+    geo.scale(0.86, 1.15, 0.96);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const geo = new THREE.SphereGeometry(0.105, 22, 18);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();
@@ -266,9 +272,9 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
 }
 
 /** 解剖轮廓躯干（胸阔腰收 + 胸肌/背阔起伏，杜绝方盒/圆柱） */
-function buildAnatomicalTorsoGeometry(armoredBulk: number): THREE.BufferGeometry {
-  const rings = 12;
-  const segs = 20;
+function buildAnatomicalTorsoGeometry(armoredBulk: number, isArmy = false): THREE.BufferGeometry {
+  const rings = isArmy ? 2 : 12;
+  const segs = isArmy ? 6 : 20;
   const geo = new THREE.CylinderGeometry(1, 1, 0.5, segs, rings, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
 
@@ -318,7 +324,13 @@ function buildAnatomicalTorsoGeometry(armoredBulk: number): THREE.BufferGeometry
 }
 
 /** 雕塑战靴/布鞋脚部（带鞋底、足弓、圆润鞋头，底面精准 y=0） */
-function buildBootFootGeometry(): THREE.BufferGeometry {
+function buildBootFootGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.09, 0.09, 0.22);
+    geo.translate(0, 0.045, 0.045);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   // Side profile of foot (X = forward +Z length, Y = height)
   shape.moveTo(-0.068, 0.0);
@@ -351,7 +363,13 @@ function buildBootFootGeometry(): THREE.BufferGeometry {
 }
 
 /** 雕塑手掌（微握持姿态，非球体！） */
-function buildSculptedHandGeometry(): THREE.BufferGeometry {
+function buildSculptedHandGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.055, 0.085, 0.045);
+    geo.translate(0, -0.04, 0);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   shape.moveTo(-0.024, 0.0);
   shape.lineTo(0.024, 0.0);
@@ -374,8 +392,23 @@ function buildSculptedHandGeometry(): THREE.BufferGeometry {
 }
 
 /** 曲面甲裙片（四片分离贴身微外张，带弧度） */
-function buildTassetPanelGeometry(height: number, topR: number, botR: number, arc: number): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(topR, botR, height, 10, 4, true, -arc * 0.5, arc);
+function buildTassetPanelGeometry(
+  height: number,
+  topR: number,
+  botR: number,
+  arc: number,
+  isArmy = false,
+): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(
+    topR,
+    botR,
+    height,
+    isArmy ? 3 : 10,
+    isArmy ? 1 : 4,
+    true,
+    -arc * 0.5,
+    arc,
+  );
   // Shift pivot to top center so panel swings cleanly from waist
   geo.translate(0, -height * 0.5, 0);
   // Add slight thickness illusion by curving inward at top
@@ -388,91 +421,139 @@ function buildTassetPanelGeometry(height: number, topR: number, botR: number, ar
     pos.setXYZ(i, x * (1 + 0.05 * t), y, z * (1 + 0.06 * t));
   }
   geo.computeVertexNormals();
+  geo.userData.isThinSheet = true;
   return geo;
 }
 
 /** 曲面叠片肩甲（贴合三角肌外弧） */
-function buildPauldronGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.118, 16, 12, -Math.PI * 0.42, Math.PI * 0.84, 0.25, Math.PI * 0.56);
+function buildPauldronGeometry(isArmy = false): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(
+    0.118,
+    isArmy ? 4 : 16,
+    isArmy ? 3 : 12,
+    -Math.PI * 0.42,
+    Math.PI * 0.84,
+    0.25,
+    Math.PI * 0.56,
+  );
   geo.scale(0.88, 1.18, 1.06);
   geo.computeVertexNormals();
   return geo;
 }
 
 /** 明军长兵铁盔（带帽檐、盔顶与纵脊，LatheGeometry 24分段，对齐 T01） */
-function buildMingSpearHelmetGeometry(): THREE.BufferGeometry {
-  const pts = [
-    new THREE.Vector2(0.0, 0.198), // Finial tip
-    new THREE.Vector2(0.013, 0.19),
-    new THREE.Vector2(0.016, 0.178),
-    new THREE.Vector2(0.009, 0.168), // Finial neck
-    new THREE.Vector2(0.028, 0.162), // Finial base plate
-    new THREE.Vector2(0.068, 0.146),
-    new THREE.Vector2(0.102, 0.112),
-    new THREE.Vector2(0.117, 0.068),
-    new THREE.Vector2(0.121, 0.032), // Riveted brow band
-    new THREE.Vector2(0.128, 0.022), // Flared brim transition
-    new THREE.Vector2(0.156, 0.002), // Outer brim rim
-    new THREE.Vector2(0.154, -0.005),
-    new THREE.Vector2(0.114, 0.014), // Inner underside
-  ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+function buildMingSpearHelmetGeometry(isArmy = false): THREE.BufferGeometry {
+  const pts = isArmy
+    ? [
+        new THREE.Vector2(0.0, 0.192),
+        new THREE.Vector2(0.065, 0.142),
+        new THREE.Vector2(0.118, 0.064),
+        new THREE.Vector2(0.122, 0.028),
+        new THREE.Vector2(0.156, 0.002),
+      ]
+    : [
+        new THREE.Vector2(0.0, 0.198), // Finial tip
+        new THREE.Vector2(0.013, 0.19),
+        new THREE.Vector2(0.016, 0.178),
+        new THREE.Vector2(0.009, 0.168), // Finial neck
+        new THREE.Vector2(0.028, 0.162), // Finial base plate
+        new THREE.Vector2(0.068, 0.146),
+        new THREE.Vector2(0.102, 0.112),
+        new THREE.Vector2(0.117, 0.068),
+        new THREE.Vector2(0.121, 0.032), // Riveted brow band
+        new THREE.Vector2(0.128, 0.022), // Flared brim transition
+        new THREE.Vector2(0.156, 0.002), // Outer brim rim
+        new THREE.Vector2(0.154, -0.005),
+        new THREE.Vector2(0.114, 0.014), // Inner underside
+      ];
+  const geo = new THREE.LatheGeometry(pts, isArmy ? 6 : 24);
   geo.scale(0.95, 1.0, 1.04);
   geo.computeVertexNormals();
   return geo;
 }
 
 /** 明军长兵布面护颈/护耳垂帘（包裹后脑与双颊，留出正面脸孔） */
-function buildMingNeckFlapGeometry(): THREE.BufferGeometry {
+function buildMingNeckFlapGeometry(isArmy = false): THREE.BufferGeometry {
   // Open cylinder wrapping back & sides (facing +Z means open in front [-0.72, +0.72])
-  const geo = new THREE.CylinderGeometry(0.118, 0.148, 0.175, 18, 4, true, 0.68, Math.PI * 2 - 1.36);
+  const geo = new THREE.CylinderGeometry(
+    0.118,
+    0.148,
+    0.175,
+    isArmy ? 5 : 18,
+    isArmy ? 1 : 4,
+    true,
+    0.68,
+    Math.PI * 2 - 1.36,
+  );
   geo.translate(0, -0.072, -0.008);
   geo.computeVertexNormals();
+  geo.userData.isThinSheet = true;
   return geo;
 }
 
 /** 明军火绳枪手宽檐铁笠盔（LatheGeometry 24分段，对齐 T02） */
-function buildMingHatHelmetGeometry(): THREE.BufferGeometry {
-  const pts = [
-    new THREE.Vector2(0.0, 0.19),
-    new THREE.Vector2(0.014, 0.18),
-    new THREE.Vector2(0.01, 0.165),
-    new THREE.Vector2(0.032, 0.152),
-    new THREE.Vector2(0.078, 0.126),
-    new THREE.Vector2(0.112, 0.088),
-    new THREE.Vector2(0.132, 0.056),
-    new THREE.Vector2(0.178, 0.022), // Graceful concave wide brim
-    new THREE.Vector2(0.228, -0.006),
-    new THREE.Vector2(0.225, -0.013),
-    new THREE.Vector2(0.135, 0.034),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+function buildMingHatHelmetGeometry(isArmy = false): THREE.BufferGeometry {
+  const pts = isArmy
+    ? [
+        new THREE.Vector2(0.0, 0.188),
+        new THREE.Vector2(0.075, 0.124),
+        new THREE.Vector2(0.132, 0.056),
+        new THREE.Vector2(0.228, -0.008),
+        new THREE.Vector2(0.135, 0.034),
+      ]
+    : [
+        new THREE.Vector2(0.0, 0.19),
+        new THREE.Vector2(0.014, 0.18),
+        new THREE.Vector2(0.01, 0.165),
+        new THREE.Vector2(0.032, 0.152),
+        new THREE.Vector2(0.078, 0.126),
+        new THREE.Vector2(0.112, 0.088),
+        new THREE.Vector2(0.132, 0.056),
+        new THREE.Vector2(0.178, 0.022), // Graceful concave wide brim
+        new THREE.Vector2(0.228, -0.006),
+        new THREE.Vector2(0.225, -0.013),
+        new THREE.Vector2(0.135, 0.034),
+      ];
+  const geo = new THREE.LatheGeometry(pts, isArmy ? 7 : 24);
   geo.scale(0.98, 1.0, 1.02);
   geo.computeVertexNormals();
   return geo;
 }
 
 /** 后金圆顶尖铁盔（LatheGeometry 24分段，对齐 T03） */
-function buildJinHelmetGeometry(): THREE.BufferGeometry {
-  const pts = [
-    new THREE.Vector2(0.0, 0.218), // Plume socket top
-    new THREE.Vector2(0.016, 0.205),
-    new THREE.Vector2(0.022, 0.184),
-    new THREE.Vector2(0.054, 0.164),
-    new THREE.Vector2(0.092, 0.126),
-    new THREE.Vector2(0.114, 0.076),
-    new THREE.Vector2(0.121, 0.032),
-    new THREE.Vector2(0.126, 0.018), // Iron rim band
-    new THREE.Vector2(0.114, 0.015),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+function buildJinHelmetGeometry(isArmy = false): THREE.BufferGeometry {
+  const pts = isArmy
+    ? [
+        new THREE.Vector2(0.0, 0.215),
+        new THREE.Vector2(0.055, 0.162),
+        new THREE.Vector2(0.114, 0.078),
+        new THREE.Vector2(0.126, 0.018),
+      ]
+    : [
+        new THREE.Vector2(0.0, 0.218), // Plume socket top
+        new THREE.Vector2(0.016, 0.205),
+        new THREE.Vector2(0.022, 0.184),
+        new THREE.Vector2(0.054, 0.164),
+        new THREE.Vector2(0.092, 0.126),
+        new THREE.Vector2(0.114, 0.076),
+        new THREE.Vector2(0.121, 0.032),
+        new THREE.Vector2(0.126, 0.018), // Iron rim band
+        new THREE.Vector2(0.114, 0.015),
+      ];
+  const geo = new THREE.LatheGeometry(pts, isArmy ? 6 : 24);
   geo.scale(0.95, 1.0, 1.04);
   geo.computeVertexNormals();
   return geo;
 }
 
 /** 后金盔前眉庇 */
-function buildJinVisorGeometry(): THREE.BufferGeometry {
+function buildJinVisorGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.15, 0.014, 0.06);
+    geo.translate(0, -0.01, 0.02);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   shape.moveTo(-0.086, 0.0);
   shape.quadraticCurveTo(0, 0.058, 0.086, 0.0);
@@ -491,10 +572,20 @@ function buildJinVisorGeometry(): THREE.BufferGeometry {
 }
 
 /** 后金毛缘护耳垂帘（完整遮住后脑与双耳，绝无辫子！） */
-function buildJinFurFlapGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.118, 0.156, 0.21, 20, 5, true, 0.62, Math.PI * 2 - 1.24);
+function buildJinFurFlapGeometry(isArmy = false): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(
+    0.118,
+    0.156,
+    0.21,
+    isArmy ? 5 : 20,
+    isArmy ? 1 : 5,
+    true,
+    0.62,
+    Math.PI * 2 - 1.24,
+  );
   geo.translate(0, -0.088, -0.006);
   geo.computeVertexNormals();
+  geo.userData.isThinSheet = true;
   return geo;
 }
 
@@ -528,7 +619,13 @@ function buildSpearBladeGeometry(): THREE.BufferGeometry {
 }
 
 /** 明代鸟铳雕塑曲面木托（细长前护木 + 弯弧枪颈 + 贴腮枪托，对齐 T02） */
-function buildMatchlockStockGeometry(): THREE.BufferGeometry {
+function buildMatchlockStockGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.042, 0.068, 1.06);
+    geo.translate(0, -0.025, 0.22);
+    geo.computeVertexNormals();
+    return geo;
+  }
   // Side profile in XY, extruded along Z then rotated so barrel points +Z
   const shape = new THREE.Shape();
   // Buttplate back-bottom (-0.42, -0.105) -> top (-0.40, -0.015) -> curved wrist -> forend (+0.78)
@@ -556,7 +653,7 @@ function buildMatchlockStockGeometry(): THREE.BufferGeometry {
 }
 
 /** 后金反曲复合弓（TubeGeometry 沿 CatmullRomCurve3 弯出双反曲弓梢，对齐 T03） */
-function buildRecurveBowGeometry(): THREE.BufferGeometry {
+function buildRecurveBowGeometry(isArmy = false): THREE.BufferGeometry {
   // Local Y = vertical bow axis (-0.68..+0.68), +Z = forward (belly/back), -Z = string side
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.66, -0.095), // Lower siyah tip (recurves back forward at tip)
@@ -569,7 +666,13 @@ function buildRecurveBowGeometry(): THREE.BufferGeometry {
     new THREE.Vector3(0, 0.57, -0.155), // Upper knee
     new THREE.Vector3(0, 0.66, -0.095), // Upper siyah tip
   ]);
-  const geo = new THREE.TubeGeometry(curve, 36, 0.0125, 10, false);
+  const geo = new THREE.TubeGeometry(
+    curve,
+    isArmy ? 6 : 36,
+    isArmy ? 0.015 : 0.0125,
+    isArmy ? 3 : 10,
+    false,
+  );
   // Flatten cross-section subtly into authentic composite bow limb profile
   geo.scale(0.85, 1.0, 1.35);
   geo.computeVertexNormals();
@@ -577,7 +680,14 @@ function buildRecurveBowGeometry(): THREE.BufferGeometry {
 }
 
 /** 后金左臂弯曲腰刀鞘（TubeGeometry 沿微弯曲线，对齐 T03） */
-function buildScabbardGeometry(): THREE.BufferGeometry {
+function buildScabbardGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.CylinderGeometry(0.018, 0.014, 0.74, 5);
+    geo.translate(0, -0.37, -0.03);
+    geo.scale(0.65, 1.0, 1.4);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
     new THREE.Vector3(0, -0.25, -0.012),
@@ -591,7 +701,13 @@ function buildScabbardGeometry(): THREE.BufferGeometry {
 }
 
 /** 后金单刃弯曲腰刀刃（ExtrudeGeometry 优雅弧弯刀身） */
-function buildSaberBladeGeometry(): THREE.BufferGeometry {
+function buildSaberBladeGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.012, 0.72, 0.046);
+    geo.translate(0, 0.36, 0.015);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   shape.moveTo(0, 0);
   shape.quadraticCurveTo(0.016, 0.34, 0.068, 0.68); // Curved spine
@@ -615,7 +731,13 @@ function buildSaberBladeGeometry(): THREE.BufferGeometry {
 }
 
 /** 左臂多圈螺旋火绳（TubeGeometry 缠绕4.5圈，对齐 T02） */
-function buildMatchCoilGeometry(): THREE.BufferGeometry {
+function buildMatchCoilGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.TorusGeometry(0.065, 0.015, 4, 8);
+    geo.rotateX(Math.PI / 2);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const pts: THREE.Vector3[] = [];
   const turns = 4.5;
   const steps = 64;
@@ -633,25 +755,38 @@ function buildMatchCoilGeometry(): THREE.BufferGeometry {
 }
 
 /** 明军粗藤圆牌（弧形凸盾面，直径 ~0.72m，防矢利器） */
-function buildRoundShieldGeometry(segs: number): THREE.BufferGeometry {
-  const pts = [
-    new THREE.Vector2(0.0, 0.085),
-    new THREE.Vector2(0.09, 0.078),
-    new THREE.Vector2(0.20, 0.056),
-    new THREE.Vector2(0.32, 0.024),
-    new THREE.Vector2(0.365, 0.0),
-    new THREE.Vector2(0.348, -0.014),
-    new THREE.Vector2(0.18, 0.032),
-    new THREE.Vector2(0.0, 0.055),
-  ];
+function buildRoundShieldGeometry(segs: number, isArmy = false): THREE.BufferGeometry {
+  const pts = isArmy
+    ? [
+        new THREE.Vector2(0.0, 0.08),
+        new THREE.Vector2(0.22, 0.045),
+        new THREE.Vector2(0.365, 0.0),
+      ]
+    : [
+        new THREE.Vector2(0.0, 0.085),
+        new THREE.Vector2(0.09, 0.078),
+        new THREE.Vector2(0.2, 0.056),
+        new THREE.Vector2(0.32, 0.024),
+        new THREE.Vector2(0.365, 0.0),
+        new THREE.Vector2(0.348, -0.014),
+        new THREE.Vector2(0.18, 0.032),
+        new THREE.Vector2(0.0, 0.055),
+      ];
   const geo = new THREE.LatheGeometry(pts, segs);
   geo.rotateX(Math.PI / 2); // 凸面朝 +Z
   geo.computeVertexNormals();
+  geo.userData.isThinSheet = true;
   return geo;
 }
 
 /** 后金巴牙喇双手重刃长兵（斩马大刀/宽厚弯刃，明显区别于明军窄尖长枪） */
-function buildHeavyPoleBladeGeometry(): THREE.BufferGeometry {
+function buildHeavyPoleBladeGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.016, 0.66, 0.075);
+    geo.translate(0, 1.05, 0.01);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   shape.moveTo(-0.015, 0.0);
   shape.lineTo(0.022, 0.0);
@@ -712,7 +847,7 @@ function buildHorseBarrelGeometry(segR: number, segH: number): THREE.BufferGeome
 }
 
 /** 战马弯曲弓颈（起点枢轴 y=0,z=0，向 +Y/+Z 伸展） */
-function buildHorseNeckGeometry(seg: number): THREE.BufferGeometry {
+function buildHorseNeckGeometry(seg: number, isArmy = false): THREE.BufferGeometry {
   const pts: THREE.Vector3[] = [
     new THREE.Vector3(0, -0.05, -0.02),
     new THREE.Vector3(0, 0.22, 0.12),
@@ -720,7 +855,7 @@ function buildHorseNeckGeometry(seg: number): THREE.BufferGeometry {
     new THREE.Vector3(0, 0.64, 0.28),
   ];
   const curve = new THREE.CatmullRomCurve3(pts);
-  const geo = new THREE.TubeGeometry(curve, seg, 0.145, Math.max(6, seg >> 1), false);
+  const geo = new THREE.TubeGeometry(curve, seg, 0.145, isArmy ? 4 : Math.max(6, seg >> 1), false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
@@ -733,8 +868,8 @@ function buildHorseNeckGeometry(seg: number): THREE.BufferGeometry {
 }
 
 /** 战马雕塑长首（额宽吻窄） */
-function buildHorseHeadGeometry(seg: number): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.068, 0.125, 0.54, seg, 4, false);
+function buildHorseHeadGeometry(seg: number, isArmy = false): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.068, 0.125, 0.54, seg, isArmy ? 1 : 4, false);
   geo.scale(0.84, 1.0, 1.15);
   geo.rotateX(Math.PI * 0.66);
   geo.translate(0, -0.08, 0.16);
@@ -742,16 +877,32 @@ function buildHorseHeadGeometry(seg: number): THREE.BufferGeometry {
   return geo;
 }
 
-function buildHorseBlanketGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.375, 0.405, 0.66, 12, 2, true, -1.05, 2.1);
+function buildHorseBlanketGeometry(isArmy = false): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(
+    0.375,
+    0.405,
+    0.66,
+    isArmy ? 6 : 12,
+    isArmy ? 1 : 2,
+    true,
+    -1.05,
+    2.1,
+  );
   geo.rotateZ(Math.PI / 2);
   geo.rotateY(Math.PI / 2);
   geo.scale(1.0, 0.85, 1.0);
   geo.computeVertexNormals();
+  geo.userData.isThinSheet = true;
   return geo;
 }
 
-function buildHorseSaddleGeometry(): THREE.BufferGeometry {
+function buildHorseSaddleGeometry(isArmy = false): THREE.BufferGeometry {
+  if (isArmy) {
+    const geo = new THREE.BoxGeometry(0.36, 0.11, 0.46);
+    geo.translate(0, 0.04, 0);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const shape = new THREE.Shape();
   shape.moveTo(-0.26, 0.02);
   shape.lineTo(-0.22, 0.12);
@@ -778,74 +929,132 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   if (isArmy && cachedArmyGeos) return cachedArmyGeos;
   if (!isArmy && cachedHighGeos) return cachedHighGeos;
 
-  const sL = isArmy ? 8 : 16; // lathe/cyl segs
-  const sH = isArmy ? 10 : 22; // helmet segs
-  const sT = isArmy ? 10 : 20; // torso/ring segs
+  const sL = isArmy ? 5 : 16; // lathe/cyl segs
+  const sH = isArmy ? 6 : 22; // helmet/ring segs
+  const sT = isArmy ? 6 : 20; // torso/belt segs
 
-  const putteePts: THREE.Vector2[] = [
-    new THREE.Vector2(0.044, 0.0),
-    new THREE.Vector2(0.048, 0.05),
-    new THREE.Vector2(0.053, 0.11),
-    new THREE.Vector2(0.051, 0.15),
-    new THREE.Vector2(0.061, 0.22),
-    new THREE.Vector2(0.058, 0.26),
-    new THREE.Vector2(0.066, 0.32),
-    new THREE.Vector2(0.062, 0.36),
-    new THREE.Vector2(0.064, 0.4),
-  ];
-  const shinPuttee = new THREE.LatheGeometry(putteePts, sL);
-  shinPuttee.translate(0, -0.4, 0);
+  let shinPuttee: THREE.BufferGeometry;
+  let shinBoot: THREE.BufferGeometry;
+  let thigh: THREE.BufferGeometry;
+  let upperArm: THREE.BufferGeometry;
+  let forearm: THREE.BufferGeometry;
+  let pouch: THREE.BufferGeometry;
+  let quiverBody: THREE.BufferGeometry;
 
-  const bootPts: THREE.Vector2[] = [
-    new THREE.Vector2(0.049, 0.0),
-    new THREE.Vector2(0.052, 0.07),
-    new THREE.Vector2(0.063, 0.2),
-    new THREE.Vector2(0.071, 0.32),
-    new THREE.Vector2(0.079, 0.365),
-    new THREE.Vector2(0.068, 0.395),
-  ];
-  const shinBoot = new THREE.LatheGeometry(bootPts, sL);
-  shinBoot.translate(0, -0.4, 0);
+  if (isArmy) {
+    shinPuttee = new THREE.CylinderGeometry(0.064, 0.045, 0.4, 5, 1, true);
+    shinPuttee.translate(0, -0.2, 0);
 
-  const thighPts: THREE.Vector2[] = [
-    new THREE.Vector2(0.066, 0.0),
-    new THREE.Vector2(0.096, 0.065),
-    new THREE.Vector2(0.104, 0.15),
-    new THREE.Vector2(0.098, 0.28),
-    new THREE.Vector2(0.094, 0.41),
-  ];
-  const thigh = new THREE.LatheGeometry(thighPts, sL);
-  thigh.translate(0, -0.41, 0);
+    shinBoot = new THREE.CylinderGeometry(0.072, 0.05, 0.4, 5, 1, true);
+    shinBoot.translate(0, -0.2, 0);
 
-  const uArmPts: THREE.Vector2[] = [
-    new THREE.Vector2(0.052, 0.0),
-    new THREE.Vector2(0.064, 0.07),
-    new THREE.Vector2(0.068, 0.16),
-    new THREE.Vector2(0.062, 0.28),
-  ];
-  const upperArm = new THREE.LatheGeometry(uArmPts, sL);
-  upperArm.translate(0, -0.28, 0);
+    thigh = new THREE.CylinderGeometry(0.098, 0.068, 0.41, 5, 1, true);
+    thigh.translate(0, -0.205, 0);
 
-  const fArmPts: THREE.Vector2[] = [
-    new THREE.Vector2(0.036, 0.0),
-    new THREE.Vector2(0.044, 0.05),
-    new THREE.Vector2(0.051, 0.16),
-    new THREE.Vector2(0.054, 0.26),
-  ];
-  const forearm = new THREE.LatheGeometry(fArmPts, sL);
-  forearm.translate(0, -0.26, 0);
+    upperArm = new THREE.CylinderGeometry(0.064, 0.052, 0.28, 5, 1, true);
+    upperArm.translate(0, -0.14, 0);
 
-  const neck = new THREE.CylinderGeometry(0.053, 0.068, 0.11, sL);
+    forearm = new THREE.CylinderGeometry(0.054, 0.038, 0.26, 5, 1, true);
+    forearm.translate(0, -0.13, 0);
+
+    pouch = new THREE.BoxGeometry(0.08, 0.1, 0.04);
+    pouch.translate(0, -0.05, 0);
+
+    quiverBody = new THREE.CylinderGeometry(0.07, 0.04, 0.44, 5, 1);
+    quiverBody.translate(0, 0.22, 0);
+    quiverBody.scale(0.65, 1.0, 1.18);
+  } else {
+    const putteePts: THREE.Vector2[] = [
+      new THREE.Vector2(0.044, 0.0),
+      new THREE.Vector2(0.048, 0.05),
+      new THREE.Vector2(0.053, 0.11),
+      new THREE.Vector2(0.051, 0.15),
+      new THREE.Vector2(0.061, 0.22),
+      new THREE.Vector2(0.058, 0.26),
+      new THREE.Vector2(0.066, 0.32),
+      new THREE.Vector2(0.062, 0.36),
+      new THREE.Vector2(0.064, 0.4),
+    ];
+    shinPuttee = new THREE.LatheGeometry(putteePts, sL);
+    shinPuttee.translate(0, -0.4, 0);
+
+    const bootPts: THREE.Vector2[] = [
+      new THREE.Vector2(0.049, 0.0),
+      new THREE.Vector2(0.052, 0.07),
+      new THREE.Vector2(0.063, 0.2),
+      new THREE.Vector2(0.071, 0.32),
+      new THREE.Vector2(0.079, 0.365),
+      new THREE.Vector2(0.068, 0.395),
+    ];
+    shinBoot = new THREE.LatheGeometry(bootPts, sL);
+    shinBoot.translate(0, -0.4, 0);
+
+    const thighPts: THREE.Vector2[] = [
+      new THREE.Vector2(0.066, 0.0),
+      new THREE.Vector2(0.096, 0.065),
+      new THREE.Vector2(0.104, 0.15),
+      new THREE.Vector2(0.098, 0.28),
+      new THREE.Vector2(0.094, 0.41),
+    ];
+    thigh = new THREE.LatheGeometry(thighPts, sL);
+    thigh.translate(0, -0.41, 0);
+
+    const uArmPts: THREE.Vector2[] = [
+      new THREE.Vector2(0.052, 0.0),
+      new THREE.Vector2(0.064, 0.07),
+      new THREE.Vector2(0.068, 0.16),
+      new THREE.Vector2(0.062, 0.28),
+    ];
+    upperArm = new THREE.LatheGeometry(uArmPts, sL);
+    upperArm.translate(0, -0.28, 0);
+
+    const fArmPts: THREE.Vector2[] = [
+      new THREE.Vector2(0.036, 0.0),
+      new THREE.Vector2(0.044, 0.05),
+      new THREE.Vector2(0.051, 0.16),
+      new THREE.Vector2(0.054, 0.26),
+    ];
+    forearm = new THREE.LatheGeometry(fArmPts, sL);
+    forearm.translate(0, -0.26, 0);
+
+    const pouchShape = new THREE.Shape();
+    pouchShape.moveTo(-0.048, 0);
+    pouchShape.lineTo(0.048, 0);
+    pouchShape.quadraticCurveTo(0.058, -0.08, 0.042, -0.115);
+    pouchShape.quadraticCurveTo(0, -0.132, -0.042, -0.115);
+    pouchShape.quadraticCurveTo(-0.058, -0.08, -0.048, 0);
+    pouch = new THREE.ExtrudeGeometry(pouchShape, {
+      depth: 0.036,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 1,
+      curveSegments: 10,
+    });
+    pouch.translate(0, 0, -0.018);
+
+    const quiverPts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.042, 0.015),
+      new THREE.Vector2(0.054, 0.14),
+      new THREE.Vector2(0.064, 0.32),
+      new THREE.Vector2(0.072, 0.44),
+    ];
+    quiverBody = new THREE.LatheGeometry(quiverPts, sL);
+    quiverBody.scale(0.65, 1.0, 1.18);
+  }
+
+  const neck = new THREE.CylinderGeometry(0.053, 0.068, 0.11, sL, 1, isArmy);
   neck.translate(0, 0.04, 0);
 
-  const pelvisBase = new THREE.CylinderGeometry(0.155, 0.148, 0.14, sL);
+  const pelvisBase = new THREE.CylinderGeometry(0.155, 0.148, 0.14, sL, 1, isArmy);
   pelvisBase.scale(1.06, 1.0, 0.76);
 
-  const beltRing = new THREE.TorusGeometry(0.152, 0.025, isArmy ? 6 : 10, sT);
+  const beltRing = new THREE.TorusGeometry(0.152, 0.025, isArmy ? 3 : 10, sT);
   beltRing.rotateX(Math.PI / 2);
   beltRing.scale(1.08, 1.0, 0.78);
 
-  const chestMirror = new THREE.CylinderGeometry(0.078, 0.078, 0.016, isArmy ? 10 : 16);
+  const chestMirror = new THREE.CylinderGeometry(0.078, 0.078, 0.016, isArmy ? 6 : 16);
   chestMirror.rotateX(Math.PI / 2);
 
   const sashTailShape = new THREE.Shape();
@@ -864,30 +1073,20 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   });
   sashTail.translate(0, 0, -0.005);
 
-  const pouchShape = new THREE.Shape();
-  pouchShape.moveTo(-0.048, 0);
-  pouchShape.lineTo(0.048, 0);
-  pouchShape.quadraticCurveTo(0.058, -0.08, 0.042, -0.115);
-  pouchShape.quadraticCurveTo(0, -0.132, -0.042, -0.115);
-  pouchShape.quadraticCurveTo(-0.058, -0.08, -0.048, 0);
-  const pouch = new THREE.ExtrudeGeometry(pouchShape, {
-    depth: 0.036,
-    bevelEnabled: !isArmy,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
-    bevelSegments: 1,
-    curveSegments: isArmy ? 5 : 10,
-  });
-  pouch.translate(0, 0, -0.018);
-
-  const powderFlask = new THREE.SphereGeometry(0.048, isArmy ? 8 : 14, isArmy ? 6 : 10);
+  const powderFlask = new THREE.SphereGeometry(0.048, isArmy ? 6 : 14, isArmy ? 5 : 10);
   powderFlask.scale(1.0, 1.06, 0.74);
 
-  const jinFurTrim = new THREE.TorusGeometry(0.152, 0.017, isArmy ? 6 : 10, sH, Math.PI * 2 - 1.24);
+  const jinFurTrim = new THREE.TorusGeometry(
+    0.152,
+    0.017,
+    isArmy ? 3 : 10,
+    isArmy ? 5 : sH,
+    Math.PI * 2 - 1.24,
+  );
   jinFurTrim.rotateX(Math.PI / 2);
   jinFurTrim.rotateY(-Math.PI / 2 - 0.62);
 
-  const jinCollarRim = new THREE.TorusGeometry(0.088, 0.014, isArmy ? 5 : 8, isArmy ? 10 : 18);
+  const jinCollarRim = new THREE.TorusGeometry(0.088, 0.014, isArmy ? 3 : 8, isArmy ? 5 : 18);
   jinCollarRim.rotateX(Math.PI / 2);
 
   const jinPlumeCurve = new THREE.CatmullRomCurve3([
@@ -895,54 +1094,80 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     new THREE.Vector3(0, 0.255, -0.025),
     new THREE.Vector3(0, 0.21, -0.082),
   ]);
-  const jinPlume = new THREE.TubeGeometry(jinPlumeCurve, isArmy ? 6 : 12, 0.015, isArmy ? 5 : 8, false);
+  const jinPlume = new THREE.TubeGeometry(
+    jinPlumeCurve,
+    isArmy ? 3 : 12,
+    0.015,
+    isArmy ? 3 : 8,
+    false,
+  );
 
   const mingHatPlumeCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.185, 0),
     new THREE.Vector3(0, 0.195, -0.045),
     new THREE.Vector3(0, 0.115, -0.125),
   ]);
-  const mingHatPlume = new THREE.TubeGeometry(mingHatPlumeCurve, isArmy ? 6 : 12, 0.016, isArmy ? 5 : 8, false);
+  const mingHatPlume = new THREE.TubeGeometry(
+    mingHatPlumeCurve,
+    isArmy ? 3 : 12,
+    0.016,
+    isArmy ? 3 : 8,
+    false,
+  );
 
-  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.82, isArmy ? 6 : 12);
+  const spearShaft = new THREE.CylinderGeometry(0.013, 0.0165, 2.82, isArmy ? 4 : 12, 1, isArmy);
   spearShaft.translate(0, 0.36, 0);
 
-  const cavSpearShaft = new THREE.CylinderGeometry(0.014, 0.017, 2.32, isArmy ? 6 : 10);
+  const cavSpearShaft = new THREE.CylinderGeometry(0.014, 0.017, 2.32, isArmy ? 4 : 10, 1, isArmy);
   cavSpearShaft.translate(0, 0.28, 0);
 
-  const spearSocket = new THREE.CylinderGeometry(0.017, 0.0145, 0.11, isArmy ? 6 : 12);
+  const spearSocket = new THREE.CylinderGeometry(0.017, 0.0145, 0.11, isArmy ? 4 : 12, 1, isArmy);
   spearSocket.translate(0, 1.72, 0);
 
-  const spearTassel = new THREE.ConeGeometry(0.036, 0.11, isArmy ? 7 : 14, 1, true);
+  const spearTassel = new THREE.ConeGeometry(0.036, 0.11, isArmy ? 5 : 14, 1, true);
   spearTassel.translate(0, 1.64, 0);
 
-  const helmetFinial = new THREE.ConeGeometry(0.019, 0.052, isArmy ? 7 : 12);
+  const helmetFinial = new THREE.ConeGeometry(0.019, 0.052, isArmy ? 5 : 12);
   helmetFinial.translate(0, 0.024, 0);
 
-  const jinBrowBand = new THREE.TorusGeometry(0.116, 0.011, 5, isArmy ? 10 : 18, Math.PI * 1.15);
+  const jinBrowBand = new THREE.TorusGeometry(
+    0.116,
+    0.011,
+    isArmy ? 3 : 5,
+    isArmy ? 5 : 18,
+    Math.PI * 1.15,
+  );
   jinBrowBand.rotateX(Math.PI / 2);
   jinBrowBand.rotateY(-Math.PI * 0.575);
 
-  const shieldBody = buildRoundShieldGeometry(isArmy ? 14 : 24);
-  const shieldBoss = new THREE.SphereGeometry(0.072, isArmy ? 8 : 14, isArmy ? 5 : 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  const shieldBody = buildRoundShieldGeometry(isArmy ? 7 : 24, isArmy);
+  const shieldBoss = new THREE.SphereGeometry(
+    0.072,
+    isArmy ? 5 : 14,
+    isArmy ? 3 : 10,
+    0,
+    Math.PI * 2,
+    0,
+    Math.PI * 0.5,
+  );
   shieldBoss.rotateX(Math.PI / 2);
   shieldBoss.translate(0, 0, 0.07);
 
-  const heavyPoleShaft = new THREE.CylinderGeometry(0.016, 0.019, 1.45, isArmy ? 6 : 10);
+  const heavyPoleShaft = new THREE.CylinderGeometry(0.016, 0.019, 1.45, isArmy ? 4 : 10, 1, isArmy);
   heavyPoleShaft.translate(0, 0.08, 0);
 
-  const matchlockBarrel = new THREE.CylinderGeometry(0.0115, 0.0145, 1.06, isArmy ? 6 : 12);
+  const matchlockBarrel = new THREE.CylinderGeometry(0.0115, 0.0145, 1.06, isArmy ? 4 : 12, 1, isArmy);
   matchlockBarrel.rotateX(Math.PI / 2);
   matchlockBarrel.translate(0, 0.022, 0.44);
 
-  const matchlockRamrod = new THREE.CylinderGeometry(0.0042, 0.0042, 0.84, isArmy ? 5 : 8);
+  const matchlockRamrod = new THREE.CylinderGeometry(0.0042, 0.0042, 0.84, 5);
   matchlockRamrod.rotateX(Math.PI / 2);
   matchlockRamrod.translate(0, -0.006, 0.46);
 
   const matchlockLockplate = new THREE.BoxGeometry(0.008, 0.028, 0.145);
   matchlockLockplate.translate(-0.019, 0.006, 0.0);
 
-  const matchlockBand = new THREE.CylinderGeometry(0.016, 0.016, 0.014, isArmy ? 6 : 10);
+  const matchlockBand = new THREE.CylinderGeometry(0.016, 0.016, 0.014, isArmy ? 5 : 10);
   matchlockBand.rotateX(Math.PI / 2);
 
   const matchlockEmber = new THREE.SphereGeometry(0.0085, 6, 5);
@@ -958,14 +1183,20 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     ],
     true,
   );
-  const matchlockStrap = new THREE.TubeGeometry(strapCurve, isArmy ? 14 : 28, 0.011, isArmy ? 5 : 8, true);
+  const matchlockStrap = new THREE.TubeGeometry(
+    strapCurve,
+    isArmy ? 6 : 28,
+    0.011,
+    isArmy ? 3 : 8,
+    true,
+  );
 
   const serpCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.024, 0.004, -0.025),
     new THREE.Vector3(-0.031, 0.028, -0.005),
     new THREE.Vector3(-0.028, 0.044, 0.026),
   ]);
-  const matchlockSerpentine = new THREE.TubeGeometry(serpCurve, isArmy ? 6 : 12, 0.0045, 5, false);
+  const matchlockSerpentine = new THREE.TubeGeometry(serpCurve, isArmy ? 4 : 12, 0.0045, 5, false);
 
   const cordCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.026, -0.018, -0.08),
@@ -973,9 +1204,9 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     new THREE.Vector3(-0.028, 0.056, 0.035),
     new THREE.Vector3(-0.022, 0.045, 0.068),
   ]);
-  const matchlockCord = new THREE.TubeGeometry(cordCurve, isArmy ? 8 : 14, 0.0038, 5, false);
+  const matchlockCord = new THREE.TubeGeometry(cordCurve, isArmy ? 6 : 14, 0.0038, 5, false);
 
-  const arrowShaft = new THREE.CylinderGeometry(0.0038, 0.0042, 0.72, 6);
+  const arrowShaft = new THREE.CylinderGeometry(0.0038, 0.0042, 0.72, 5);
   arrowShaft.rotateX(Math.PI / 2);
   arrowShaft.translate(0, 0, 0.36);
 
@@ -987,35 +1218,31 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   arrowFletch.rotateX(-Math.PI / 2);
   arrowFletch.translate(0, 0, 0.06);
 
-  const quiverPts = [
-    new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.042, 0.015),
-    new THREE.Vector2(0.054, 0.14),
-    new THREE.Vector2(0.064, 0.32),
-    new THREE.Vector2(0.072, 0.44),
-  ];
-  const quiverBody = new THREE.LatheGeometry(quiverPts, sL);
-  quiverBody.scale(0.65, 1.0, 1.18);
-
-  const scabbardThroat = new THREE.CylinderGeometry(0.024, 0.024, 0.03, 8);
-  const saberGrip = new THREE.CylinderGeometry(0.012, 0.014, 0.15, 8);
+  const scabbardThroat = new THREE.CylinderGeometry(0.024, 0.024, 0.03, 6);
+  const saberGrip = new THREE.CylinderGeometry(0.012, 0.014, 0.15, isArmy ? 5 : 8);
   saberGrip.translate(0, -0.075, 0);
-  const saberGuard = new THREE.CylinderGeometry(0.034, 0.032, 0.01, 10);
+  const saberGuard = new THREE.CylinderGeometry(0.034, 0.032, 0.01, isArmy ? 6 : 10);
   const browBar = new THREE.BoxGeometry(0.034, 0.007, 0.008);
 
-  const bowGrip = new THREE.CylinderGeometry(0.016, 0.016, 0.14, 8);
+  const bowGrip = new THREE.CylinderGeometry(0.016, 0.016, 0.14, isArmy ? 5 : 8);
 
   // 战马解剖几何
-  const horseBarrel = buildHorseBarrelGeometry(isArmy ? 14 : 20, isArmy ? 10 : 14);
-  const horseNeck = buildHorseNeckGeometry(isArmy ? 10 : 14);
-  const horseHead = buildHorseHeadGeometry(isArmy ? 10 : 14);
+  const horseBarrel = buildHorseBarrelGeometry(isArmy ? 6 : 20, isArmy ? 4 : 14);
+  const horseNeck = buildHorseNeckGeometry(isArmy ? 3 : 14, isArmy);
+  const horseHead = buildHorseHeadGeometry(isArmy ? 5 : 14, isArmy);
   const horseEar = new THREE.ConeGeometry(0.032, 0.11, 5);
   const manePts = [
     new THREE.Vector3(0, 0.05, -0.08),
     new THREE.Vector3(0, 0.32, 0.04),
     new THREE.Vector3(0, 0.62, 0.16),
   ];
-  const horseMane = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(manePts), isArmy ? 6 : 10, 0.042, 6, false);
+  const horseMane = new THREE.TubeGeometry(
+    new THREE.CatmullRomCurve3(manePts),
+    isArmy ? 3 : 10,
+    0.042,
+    isArmy ? 3 : 6,
+    false,
+  );
   horseMane.scale(0.45, 1.0, 1.0);
 
   const tailPts = [
@@ -1024,51 +1251,57 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     new THREE.Vector3(0, -0.62, -0.19),
     new THREE.Vector3(0, -0.88, -0.14),
   ];
-  const horseTail = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(tailPts), isArmy ? 6 : 12, 0.055, 6, false);
-  const horseUpperLeg = new THREE.CylinderGeometry(0.078, 0.048, 0.54, isArmy ? 6 : 10);
+  const horseTail = new THREE.TubeGeometry(
+    new THREE.CatmullRomCurve3(tailPts),
+    isArmy ? 3 : 12,
+    0.055,
+    isArmy ? 3 : 6,
+    false,
+  );
+  const horseUpperLeg = new THREE.CylinderGeometry(0.078, 0.048, 0.54, isArmy ? 4 : 10, 1, isArmy);
   horseUpperLeg.translate(0, -0.27, 0);
-  const horseLowerLeg = new THREE.CylinderGeometry(0.045, 0.034, 0.54, isArmy ? 6 : 10);
+  const horseLowerLeg = new THREE.CylinderGeometry(0.045, 0.034, 0.54, isArmy ? 4 : 10, 1, isArmy);
   horseLowerLeg.translate(0, -0.27, 0);
-  const horseHoof = new THREE.CylinderGeometry(0.038, 0.052, 0.09, isArmy ? 6 : 10);
+  const horseHoof = new THREE.CylinderGeometry(0.038, 0.052, 0.09, isArmy ? 4 : 10);
   horseHoof.translate(0, -0.56, 0.01);
 
-  const horseBlanket = buildHorseBlanketGeometry();
-  const horseSaddle = buildHorseSaddleGeometry();
-  const horseGirth = new THREE.TorusGeometry(0.32, 0.018, 5, isArmy ? 12 : 18);
+  const horseBlanket = buildHorseBlanketGeometry(isArmy);
+  const horseSaddle = buildHorseSaddleGeometry(isArmy);
+  const horseGirth = new THREE.TorusGeometry(0.32, 0.018, 5, isArmy ? 8 : 18);
   const horseStirrupStrap = new THREE.CylinderGeometry(0.01, 0.01, 0.58, 5);
   const horseStirrupIron = new THREE.TorusGeometry(0.05, 0.01, 5, 10);
 
   const result: SharedGeometries = {
-    head: buildSculptedHeadGeometry(),
+    head: buildSculptedHeadGeometry(isArmy),
     neck,
-    torsoArmored: buildAnatomicalTorsoGeometry(1.0),
-    torsoHeavy: buildAnatomicalTorsoGeometry(1.48),
-    torsoLight: buildAnatomicalTorsoGeometry(0.35),
+    torsoArmored: buildAnatomicalTorsoGeometry(1.0, isArmy),
+    torsoHeavy: buildAnatomicalTorsoGeometry(1.48, isArmy),
+    torsoLight: buildAnatomicalTorsoGeometry(0.35, isArmy),
     pelvisBase,
-    pauldron: buildPauldronGeometry(),
+    pauldron: buildPauldronGeometry(isArmy),
     chestMirror,
     upperArm,
     forearm,
-    hand: buildSculptedHandGeometry(),
+    hand: buildSculptedHandGeometry(isArmy),
     thigh,
     shinPuttee,
     shinBoot,
-    bootFoot: buildBootFootGeometry(),
-    tassetPanel: buildTassetPanelGeometry(0.36, 0.168, 0.215, 1.16),
-    robeSkirtPanel: buildTassetPanelGeometry(0.45, 0.16, 0.228, 1.24),
+    bootFoot: buildBootFootGeometry(isArmy),
+    tassetPanel: buildTassetPanelGeometry(0.36, 0.168, 0.215, 1.16, isArmy),
+    robeSkirtPanel: buildTassetPanelGeometry(0.45, 0.16, 0.228, 1.24, isArmy),
     beltRing,
-    sashKnot: new THREE.SphereGeometry(0.042, isArmy ? 7 : 12, isArmy ? 6 : 10),
+    sashKnot: new THREE.SphereGeometry(0.042, isArmy ? 5 : 12, isArmy ? 4 : 10),
     sashTail,
     pouch,
     powderFlask,
-    matchCoil: buildMatchCoilGeometry(),
-    mingSpearHelmet: buildMingSpearHelmetGeometry(),
-    mingNeckFlap: buildMingNeckFlapGeometry(),
-    mingHatHelmet: buildMingHatHelmetGeometry(),
+    matchCoil: buildMatchCoilGeometry(isArmy),
+    mingSpearHelmet: buildMingSpearHelmetGeometry(isArmy),
+    mingNeckFlap: buildMingNeckFlapGeometry(isArmy),
+    mingHatHelmet: buildMingHatHelmetGeometry(isArmy),
     mingHatPlume,
-    jinHelmet: buildJinHelmetGeometry(),
-    jinVisor: buildJinVisorGeometry(),
-    jinFurFlap: buildJinFurFlapGeometry(),
+    jinHelmet: buildJinHelmetGeometry(isArmy),
+    jinVisor: buildJinVisorGeometry(isArmy),
+    jinFurFlap: buildJinFurFlapGeometry(isArmy),
     jinFurTrim,
     jinPlume,
     helmetFinial,
@@ -1081,8 +1314,8 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     shieldBody,
     shieldBoss,
     heavyPoleShaft,
-    heavyPoleBlade: buildHeavyPoleBladeGeometry(),
-    matchlockStock: buildMatchlockStockGeometry(),
+    heavyPoleBlade: buildHeavyPoleBladeGeometry(isArmy),
+    matchlockStock: buildMatchlockStockGeometry(isArmy),
     matchlockBarrel,
     matchlockRamrod,
     matchlockLockplate,
@@ -1091,15 +1324,15 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
     matchlockBand,
     matchlockEmber,
     matchlockStrap,
-    recurveBow: buildRecurveBowGeometry(),
+    recurveBow: buildRecurveBowGeometry(isArmy),
     bowGrip,
     arrowShaft,
     arrowFletch,
     arrowTip,
     quiverBody,
-    scabbard: buildScabbardGeometry(),
+    scabbard: buildScabbardGeometry(isArmy),
     scabbardThroat,
-    saberBlade: buildSaberBladeGeometry(),
+    saberBlade: buildSaberBladeGeometry(isArmy),
     saberGrip,
     saberGuard,
     browBar,
@@ -1568,9 +1801,10 @@ export function createSoldierRig(
   const mats = getSharedMaterials(tex);
 
   const seed = Math.abs(Math.floor(variantSeed));
+  const isArmy = quality === 'army';
   const vIdx = seed % 4;
   const equipVar = seed & 1;
-  const heightScale = quality === 'army' ? 1.0 : 0.97 + ((seed * 37) % 100) * 0.00065;
+  const heightScale = isArmy ? 1.0 : 0.97 + ((seed * 37) % 100) * 0.00065;
   const isCav = isCavalryUnit(unitType);
   const isMing = isMingUnit(unitType);
 
@@ -1586,7 +1820,7 @@ export function createSoldierRig(
   let riderParent: THREE.Group = root;
 
   if (isCav) {
-    const coatMat = quality === 'army' ? mats.armyHorseBaseCoat : mats.horseCoats[vIdx];
+    const coatMat = isArmy ? mats.armyHorseBaseCoat : mats.horseCoats[vIdx];
     const blanketMat =
       equipVar === 1
         ? mats.leatherWarm
@@ -1603,36 +1837,41 @@ export function createSoldierRig(
     blanket.position.set(0, 0.25, -0.02);
     const saddle = new THREE.Mesh(geos.horseSaddle, mats.leatherDark);
     saddle.position.set(0, 0.29, -0.02);
-    const girth = new THREE.Mesh(geos.horseGirth, mats.leatherDark);
-    girth.position.set(0, 0.02, 0.14);
-    const strapL = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
-    strapL.position.set(0.32, -0.04, 0.04);
-    strapL.rotation.z = 0.12;
-    const strapR = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
-    strapR.position.set(-0.32, -0.04, 0.04);
-    strapR.rotation.z = -0.12;
-    const ironL = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
-    ironL.position.set(0.35, -0.34, 0.04);
-    ironL.rotation.y = Math.PI / 2;
-    const ironR = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
-    ironR.position.set(-0.35, -0.34, 0.04);
-    ironR.rotation.y = Math.PI / 2;
-
-    horsePelvis.add(barrel, blanket, saddle, girth, strapL, strapR, ironL, ironR);
+    horsePelvis.add(barrel, blanket, saddle);
+    if (!isArmy) {
+      const girth = new THREE.Mesh(geos.horseGirth, mats.leatherDark);
+      girth.position.set(0, 0.02, 0.14);
+      const strapL = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
+      strapL.position.set(0.32, -0.04, 0.04);
+      strapL.rotation.z = 0.12;
+      const strapR = new THREE.Mesh(geos.horseStirrupStrap, mats.leatherWarm);
+      strapR.position.set(-0.32, -0.04, 0.04);
+      strapR.rotation.z = -0.12;
+      const ironL = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
+      ironL.position.set(0.35, -0.34, 0.04);
+      ironL.rotation.y = Math.PI / 2;
+      const ironR = new THREE.Mesh(geos.horseStirrupIron, mats.darkIron);
+      ironR.position.set(-0.35, -0.34, 0.04);
+      ironR.rotation.y = Math.PI / 2;
+      horsePelvis.add(girth, strapL, strapR, ironL, ironR);
+    }
 
     horseNeck = new THREE.Group();
     horseNeck.position.set(0, 0.18, 0.62);
     const neckMesh = new THREE.Mesh(geos.horseNeck, coatMat);
     const headMeshH = new THREE.Mesh(geos.horseHead, coatMat);
     headMeshH.position.set(0, 0.64, 0.30);
-    const earL = new THREE.Mesh(geos.horseEar, coatMat);
-    earL.position.set(0.065, 0.72, 0.24);
-    earL.rotation.set(0.25, 0, -0.22);
-    const earR = new THREE.Mesh(geos.horseEar, coatMat);
-    earR.position.set(-0.065, 0.72, 0.24);
-    earR.rotation.set(0.25, 0, 0.22);
     const maneMesh = new THREE.Mesh(geos.horseMane, mats.horseMane);
-    horseNeck.add(neckMesh, headMeshH, earL, earR, maneMesh);
+    horseNeck.add(neckMesh, headMeshH, maneMesh);
+    if (!isArmy) {
+      const earL = new THREE.Mesh(geos.horseEar, coatMat);
+      earL.position.set(0.065, 0.72, 0.24);
+      earL.rotation.set(0.25, 0, -0.22);
+      const earR = new THREE.Mesh(geos.horseEar, coatMat);
+      earR.position.set(-0.065, 0.72, 0.24);
+      earR.rotation.set(0.25, 0, 0.22);
+      horseNeck.add(earL, earR);
+    }
     horsePelvis.add(horseNeck);
 
     horseTail = new THREE.Group();
@@ -1721,22 +1960,24 @@ export function createSoldierRig(
   torso.add(beltMesh);
 
   if (isMingHeavyArmored) {
-    const knot = new THREE.Mesh(geos.sashKnot, mats.crimsonSash);
-    knot.position.set(0.01, 0.048, 0.125);
-    const tailL = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
-    tailL.position.set(0.026, 0.04, 0.132);
-    tailL.rotation.z = 0.08;
-    const tailR = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
-    tailR.position.set(-0.015, 0.036, 0.134);
-    tailR.rotation.z = -0.09;
-    tailR.scale.set(0.92, 0.88, 1);
-    const pouch = new THREE.Mesh(geos.pouch, mats.leatherWarm);
-    pouch.position.set(0.14, 0.03, 0.075);
-    pouch.rotation.y = 0.85;
-    const innerCollar = new THREE.Mesh(geos.neck, mats.whiteCollar);
-    innerCollar.position.y = 0.44;
-    innerCollar.scale.set(1.18, 0.55, 1.18);
-    torso.add(knot, tailL, tailR, pouch, innerCollar);
+    if (!isArmy) {
+      const knot = new THREE.Mesh(geos.sashKnot, mats.crimsonSash);
+      knot.position.set(0.01, 0.048, 0.125);
+      const tailL = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
+      tailL.position.set(0.026, 0.04, 0.132);
+      tailL.rotation.z = 0.08;
+      const tailR = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
+      tailR.position.set(-0.015, 0.036, 0.134);
+      tailR.rotation.z = -0.09;
+      tailR.scale.set(0.92, 0.88, 1);
+      const pouch = new THREE.Mesh(geos.pouch, mats.leatherWarm);
+      pouch.position.set(0.14, 0.03, 0.075);
+      pouch.rotation.y = 0.85;
+      const innerCollar = new THREE.Mesh(geos.neck, mats.whiteCollar);
+      innerCollar.position.y = 0.44;
+      innerCollar.scale.set(1.18, 0.55, 1.18);
+      torso.add(knot, tailL, tailR, pouch, innerCollar);
+    }
 
     if (unitType === 'ming_shield_guard' || unitType === 'ming_cavalry') {
       const scabbardMesh = new THREE.Mesh(geos.scabbard, mats.leatherDark);
@@ -1746,16 +1987,18 @@ export function createSoldierRig(
     }
   } else if (isMingMatchlock) {
     torso.add(new THREE.Mesh(geos.matchlockStrap, mats.leatherDark));
-    const standCollar = new THREE.Mesh(geos.neck, mats.mingClothVariants[vIdx]);
-    standCollar.position.y = 0.44;
-    standCollar.scale.set(1.22, 0.68, 1.22);
-    const flask = new THREE.Mesh(geos.powderFlask, mats.crimsonSash);
-    flask.position.set(-0.075, 0.025, 0.138);
-    const bag = new THREE.Mesh(geos.pouch, mats.leatherWarm);
-    bag.position.set(0.155, 0.02, 0.045);
-    bag.rotation.y = 1.25;
-    bag.scale.setScalar(equipVar === 1 ? 1.32 : 1.15);
-    torso.add(standCollar, flask, bag);
+    if (!isArmy) {
+      const standCollar = new THREE.Mesh(geos.neck, mats.mingClothVariants[vIdx]);
+      standCollar.position.y = 0.44;
+      standCollar.scale.set(1.22, 0.68, 1.22);
+      const flask = new THREE.Mesh(geos.powderFlask, mats.crimsonSash);
+      flask.position.set(-0.075, 0.025, 0.138);
+      const bag = new THREE.Mesh(geos.pouch, mats.leatherWarm);
+      bag.position.set(0.155, 0.02, 0.045);
+      bag.rotation.y = 1.25;
+      bag.scale.setScalar(equipVar === 1 ? 1.32 : 1.15);
+      torso.add(standCollar, flask, bag);
+    }
   } else if (isJinBowman) {
     const collarRim = new THREE.Mesh(geos.jinCollarRim, mats.furTrim);
     collarRim.position.set(0, 0.475, 0.008);
@@ -1767,17 +2010,19 @@ export function createSoldierRig(
     const quiverMesh = new THREE.Mesh(geos.quiverBody, mats.leatherWarm);
     quiverMesh.position.y = -0.34;
     quiverGroup.add(quiverMesh);
-    for (let a = 0; a < (quality === 'army' ? 3 : 5); a++) {
-      const qArrow = new THREE.Group();
-      const spreadX = (a - 1.5) * 0.014;
-      qArrow.position.set(spreadX, 0.06 + (a % 2) * 0.018, 0);
-      qArrow.rotation.x = -Math.PI / 2 + (a - 1.5) * 0.035;
-      const shaft = new THREE.Mesh(geos.arrowShaft, mats.woodShaft);
-      shaft.scale.z = 0.58;
-      const fletch = new THREE.Mesh(geos.arrowFletch, mats.whiteCollar);
-      fletch.position.z = 0.36;
-      qArrow.add(shaft, fletch);
-      quiverGroup.add(qArrow);
+    if (!isArmy) {
+      for (let a = 0; a < 5; a++) {
+        const qArrow = new THREE.Group();
+        const spreadX = (a - 1.5) * 0.014;
+        qArrow.position.set(spreadX, 0.06 + (a % 2) * 0.018, 0);
+        qArrow.rotation.x = -Math.PI / 2 + (a - 1.5) * 0.035;
+        const shaft = new THREE.Mesh(geos.arrowShaft, mats.woodShaft);
+        shaft.scale.z = 0.58;
+        const fletch = new THREE.Mesh(geos.arrowFletch, mats.whiteCollar);
+        fletch.position.z = 0.36;
+        qArrow.add(shaft, fletch);
+        quiverGroup.add(qArrow);
+      }
     }
     torso.add(quiverGroup);
 
@@ -1785,19 +2030,21 @@ export function createSoldierRig(
     scabbardGroup.position.set(0.175, 0.015, 0.02);
     scabbardGroup.rotation.set(0.58, -0.15, 0.24);
     scabbardGroup.add(new THREE.Mesh(geos.scabbard, mats.leatherDark));
-    const throatBand = new THREE.Mesh(geos.scabbardThroat, mats.darkIron);
-    throatBand.scale.set(0.68, 1, 1.45);
-    scabbardGroup.add(throatBand);
+    if (!isArmy) {
+      const throatBand = new THREE.Mesh(geos.scabbardThroat, mats.darkIron);
+      throatBand.scale.set(0.68, 1, 1.45);
+      scabbardGroup.add(throatBand);
 
-    const sheathedHilt = new THREE.Group();
-    const sGuard = new THREE.Mesh(geos.saberGuard, mats.darkIron);
-    sGuard.position.y = 0.015;
-    const sGrip = new THREE.Mesh(geos.saberGrip, mats.leatherWarm);
-    sGrip.position.y = 0.165;
-    sheathedHilt.add(sGuard, sGrip);
-    scabbardGroup.add(sheathedHilt);
+      const sheathedHilt = new THREE.Group();
+      const sGuard = new THREE.Mesh(geos.saberGuard, mats.darkIron);
+      sGuard.position.y = 0.015;
+      const sGrip = new THREE.Mesh(geos.saberGrip, mats.leatherWarm);
+      sGrip.position.y = 0.165;
+      sheathedHilt.add(sGuard, sGrip);
+      scabbardGroup.add(sheathedHilt);
+      torso.userData.sheathedHilt = sheathedHilt;
+    }
     torso.add(scabbardGroup);
-    torso.userData.sheathedHilt = sheathedHilt;
   } else if (isJinHeavy) {
     // 巴牙喇双层重甲护心镜铁盘/铜镜 + 粗革肩护
     const mirror = new THREE.Mesh(
@@ -1814,13 +2061,22 @@ export function createSoldierRig(
     const pivot = new THREE.Group();
     pivot.position.set(0, 0.05, 0);
     pivot.rotation.y = rotY;
-    const under = new THREE.Mesh(geos.robeSkirtPanel, !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx]);
-    under.scale.set(0.96, isMingMatchlock ? 0.82 : 1.0, 0.84);
-    pivot.add(under);
-    if (!isMingMatchlock) {
+    if (isArmy && !isMingMatchlock) {
       const armor = new THREE.Mesh(geos.tassetPanel, tassetMat);
       armor.scale.set(1.02, isBack ? 1.04 : 0.96, 0.89);
       pivot.add(armor);
+    } else {
+      const under = new THREE.Mesh(
+        geos.robeSkirtPanel,
+        !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx],
+      );
+      under.scale.set(0.96, isMingMatchlock ? 0.82 : 1.0, 0.84);
+      pivot.add(under);
+      if (!isMingMatchlock) {
+        const armor = new THREE.Mesh(geos.tassetPanel, tassetMat);
+        armor.scale.set(1.02, isBack ? 1.04 : 0.96, 0.89);
+        pivot.add(armor);
+      }
     }
     torso.add(pivot);
     return pivot;
@@ -1860,7 +2116,7 @@ export function createSoldierRig(
     const neckFlap = new THREE.Mesh(geos.mingNeckFlap, mats.mingClothVariants[vIdx]);
     neckFlap.position.set(0, 0.135, -0.004);
     head.add(helmet, neckFlap);
-    if ((unitType === 'ming_spearman' || unitType === 'ming_cavalry') && equipVar === 1) {
+    if (!isArmy && (unitType === 'ming_spearman' || unitType === 'ming_cavalry') && equipVar === 1) {
       const finial = new THREE.Mesh(geos.helmetFinial, mats.antiqueBrass);
       finial.position.set(0, 0.305, -0.002);
       head.add(finial);
@@ -2017,20 +2273,22 @@ export function createSoldierRig(
     weapon.add(
       new THREE.Mesh(geos.matchlockStock, mats.walnutStock),
       new THREE.Mesh(geos.matchlockBarrel, mats.darkIron),
-      new THREE.Mesh(geos.matchlockRamrod, mats.darkIron),
-      new THREE.Mesh(geos.matchlockLockplate, mats.darkIron),
-      new THREE.Mesh(geos.matchlockSerpentine, mats.antiqueBrass),
-      new THREE.Mesh(geos.matchlockCord, mats.hempRope),
     );
-    for (const bz of [0.16, 0.44, 0.72]) {
-      const band = new THREE.Mesh(geos.matchlockBand, mats.antiqueBrass);
-      band.position.set(0, 0.017, bz);
-      weapon.add(band);
-    }
-    const emberCore = new THREE.Mesh(geos.matchlockEmber, mats.emberCore);
-    emberCore.position.set(-0.022, 0.045, 0.07);
-    weapon.add(emberCore);
-    if (quality === 'high') {
+    if (!isArmy) {
+      weapon.add(
+        new THREE.Mesh(geos.matchlockRamrod, mats.darkIron),
+        new THREE.Mesh(geos.matchlockLockplate, mats.darkIron),
+        new THREE.Mesh(geos.matchlockSerpentine, mats.antiqueBrass),
+        new THREE.Mesh(geos.matchlockCord, mats.hempRope),
+      );
+      for (const bz of [0.16, 0.44, 0.72]) {
+        const band = new THREE.Mesh(geos.matchlockBand, mats.antiqueBrass);
+        band.position.set(0, 0.017, bz);
+        weapon.add(band);
+      }
+      const emberCore = new THREE.Mesh(geos.matchlockEmber, mats.emberCore);
+      emberCore.position.set(-0.022, 0.045, 0.07);
+      weapon.add(emberCore);
       emberSprite = new THREE.Sprite(mats.emberGlow);
       emberSprite.position.set(-0.022, 0.045, 0.072);
       emberSprite.scale.setScalar(0.085);
