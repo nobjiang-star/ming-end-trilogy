@@ -47,27 +47,49 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
     id: 'disp-045-flashpoint3-wind',
     timeSec: 750,
     tag: '爆发点三·狂风起沙',
-    title: '【午后天变】辽东忽起狂风黄沙，努尔哈赤六旗猛扑西南萨尔浒山大营！',
-    body: '午后狂风骤起、黄沙蔽日，火绳鸟铳硝烟倒灌，装填与命中下降 32%！与此同时，努尔哈赤亲率八旗六旗主力越过苏子河南浅滩猛攻浑河南岸萨尔浒山大营，河口半渡友军遭铁骑截断！',
+    title: '【午后天变】辽东忽起狂风黄沙，努尔哈赤八旗驰向南岸与河口！',
+    body: '午后狂风骤起、黄沙蔽日，火绳鸟铳硝烟倒灌，装填与命中下降 32%！与此同时，后金正黄旗铁骑与正红旗弓营自南岸切入截击，河口半渡友军仍可接应归队！',
     urgent: true,
   },
   {
     id: 'disp-075-flashpoint3-night',
     timeSec: 1140,
     tag: '爆发点三·明兵举火',
-    title: '【入夜惨剧】「明兵举火」反成活靶，西南萨尔浒山大营火光冲天覆灭！',
-    body: '天色入夜，萨尔浒山明营点起火把照明（《清实录》载「明兵举火」），反在暗处八旗弓手攒射下彻底暴露（命中与伤害 +28%）。萨尔浒山火光冲天，东半岛先锋须力战破围或按 R 西渡突围！',
+    title: '【入夜惨剧】「明兵举火」反成活靶，八旗精锐暗射合围东岸！',
+    body: '天色入夜，明营点起火把照明（《清实录》载「明兵举火」），反在暗处八旗弓手攒射下彻底暴露（命中与伤害 +28%）。东半岛先锋须力战破围或按 R 西渡突围！',
     urgent: true,
   },
   {
     id: 'disp-100-flashpoint4-confluence',
     timeSec: 1440,
     tag: '爆发点四·河口合围',
-    title: '【绝境死战】六旗北渡苏子河与吉林崖二旗南北合围，死战或西渡一决！',
-    body: '努尔哈赤攻破萨尔浒山后麾师北渡苏子河浅滩，与吉林崖二旗形成南北铁桶合围！死战击溃在场八旗主力可成【血战破围】，或按 R 护送残部西渡抚顺关【玩法改编】！',
+    title: '【绝境死战】南北八旗合围收紧，死战破围或西渡退回抚顺关！',
+    body: '八旗南北两翼形成铁桶合围！死战击溃在场八旗主力可成【血战破围】，或按 R 护送残部西渡抚顺关（可依托河西滞留车营半掩体稳住阵脚）【玩法改编】！',
     urgent: true,
   },
 ];
+
+export function makeHalfCrossingRescuedDispatch(timeSec: number, squadName: string): DispatchReport {
+  return {
+    id: `disp-dyn-half-rescued-${squadName}`,
+    timeSec,
+    tag: '河口接应·友军归建',
+    title: `【渡口会师】${squadName} 涉过苏子河安全登岸，归入先锋指挥！（全军士气 +6）`,
+    body: '在先锋前军掩护下，半渡后继友军成功脱离浅滩杀入东半岛阵线！你现在可以直接点选并调度该营协同作战。',
+    urgent: false,
+  };
+}
+
+export function makeSarhuCampFallenDispatch(timeSec: number): DispatchReport {
+  return {
+    id: 'disp-dyn-sarhu-camp-fallen',
+    timeSec,
+    tag: '南岸噩耗·大营失守',
+    title: '【萨尔浒营陷落】西南萨尔浒山留守营垒遭八旗攻破！（全军士气 -6）',
+    body: '浑河南岸萨尔浒山留营全军殉国，后路火光冲天！请稳固东岸阵线防备敌军回师合围，或择机沿浅滩向河西重车掩体撤避。',
+    urgent: true,
+  };
+}
 
 export const TRAINING_DISPATCHES: DispatchReport[] = [
   {
@@ -114,28 +136,28 @@ export const UNIT_LORE_LABELS: Record<UnitType, UnitLoreLabel> = {
   ming_spearman: {
     name: '明军步营 · 长枪手（无盾拒骑）',
     shortName: '步营长枪',
-    role: '2.8m 窄尖长枪方阵；按 H 守阵或到位自动戒备时，对正面冲锋八旗铁骑造成 2.2 倍反制重创。',
+    role: '2.8m 窄尖长枪方阵；按 H 守阵或结圆阵时，对正面冲锋八旗铁骑造成 2.35 倍动能拒马反制与失衡硬直。',
     evidenceTag: '【辽东步营建制】',
     note: '按戚继光、孙承宗一脉辽东边防野战体系，步营由长枪、刀盾、火铳协同结阵推进，无大盾。',
   },
   ming_shield_guard: {
     name: '明军步营 · 藤牌刀盾兵（防矢护阵）',
     shortName: '步营刀盾',
-    role: '木/藤圆盾掩护前方长枪与火铳（正面矢石格挡 54%），切换「密阵/四面圆阵」可稳固阵脚抗合围。',
+    role: '木/藤圆盾正面高概率格挡矢石（64% 格挡减伤 72%）并掩护后排火铳减矢 35%；结密阵/圆阵可抗合围。',
     evidenceTag: '【辽东步营建制】',
     note: '参考《练兵实纪》圆牌腰刀手，专任抵御后金密箭压制与白刃近战护阵。',
   },
   ming_matchlock: {
     name: '明军车/步营 · 火绳鸟铳队',
     shortName: '车步火铳',
-    role: '44m 射程（选中有琥珀射程圈）可右键点敌集火；移动中不开火，停步或按 H 后持续重创八旗重甲。',
+    role: '44m 射程（高地增至 52.8m）三段击轮射（约每 3.8s 一轮破甲齐射）；移动中停射，停步或按 H 持续重创巴牙喇。',
     evidenceTag: '【车步协同】',
     note: '杜松强渡时重型偏厢车与大将军炮/大型佛郎机炮滞留河西，过河先锋仅携轻型火绳鸟铳（非红夷炮，非京师三大营）。',
   },
   ming_cavalry: {
     name: '明军骑营 · 边镇精骑（王宣/赵梦麟部）',
     shortName: '骑营战骑',
-    role: '高速机动突击骑营；按 C 或右键点敌可高速冲锋，切换「楔形阵」撞击侧背爆发 +16 伤与 -10 士气震慑。',
+    role: '高速机动突击骑营；按 C 或右键点敌冲锋（+26 冲击伤），切换「楔形阵」再增 35% 撞击伤与剧烈士气震慑。',
     evidenceTag: '【辽东骑营建制】',
     note: '普通无马铠北方战马配短枪腰刀；1619 年尚无后世成套「关宁铁骑」标签。',
   },

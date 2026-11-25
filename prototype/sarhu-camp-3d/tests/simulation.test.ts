@@ -13,8 +13,22 @@ import {
   quantizeUpperYawOctant,
 } from '../src/engine/renderBuffer';
 import { SyncSimulationClient } from '../src/engine/simClient';
-import { type BattleEvent, isDeepWater, setActiveScenario } from '../src/shared/contracts';
-import { invalidateTerrainCache } from '../src/sim/formations';
+import {
+  TACTICAL_FLAG,
+  type BattleEvent,
+  isDeepWater,
+  isInWagonCover,
+  setActiveScenario,
+} from '../src/shared/contracts';
+import {
+  INITIAL_JIN_SQUADS,
+  REINFORCEMENT_WAVES,
+} from '../src/sim/aiController';
+import {
+  computeLineFormationTargets,
+  computePreserveFormationTargets,
+  invalidateTerrainCache,
+} from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
 
 test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier parity', () => {
@@ -58,9 +72,18 @@ test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier
 
 test('Training scenario completes TRAINING_VICTORY with 0 NaN and 0 deepWater violations', () => {
   const client = new SyncSimulationClient(0.5, 'training', 0.05);
+  const initMeta = client.getMetaState();
+  // ADR-045：校验敌军木寨内必有常驻守军（>=2 队守在寨墙半径 28m 内）
+  const innerGarrison = initMeta.squads.filter(
+    (s) =>
+      s.faction === 'laterjin' &&
+      Math.hypot(s.centerX - 52, s.centerZ) <= 28,
+  );
+  assert.ok(innerGarrison.length >= 2, `Expected >=2 inside-fortress defenders, got ${innerGarrison.length}`);
+
   client.setPaused(false);
   client.selectAllMingSquads();
-  client.issueMove(48, 0);
+  client.issueMove(52, 0);
 
   let switched = false;
   for (let t = 0; t < Math.ceil(180 / 0.05); t++) {
@@ -94,26 +117,38 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   assert.equal(s1.scenario, 'sarhu');
   assert.equal(s1.mingInitial, 501);
   assert.equal(s1.halfCrossingInitial, 120);
-  assert.equal(s1.jinInitial, 261);
+  assert.equal(s1.jinInitial, 420);
 
   client.reset(0.5, 'training');
   const t1 = client.getMetaState();
   assert.equal(t1.scenario, 'training');
   assert.equal(t1.mingInitial, 122);
-  assert.equal(t1.jinInitial, 60);
+  assert.equal(t1.jinInitial, 100);
 
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
   assert.equal(s2.scenario, 'sarhu');
   assert.equal(s2.mingInitial, 501);
   assert.equal(s2.halfCrossingInitial, 120);
-  assert.equal(s2.jinInitial, 261);
+  assert.equal(s2.jinInitial, 420);
 
   client.reset(1.0, 'sarhu');
   const sUltra = client.getMetaState();
   assert.equal(sUltra.mingInitial, 1000);
   assert.equal(sUltra.halfCrossingInitial, 240);
-  assert.equal(sUltra.jinInitial, 520);
+  assert.equal(sUltra.jinInitial, 840);
+
+  // ADR-044 方案 A：四波次总编制 1,840 @ 1.0x（骑兵占 52.2% >= 50%）且全生成点不落深水
+  const allJinSpecs = [...INITIAL_JIN_SQUADS, ...REINFORCEMENT_WAVES.map((w) => w.spec)];
+  const totalJin1x = allJinSpecs.reduce((sum, sp) => sum + sp.count, 0);
+  const cavJin1x = allJinSpecs
+    .filter((sp) => sp.unitType === 'laterjin_cavalry')
+    .reduce((sum, sp) => sum + sp.count, 0);
+  assert.equal(totalJin1x, 1840);
+  assert.ok(cavJin1x / totalJin1x >= 0.5, `Expected Later Jin cavalry >= 50%, got ${cavJin1x}/${totalJin1x}`);
+  for (const sp of allJinSpecs) {
+    assert.equal(isDeepWater(sp.spawnX, sp.spawnZ), false, `${sp.id} spawn in deepWater`);
+  }
 });
 
 test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist and switches to saber under ADR-033 speed cap', () => {
@@ -126,6 +161,8 @@ test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist 
   let observedMovingTwist = false;
   let observedSaberMode = false;
   let observedSaberAnim = false;
+  let observedRichMeleeEvent = false;
+  let observedTypedDownEvent = false;
   let prevPos = new Map<string, { x: number; z: number }>();
 
   for (let step = 0; step < Math.ceil(45 / 0.05); step++) {
@@ -135,6 +172,12 @@ test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist 
     for (const ev of evs) {
       if (ev.type === 'arrow_volley' && ev.squadId === 'train-jin-cav') {
         observedCavVolleys += 1;
+      } else if (ev.type === 'melee_clash') {
+        assert.ok(ev.unitType !== undefined && Number.isFinite(ev.facing ?? NaN));
+        observedRichMeleeEvent = true;
+      } else if (ev.type === 'soldier_down') {
+        assert.ok(ev.unitType !== undefined);
+        observedTypedDownEvent = true;
       }
     }
 
@@ -176,6 +219,8 @@ test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist 
   assert.ok(observedMovingTwist, 'Expected moving laterjin_cavalry with bow to exhibit upperYawRad twist');
   assert.ok(observedSaberMode, 'Expected laterjin_cavalry to draw saber (weaponState === 1)');
   assert.ok(observedSaberAnim, 'Expected laterjin_cavalry to enter saber draw/charge/melee anim');
+  assert.ok(observedRichMeleeEvent, 'Expected melee_clash events to carry V2.2 unitType & facing metadata');
+  assert.ok(observedTypedDownEvent, 'Expected soldier_down events to carry V2.2 unitType metadata');
 
   const sarhuClient = new SyncSimulationClient(0.5, 'sarhu', 0.05);
   sarhuClient.setPaused(false);
@@ -219,4 +264,118 @@ test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist 
   }
 
   assert.ok(sarhuCavVolleys >= 1 || sarhuMovingTwist, 'Expected sarhu laterjin_cavalry skirmish archery activity');
+});
+
+test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, attack-move, 3-rank matchlocks, tacticalFlags & wagon cover', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  // 1. 混编自动分层拉阵：前排盾枪、二线火铳退后 ~9m、两翼骑兵
+  const centers = [
+    { x: 40, z: -10 },
+    { x: 40, z: 0 },
+    { x: 35, z: -4 },
+    { x: 42, z: -16 },
+    { x: 42, z: 16 },
+  ];
+  const types = [
+    'ming_shield_guard',
+    'ming_spearman',
+    'ming_matchlock',
+    'ming_cavalry',
+    'ming_cavalry',
+  ] as const;
+  const layered = computeLineFormationTargets(
+    centers,
+    { x: 58, z: -18 },
+    { x: 58, z: 18 },
+    1.38,
+    types,
+  );
+  assert.equal(layered.length, 5);
+  // ADR-042 四层自动分层（向东 +X 面向）：盾(0m) > 枪(-6m) > 火铳(-14m)，两翼骑兵居外翼且退缩步阵后(-15m)
+  assert.ok(layered[0].x > layered[1].x + 4.0, `Expected shield ahead of spear: ${layered[0].x} vs ${layered[1].x}`);
+  assert.ok(layered[1].x > layered[2].x + 5.5, `Expected spear ahead of matchlock: ${layered[1].x} vs ${layered[2].x}`);
+  assert.ok(layered[2].x < layered[0].x - 5.0, `Expected matchlock behind shield: ${layered[2].x} vs ${layered[0].x}`);
+  assert.ok(layered[2].x < layered[1].x - 5.0, `Expected matchlock behind spear: ${layered[2].x} vs ${layered[1].x}`);
+  assert.ok(layered[3].x < layered[0].x - 4.0 && layered[4].x < layered[0].x - 4.0, 'Expected wing cavalry behind front shield line');
+  // 两翼骑兵应在横向两端
+  const cavZs = [layered[3].z, layered[4].z].sort((a, b) => a - b);
+  assert.ok(cavZs[0] < Math.min(layered[0].z, layered[1].z) - 4.0);
+  assert.ok(cavZs[1] > Math.max(layered[0].z, layered[1].z) + 4.0);
+
+  // 1b. ADR-042 萨尔浒与演武校场开局四层纵深不变量：盾 > 枪 > 铳 且 骑营永不超前前排刀盾（先测 training 再切回 sarhu，保持后续重车掩体判定场景为 sarhu）
+  for (const scId of ['training', 'sarhu'] as const) {
+    const sc = new SyncSimulationClient(0.5, scId, 0.05);
+    const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+    const fwdX = scId === 'sarhu' ? Math.sin(1.92) : 1;
+    const fwdZ = scId === 'sarhu' ? Math.cos(1.92) : 0;
+    const proj = (ut: string) =>
+      van.filter((s) => s.unitType === ut).map((s) => s.centerX * fwdX + s.centerZ * fwdZ);
+    const minShield = Math.min(...proj('ming_shield_guard'));
+    const maxSpear = Math.max(...proj('ming_spearman'));
+    const maxFire = Math.max(...proj('ming_matchlock'));
+    const maxCav = Math.max(...proj('ming_cavalry'));
+    assert.ok(minShield > maxSpear + 2.5, `${scId}: expected shield ahead of spear (${minShield} vs ${maxSpear})`);
+    assert.ok(maxSpear > maxFire + 4.0, `${scId}: expected spear ahead of matchlock (${maxSpear} vs ${maxFire})`);
+    assert.ok(maxCav < minShield - 3.0, `${scId}: expected cavalry never ahead of shield (${maxCav} vs ${minShield})`);
+  }
+
+  // 2. 锁阵整体平移保持相对偏移
+  const preserved = computePreserveFormationTargets(
+    [
+      { x: 40, z: -6 },
+      { x: 30, z: 6 },
+    ],
+    60,
+    0,
+  );
+  assert.ok(preserved[0].x - preserved[1].x > 7.5);
+  assert.ok(preserved[1].z - preserved[0].z > 8.5);
+
+  // 3. 河西滞留重车掩体判定
+  assert.equal(isInWagonCover(-50, 14), true);
+  assert.equal(isInWagonCover(44, -4), false);
+
+  // 4. 演武校场：三段击鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
+  const train = new SyncSimulationClient(0.5, 'training', 0.05);
+  train.setPaused(false);
+  train.selectSquads(['train-fire'], false);
+  train.issueMove(-20, 0, undefined, { attackMove: true });
+  train.issueMove(-6, 0, undefined, { appendWaypoint: true });
+  train.issueMove(10, 0, undefined, { appendWaypoint: true });
+
+  const metaWithWp = train.getMetaState();
+  const fireSqInit = metaWithWp.squads.find((s) => s.id === 'train-fire')!;
+  assert.ok((fireSqInit.tacticalFlags & TACTICAL_FLAG.ATTACK_MOVE) !== 0);
+  assert.equal(fireSqInit.waypoints.length, 2);
+
+  // 推进接敌并检视鸟铳三段击（开局 fire 初始装填 0.95，停步后 0.5s 内首轮 + ~4s 后第二轮）
+  let matchlockVolleys = 0;
+  for (let i = 0; i < Math.ceil(14 / 0.05); i++) {
+    train.tick(0.05, 1);
+    const evs: BattleEvent[] = [];
+    train.drainEvents(evs);
+    for (const ev of evs) {
+      if (ev.type === 'matchlock_volley') matchlockVolleys += 1;
+    }
+  }
+  assert.ok(matchlockVolleys >= 2, `Expected >=2 3-rank matchlock volleys within 14s, got ${matchlockVolleys}`);
+
+  const metaAfter = train.getMetaState();
+  const spearSq = metaAfter.squads.find((s) => s.id === 'train-spear')!;
+  assert.ok((spearSq.tacticalFlags & TACTICAL_FLAG.BRACED) !== 0);
+  assert.ok(Number.isFinite(spearSq.fatigue) && spearSq.fatigue >= 0 && spearSq.fatigue <= 1);
+
+  // 5. 萨尔浒半渡友军归建验证（护送或静待 ming-half-north 跨过交汇浅滩登岸东半岛）
+  const sarhu = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  sarhu.setPaused(false);
+  for (let i = 0; i < Math.ceil(45 / 0.05); i++) {
+    sarhu.tick(0.05, 1);
+  }
+  const sMeta = sarhu.getMetaState();
+  const halfNorth = sMeta.squads.find((s) => s.id === 'ming-half-north')!;
+  if (halfNorth.aliveCount >= 10 && halfNorth.centerX >= 30 && !halfNorth.inFord) {
+    assert.equal(halfNorth.isVanguardPlayer, true);
+  }
 });

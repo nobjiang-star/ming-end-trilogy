@@ -334,13 +334,14 @@ body {
 .inspect-banner {
   position: absolute;
   top: 66px;
-  left: 222px;
+  left: 176px;
   z-index: 20;
-  max-width: calc(100vw - 500px);
+  max-width: calc(100vw - 260px);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 5px 12px;
   font-size: 12px;
   background: rgba(30, 27, 24, 0.88);
@@ -479,7 +480,7 @@ body {
 }
 
 .mini-name {
-  font-size: 13px;
+  font-size: 11.5px;
   font-weight: 700;
   line-height: 1.25;
   white-space: nowrap;
@@ -509,9 +510,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 700;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 1px;
   color: var(--paper);
 }
@@ -1325,7 +1326,7 @@ body {
 }
 
 .hud-squad-rail {
-  width: 154px;
+  width: 176px;
   gap: 3px;
   max-height: calc(100vh - 280px);
   overflow-y: auto;
@@ -1545,9 +1546,13 @@ body {
 }
 
 .hud-selection-card {
-  width: 226px;
-  max-height: 214px;
+  width: 268px;
+  max-height: 274px;
   padding: 8px 10px;
+}
+
+.sel-name {
+  font-size: 13.5px;
 }
 
 .objective-strip {
@@ -1612,8 +1617,8 @@ body {
     height: 168px;
   }
   .hud-selection-card {
-    width: 214px;
-    max-height: 212px;
+    width: 244px;
+    max-height: 240px;
     padding: 8px 10px;
   }
   .hud-command-dock {
@@ -1631,7 +1636,7 @@ body {
     font-size: 10.5px;
   }
   .inspect-banner {
-    max-width: calc(100vw - 486px);
+    max-width: calc(100vw - 220px);
   }
 }
 
@@ -1660,7 +1665,10 @@ body {
  * ADR-029 性能止血与可玩性重塑新增 HUD 样式
  * ========================================================================== */
 
-.hud-topbar,
+.hud-topbar {
+  z-index: 22;
+}
+
 .hud-selection-card,
 .hud-command-dock,
 .hud-minimap-panel {
@@ -2099,7 +2107,8 @@ body {
  * ADR-034 新手引导浮层、高亮脉冲与键位速查表（明代刻本宣纸样式）
  * ========================================================================== */
 
-#hud-root.inspect-active .hud-tutorial-dock {
+#hud-root.inspect-active .hud-tutorial-dock,
+#hud-root.inspect-active .hud-objectives-bar {
   display: none;
 }
 
@@ -2417,4 +2426,286 @@ body {
   outline: 2px solid #e6b84c;
   outline-offset: 2px;
   animation: tutorialSpotlightPulse 1.45s ease-in-out infinite;
+}
+
+/* ==========================================================================
+ * ADR-041 军务设置抽屉、确认弹窗、轻提示、旗牌微徽标与选中卡扩展
+ * ========================================================================== */
+
+.settings-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 244px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+
+.settings-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.settings-wide-btn {
+  grid-column: 1 / -1;
+}
+
+.hud-toast {
+  position: absolute;
+  top: 88px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  padding: 6px 14px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(28, 23, 18, 0.9);
+  color: #f6ebd4;
+  border: 1px solid var(--gold-withdraw);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+  white-space: nowrap;
+  animation: reportEnter 160ms ease-out;
+}
+
+.hud-toast.warn {
+  border-color: #e4614f;
+  color: #ffd6cf;
+}
+
+.hud-toast.good {
+  border-color: #77c772;
+  color: #dcf7d9;
+}
+
+.hud-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(18, 15, 12, 0.56);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  pointer-events: auto;
+}
+
+.confirm-modal {
+  width: min(390px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+}
+
+.confirm-title {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.confirm-desc {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wb-badges {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.wb-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 1px;
+  background: rgba(217, 167, 74, 0.22);
+  color: #f6df9d;
+  border: 0.5px solid rgba(217, 167, 74, 0.55);
+  white-space: nowrap;
+}
+
+.wb-tag.warn {
+  background: rgba(207, 73, 56, 0.28);
+  color: #ffbeb5;
+  border-color: rgba(226, 86, 70, 0.68);
+}
+
+.wb-tag.counter {
+  background: rgba(74, 158, 92, 0.28);
+  color: #bbf2c6;
+  border-color: rgba(110, 206, 130, 0.68);
+}
+
+.sel-metrics-row {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.sel-metric-box {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+
+.sel-metric-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.sel-metric-track {
+  height: 5px;
+  background: rgba(30, 27, 24, 0.12);
+  border: 1px solid rgba(91, 67, 34, 0.45);
+  overflow: hidden;
+}
+
+.sel-metric-fill {
+  height: 100%;
+  background: #5a8150;
+  transition: width 120ms linear;
+}
+
+.sel-metric-fill.fatigue {
+  background: linear-gradient(90deg, #98a84b, #c9722c, #a82e24);
+}
+
+.sel-metric-fill.quiver {
+  background: linear-gradient(90deg, #5d82a6, #326092);
+}
+
+.shape-btn.tactical-toggle.active {
+  background: #6d4709;
+  border-color: #4f3104;
+  color: #fff3d6;
+}
+
+#scene-canvas.cursor-attack-move {
+  cursor: crosshair;
+}
+
+/* ==========================================================================
+ * ADR-043 独立模式选择（新手训练营 vs 第一关战役）双卡布局
+ * ========================================================================== */
+
+.briefing-modal.mode-select-modal {
+  width: min(800px, calc(100vw - 32px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+}
+
+.mode-head-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mode-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.mode-card {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+  background: rgba(248, 242, 229, 0.92);
+  border: 1.5px solid rgba(140, 107, 63, 0.58);
+  box-shadow: 0 3px 12px rgba(24, 18, 12, 0.14);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.mode-card:hover {
+  border-color: var(--bronze-dark);
+  box-shadow: 0 6px 18px rgba(24, 18, 12, 0.22);
+  transform: translateY(-1px);
+}
+
+.mode-card.campaign {
+  border-color: rgba(157, 43, 34, 0.56);
+  background: rgba(250, 242, 232, 0.95);
+}
+
+.mode-card-badges {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mode-card-title {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: 0.04em;
+}
+
+.mode-card-meta {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-bottom: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px dashed rgba(140, 107, 63, 0.36);
+}
+
+.mode-card-points {
+  margin: 0 0 12px;
+  font-size: 12.2px;
+  line-height: 1.5;
+  flex: 1 1 auto;
+}
+
+.mode-cta-btn {
+  width: 100%;
+  margin-top: auto;
+  text-align: center;
+}
+
+.mode-select-modal .briefing-note {
+  margin-bottom: 0;
+}
+
+@media (max-width: 760px) {
+  .mode-cards-grid {
+    grid-template-columns: 1fr;
+  }
 }

@@ -55,7 +55,8 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       fords: { x: -10, z: 8, dist: 96 },
       camp: { x: WORLD.campCenter.x, z: WORLD.campCenter.z, dist: 86 },
     },
-    defaultSelectedSquadIds: ['ming-spear-1', 'ming-spear-2', 'ming-shield-1'],
+    // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md）：开局默认框选第1线刀盾与第2线左/中长枪核心
+    defaultSelectedSquadIds: ['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2'],
     allowWithdraw: true,
     showEnterBattleBtn: false,
     tutorialModeOnF1: 'reference',
@@ -91,7 +92,8 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
         dist: 68,
       },
     },
-    defaultSelectedSquadIds: ['train-spear', 'train-shield'],
+    // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md）：先盾后枪顺序默认点选
+    defaultSelectedSquadIds: ['train-shield', 'train-spear'],
     allowWithdraw: false,
     showEnterBattleBtn: true,
     tutorialModeOnF1: 'steps',

@@ -33,6 +33,12 @@ import type { SimWorkerFrameResponse, SimWorkerRequest, WorkerSimAction } from '
 
 export type SimClientMode = 'worker' | 'sync';
 
+export interface MoveOrderOptions {
+  appendWaypoint?: boolean;
+  preserveFormation?: boolean;
+  attackMove?: boolean;
+}
+
 export interface ISimulationClient {
   readonly mode: SimClientMode;
   getMetaState(): Omit<SimulationState, 'soldiers'>;
@@ -47,7 +53,7 @@ export interface ISimulationClient {
   selectSquadAt(worldX: number, worldZ: number, additive?: boolean): string | null;
   findSquadAt(worldX: number, worldZ: number, factionFilter?: Faction): SquadSnapshot | null;
 
-  issueMove(worldX: number, worldZ: number, facing?: number): void;
+  issueMove(worldX: number, worldZ: number, facing?: number, options?: MoveOrderOptions): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
   issueCommand(cmd: SquadCommand): void;
   issueAttackSquad(targetSquadId: string, forceCharge?: boolean): void;
@@ -214,8 +220,13 @@ export class SyncSimulationClient implements ISimulationClient {
     return this.sim.findSquadAt(worldX, worldZ, factionFilter);
   }
 
-  public issueMove(worldX: number, worldZ: number, facing?: number): void {
-    this.sim.issueMove(worldX, worldZ, facing);
+  public issueMove(
+    worldX: number,
+    worldZ: number,
+    facing?: number,
+    options?: MoveOrderOptions,
+  ): void {
+    this.sim.issueMove(worldX, worldZ, facing, options);
   }
 
   public issueMoveLine(start: Vec2, end: Vec2): void {
@@ -540,8 +551,21 @@ export class WorkerSimulationClient implements ISimulationClient {
     );
   }
 
-  public issueMove(worldX: number, worldZ: number, facing?: number): void {
-    this.postAction({ kind: 'issueMove', worldX, worldZ, facing });
+  public issueMove(
+    worldX: number,
+    worldZ: number,
+    facing?: number,
+    options?: MoveOrderOptions,
+  ): void {
+    this.postAction({
+      kind: 'issueMove',
+      worldX,
+      worldZ,
+      facing,
+      appendWaypoint: options?.appendWaypoint,
+      preserveFormation: options?.preserveFormation,
+      attackMove: options?.attackMove,
+    });
   }
 
   public issueMoveLine(start: Vec2, end: Vec2): void {

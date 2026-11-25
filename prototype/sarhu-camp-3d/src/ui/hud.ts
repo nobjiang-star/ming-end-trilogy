@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
+  TACTICAL_FLAG,
   TRAINING_WORLD,
   WORLD,
   distToPath,
@@ -21,20 +22,26 @@ import {
 import { OUTCOME_COPY, UNIT_LORE_LABELS } from '../shared/dispatches';
 
 export interface HudCallbacks {
-  onSelectSquad: (squadId: string, additive: boolean) => void;
+  onSelectSquad: (squadId: string, additive: boolean, focusCamera?: boolean) => void;
+  onSelectSameType: (unitType: UnitType) => void;
   onSelectAllVanguard: () => void;
   onCommand: (cmd: SquadCommand) => void;
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
+  onToggleAttackMoveMode: () => void;
+  onToggleLockFormation: () => void;
+  onToggleWorldBanners: () => void;
   onTogglePause: () => void;
   onCycleSimSpeed: () => void;
-  onStartBattle: () => void;
-  onStartBattleAlt: () => void;
+  onStartTraining: () => void;
+  onStartCampaign: () => void;
+  onResumeCurrentMode: () => void;
+  onOpenModeSelect: () => void;
   onToggleTutorial: () => void;
   onSwitchScenario: (scenario: ScenarioId) => void;
   onAttackSquad: (enemySquadId: string) => void;
-  onInspectEnemy: (enemySquadId: string | null) => void;
-  onRestart: () => void;
+  onInspectEnemy: (enemySquadId: string | null, focusCamera?: boolean) => void;
+  onRestart: (skipConfirm?: boolean) => void;
   onToggleMute: () => void;
   onToggleInspect: () => void;
   onCycleInspectUnit: (delta: -1 | 1) => void;
@@ -43,6 +50,7 @@ export interface HudCallbacks {
   onFocusVanguard: () => void;
   onSetTier: (tier: PerformanceTier) => void;
   onMinimapNavigate: (worldX: number, worldZ: number) => void;
+  onMinimapRightClick: (worldX: number, worldZ: number, appendWaypoint: boolean) => void;
   onSkipFinale: () => void;
 }
 
@@ -54,6 +62,9 @@ export interface HudPerfInfo {
   finaleActive?: boolean;
   inspectMode?: boolean;
   hoveredSquadId?: string | null;
+  attackMoveMode?: boolean;
+  lockFormationMode?: boolean;
+  worldBannersHidden?: boolean;
 }
 
 const ORDER_TEXT: Record<OrderState, string> = {
@@ -218,11 +229,22 @@ interface WorldBannerNode {
   el: HTMLButtonElement;
   role: 'ming' | 'ally' | 'jin';
   squadId: string;
+  unitType: UnitType;
   countEl: HTMLElement;
   hpFillEl: HTMLElement;
   moraleFillEl: HTMLElement;
   stateEl: HTMLElement;
+  badgesEl: HTMLElement;
+  downX: number;
+  downY: number;
+  wasDragged: boolean;
   lastSummary: string;
+}
+
+interface BannerLayoutSlot {
+  node: WorldBannerNode;
+  px: number;
+  py: number;
 }
 
 export class HudController {
@@ -254,11 +276,17 @@ export class HudController {
   private readonly elSimSpeedBtn: HTMLButtonElement;
   private readonly elPauseBtn: HTMLButtonElement;
   private readonly elTutorialBtn: HTMLButtonElement;
+  private readonly elSettingsToggleBtn: HTMLButtonElement;
+  private readonly elSettingsPopover: HTMLElement;
+  private readonly elBannersToggleBtn: HTMLButtonElement;
   private readonly elMuteBtn: HTMLButtonElement;
   private readonly elInspectBtn: HTMLButtonElement;
   private readonly elInspectBanner: HTMLElement;
   private readonly elInspectLabel: HTMLElement;
   private readonly elFinaleBanner: HTMLElement;
+  private readonly elToast: HTMLElement;
+  private readonly elConfirmOverlay: HTMLElement;
+  private readonly elConfirmModal: HTMLElement;
   private readonly elSquadRail: HTMLElement;
   private readonly elRailTitle: HTMLElement;
   private readonly elSquadRailToggleBtn: HTMLButtonElement;
@@ -278,9 +306,10 @@ export class HudController {
   private minimapBaseCanvas: HTMLCanvasElement;
   private currentScenario: ScenarioId = 'sarhu';
   private readonly elBriefingOverlay: HTMLElement;
-  private readonly elBriefingHint: HTMLElement;
-  private readonly elBriefingStartBtn: HTMLButtonElement;
-  private readonly elBriefingAltBtn: HTMLButtonElement;
+  private readonly elTrainingRecBadge: HTMLElement;
+  private readonly elResumeModeBtn: HTMLButtonElement;
+  private readonly elStartTrainingBtn: HTMLButtonElement;
+  private readonly elStartCampaignBtn: HTMLButtonElement;
   private readonly elOutcomeOverlay: HTMLElement;
   private readonly elOutcomeModal: HTMLElement;
   private readonly cmdButtons: Record<
@@ -289,12 +318,17 @@ export class HudController {
   >;
   private readonly shapeButtons: Record<FormationShape, HTMLButtonElement>;
   private readonly elFireToggleBtn: HTMLButtonElement;
+  private readonly elAttackMoveBtn: HTMLButtonElement;
+  private readonly elLockFormationBtn: HTMLButtonElement;
   private readonly elChargeBadge: HTMLElement;
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
   private readonly worldBannerEls = new Map<string, WorldBannerNode>();
+  private readonly bannerLayoutScratch: BannerLayoutSlot[] = [];
   private renderedReportIds = new Set<string>();
   private reportToastTimer: number | null = null;
+  private toastTimer: number | null = null;
+  private confirmCallback: (() => void) | null = null;
   private lastOutcome: SimulationState['outcome'] = 'ONGOING';
   private lastSelectionSig = '';
   private lastObjectivesSig = '';
@@ -335,33 +369,49 @@ export class HudController {
           <span class="stat-stage" data-el="stage">爆发点一·浑河渡口</span>
           <span class="stat-item"><span class="stat-dot ming"></span><span data-el="ming-label">先锋</span> <span class="stat-value" data-el="ming-stat">500/500</span></span>
           <span class="stat-item" data-el="half-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">120/120</span></span>
-          <span class="stat-item"><span class="stat-dot jin"></span><span data-el="jin-label">八旗</span> <span class="stat-value" data-el="jin-stat">560</span></span>
+          <span class="stat-item"><span class="stat-dot jin"></span><span data-el="jin-label">八旗</span> <span class="stat-value" data-el="jin-stat">420</span></span>
           <span class="stat-item">歼敌 <span class="stat-value" data-el="kills-stat">0</span></span>
           <span class="stat-clock" data-el="clock">00:00</span>
           <span class="stat-fps" data-el="fps">-- FPS</span>
         </div>
 
         <div class="topbar-controls">
-          <div class="tier-group" title="按设备性能实时切换画质与兵力规模">
-            <button type="button" class="tier-btn" data-tier="smooth">流畅600</button>
-            <button type="button" class="tier-btn active" data-tier="standard">千人1200</button>
-            <button type="button" class="tier-btn" data-tier="ultra">大战2400</button>
-          </div>
           <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛先锋 [F]">先锋F</button>
           <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [G]">河口G</button>
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋九队 [Ctrl+A]">全选</button>
-          <button type="button" class="hud-btn" data-action="inspect" title="切换单兵/单骑高模审视 [V]">审模V</button>
           <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
           <button type="button" class="hud-btn" data-action="pause" title="暂停/继续 [Space]">暂停</button>
-          <button type="button" class="hud-btn" data-action="restart" title="重开本战局">重开</button>
           <button type="button" class="hud-btn" data-action="tutorial" title="新手引导与键位速查 [F1]">引导</button>
           <button type="button" class="hud-btn battle-jump-btn hidden" data-action="enter-battle" title="结束演武直接进入第一关萨尔浒实战">进入实战</button>
-          <button type="button" class="hud-btn" data-action="mute" title="开关战场音效">音:开</button>
+          <div class="settings-wrap">
+            <button type="button" class="hud-btn" data-action="toggle-settings" title="展开画质档位、审模、旗牌与重开设置">军务 ⚙</button>
+            <div class="settings-popover woodblock-panel hidden" data-el="settings-popover">
+              <span class="corner-ornament tl"></span>
+              <span class="corner-ornament tr"></span>
+              <span class="corner-ornament bl"></span>
+              <span class="corner-ornament br"></span>
+              <div class="settings-section-label">同屏兵力与画质档位</div>
+              <div class="tier-group" title="按设备性能实时切换画质与兵力规模">
+                <button type="button" class="tier-btn" data-tier="smooth">流畅600</button>
+                <button type="button" class="tier-btn active" data-tier="standard">千人1200</button>
+                <button type="button" class="tier-btn" data-tier="ultra">大战2400</button>
+              </div>
+              <div class="settings-section-label">战局与视听选项</div>
+              <div class="settings-actions-grid">
+                <button type="button" class="hud-btn" data-action="inspect" title="切换单兵/单骑高模审视 [V]">审模V</button>
+                <button type="button" class="hud-btn" data-action="toggle-banners" title="显隐战场悬浮旗牌 [~]">旗牌:开</button>
+                <button type="button" class="hud-btn" data-action="mute" title="开关战场音效">音:开</button>
+                <button type="button" class="hud-btn" data-action="restart" title="重开本战局">重开</button>
+                <button type="button" class="hud-btn settings-wide-btn" data-action="open-mode-select" title="返回模式选择，独立切换新手训练营或第一关战役">切换模式（训练营 / 战役）</button>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
       <div class="hud-objectives-bar" data-el="objectives-bar"></div>
+      <div class="hud-toast hidden" data-el="toast"></div>
 
       <div class="inspect-banner woodblock-panel hidden" data-el="inspect-banner">
         <span class="seal-badge ink">3D 高模审视</span>
@@ -395,6 +445,8 @@ export class HudController {
           <button type="button" class="shape-btn" data-shape="dense" title="收紧列距提升正面抗冲抗箭，移速略降">密阵</button>
           <button type="button" class="shape-btn" data-shape="loose" title="疏散队形大幅减轻八旗箭雨压制">散阵</button>
           <button type="button" class="shape-btn" data-shape="special" title="步兵结四面圆阵防背刺 / 骑兵结楔形突击阵">圆/楔阵</button>
+          <button type="button" class="shape-btn tactical-toggle" data-action="toggle-attack-move" title="推进接敌：行军中遇敌自动停步迎敌/齐射 [M]">推进(M)</button>
+          <button type="button" class="shape-btn tactical-toggle" data-action="toggle-lock-formation" title="锁阵推进：保持多营当前相对阵型整体推进 [L 或 Ctrl+右键]">锁阵(L)</button>
           <button type="button" class="shape-btn fire-btn hidden" data-action="toggle-fire" title="火绳鸟铳自由开火 / 停火留弹 [N]">自由射击(N)</button>
           <span class="charge-pill hidden" data-el="charge-badge">冲锋蓄满</span>
         </div>
@@ -409,7 +461,7 @@ export class HudController {
             <span class="cmd-hotkey">H</span>
             <span class="cmd-icon">${cmdIconSvg('HOLD_FORMATION')}</span>
             <span class="cmd-label">守阵拒骑</span>
-            <span class="cmd-subkey">长枪2.2x·固守</span>
+            <span class="cmd-subkey">长枪2.35x·固守</span>
           </button>
           <button type="button" class="cmd-btn charge-cmd" data-cmd="CHARGE">
             <span class="cmd-hotkey">C</span>
@@ -437,7 +489,7 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点旗牌/框选 · 右键移动/拉阵/直点敌阵集火 · WASD移镜 · Z变阵 · Space暂停
+          左键点兵/双击同类/框选 · 右键行军/分层拉阵/Shift路标 · L锁阵 · M推进 · Z变阵 · Esc取消 · Space暂停
         </div>
       </nav>
 
@@ -477,32 +529,60 @@ export class HudController {
       </section>
 
       <div class="hud-briefing-overlay hidden" data-el="briefing-overlay">
-        <div class="briefing-modal woodblock-panel">
+        <div class="briefing-modal mode-select-modal woodblock-panel">
           <span class="corner-ornament tl"></span>
           <span class="corner-ornament tr"></span>
           <span class="corner-ornament bl"></span>
           <span class="corner-ornament br"></span>
           <div class="briefing-head">
-            <span class="seal-badge filled">万历四十七年三月初一</span>
-            <span class="seal-badge">【玩法改编】可破围 / 可西渡保存残部</span>
+            <div class="mode-head-tags">
+              <span class="seal-badge filled">万历四十七年（1619）· 辽东</span>
+              <span class="seal-badge">第一关 Demo · 请择模式出征</span>
+            </div>
+            <button type="button" class="hud-btn hidden" data-action="resume-current-mode">继续当前战局</button>
           </div>
-          <h2 class="briefing-title">浑河血战 · 东半岛仰攻吉林崖</h2>
-          <ul class="briefing-points">
-            <li><strong>己方态势</strong>：重炮车营滞留河西泥滩，你已率前排长枪、刀盾及火铳骑营渡过浑河交汇口，直指东北<strong>界藩山·吉林崖</strong>。</li>
-            <li><strong>兵种协同</strong>：长枪<strong>按 H 守阵</strong>对八旗骑兵造成 2.2× 拒马反制；刀盾前排可遮蔽 35% 箭矢；火绳鸟铳停步齐射破重甲。</li>
-            <li><strong>三大目标</strong>：① 击破吉林崖前哨迎击 → ② 顶住狂风夜袭稳固阵线 → ③ 击溃合围【血战破围】或 <strong>R 西渡抚顺关</strong>。</li>
-          </ul>
+          <h2 class="briefing-title">辽东风云 · 演武与萨尔浒抉择</h2>
+
+          <div class="mode-cards-grid">
+            <section class="mode-card training" data-mode-card="training">
+              <div class="mode-card-badges">
+                <span class="seal-badge ink">新手训练营</span>
+                <span class="seal-badge filled" data-el="training-rec-badge">首次推荐</span>
+              </div>
+              <h3 class="mode-card-title">辽东演武校场 · 攻寨教学</h3>
+              <div class="mode-card-meta">演武四营（122 人/骑）vs 木寨五营守军（100 人/骑）· 约 3–5 分钟</div>
+              <ul class="briefing-points mode-card-points">
+                <li><strong>四层标准军阵</strong>：藤牌居首、长枪次之、火绳鸟铳居中、游骑翼护。</li>
+                <li><strong>六步交互实训</strong>：镜头、点将、分层拉阵、阵法军令与攻破敌寨夺旗。</li>
+                <li><strong>无压演武节奏</strong>：专场教官引导，随时可经顶栏直赴萨尔浒实战。</li>
+              </ul>
+              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">进入新手训练营</button>
+            </section>
+
+            <section class="mode-card campaign" data-mode-card="sarhu">
+              <div class="mode-card-badges">
+                <span class="seal-badge filled">第一关战役</span>
+                <span class="seal-badge">【玩法改编】可破围 / 可西渡</span>
+              </div>
+              <h3 class="mode-card-title">萨尔浒 · 浑河西路血战</h3>
+              <div class="mode-card-meta">东半岛先锋九营（千人 1200 档）vs 后金八旗铁骑主导四波次合围</div>
+              <ul class="briefing-points mode-card-points">
+                <li><strong>四层步骑协同</strong>：盾屏挡箭、长枪 2.35× 拒马、鸟铳三段击、两翼游骑护肩。</li>
+                <li><strong>四波次动态战局</strong>：仰攻吉林崖、应对狂风沙尘与入夜举火，接应半渡友军。</li>
+                <li><strong>双线破局抉择</strong>：坚守破围立功，或按 <strong>R 键西渡抚顺关</strong>保存残部。</li>
+              </ul>
+              <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
+            </section>
+          </div>
+
           <div class="briefing-note">
             注：辽东山野初春覆雪与半封冻浅滩属【审美复原变体 · 玩法改编】；东岸战术破围与西渡撤避均不改变 1619 年西路杜松军历史总败局。
           </div>
-          <div class="briefing-actions">
-            <span class="briefing-hint" data-el="briefing-hint">首次征战将开启 6 步互动引导，亦可随时跳过</span>
-            <div class="briefing-btn-group">
-              <button type="button" class="briefing-alt-btn" data-action="start-battle-alt">跳过引导</button>
-              <button type="button" class="briefing-start-btn" data-action="start-battle">击鼓出战（含引导）</button>
-            </div>
-          </div>
         </div>
+      </div>
+
+      <div class="hud-confirm-overlay hidden" data-el="confirm-overlay">
+        <div class="confirm-modal woodblock-panel" data-el="confirm-modal"></div>
       </div>
 
       <div class="hud-outcome-overlay hidden" data-el="outcome-overlay">
@@ -535,11 +615,17 @@ export class HudController {
     this.elSimSpeedBtn = this.q<HTMLButtonElement>('[data-action="sim-speed"]');
     this.elPauseBtn = this.q<HTMLButtonElement>('[data-action="pause"]');
     this.elTutorialBtn = this.q<HTMLButtonElement>('[data-action="tutorial"]');
+    this.elSettingsToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-settings"]');
+    this.elSettingsPopover = this.q('[data-el="settings-popover"]');
+    this.elBannersToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-banners"]');
     this.elMuteBtn = this.q<HTMLButtonElement>('[data-action="mute"]');
     this.elInspectBtn = this.q<HTMLButtonElement>('[data-action="inspect"]');
     this.elInspectBanner = this.q('[data-el="inspect-banner"]');
     this.elInspectLabel = this.q('[data-el="inspect-label"]');
     this.elFinaleBanner = this.q('[data-el="finale-banner"]');
+    this.elToast = this.q('[data-el="toast"]');
+    this.elConfirmOverlay = this.q('[data-el="confirm-overlay"]');
+    this.elConfirmModal = this.q('[data-el="confirm-modal"]');
     this.elSquadRail = this.q('[data-el="squad-rail"]');
     this.elRailTitle = this.q('[data-el="rail-title"]');
     this.elSquadRailToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-rail"]');
@@ -561,9 +647,10 @@ export class HudController {
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, 'sarhu');
 
     this.elBriefingOverlay = this.q('[data-el="briefing-overlay"]');
-    this.elBriefingHint = this.q('[data-el="briefing-hint"]');
-    this.elBriefingStartBtn = this.q<HTMLButtonElement>('[data-action="start-battle"]');
-    this.elBriefingAltBtn = this.q<HTMLButtonElement>('[data-action="start-battle-alt"]');
+    this.elTrainingRecBadge = this.q('[data-el="training-rec-badge"]');
+    this.elResumeModeBtn = this.q<HTMLButtonElement>('[data-action="resume-current-mode"]');
+    this.elStartTrainingBtn = this.q<HTMLButtonElement>('[data-action="start-training"]');
+    this.elStartCampaignBtn = this.q<HTMLButtonElement>('[data-action="start-campaign"]');
     this.elOutcomeOverlay = this.q('[data-el="outcome-overlay"]');
     this.elOutcomeModal = this.q('[data-el="outcome-modal"]');
 
@@ -583,6 +670,8 @@ export class HudController {
     };
 
     this.elFireToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-fire"]');
+    this.elAttackMoveBtn = this.q<HTMLButtonElement>('[data-action="toggle-attack-move"]');
+    this.elLockFormationBtn = this.q<HTMLButtonElement>('[data-action="toggle-lock-formation"]');
     this.elChargeBadge = this.q('[data-el="charge-badge"]');
 
     this.bindEvents();
@@ -843,13 +932,34 @@ export class HudController {
     });
     this.elSimSpeedBtn.addEventListener('click', () => this.callbacks.onCycleSimSpeed());
     this.elPauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
-    this.q('[data-action="restart"]').addEventListener('click', () => this.callbacks.onRestart());
+    this.q('[data-action="restart"]').addEventListener('click', () => {
+      this.closeSettingsPopover();
+      this.callbacks.onRestart(false);
+    });
     this.elTutorialBtn.addEventListener('click', () => this.callbacks.onToggleTutorial());
+    this.elSettingsToggleBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = this.elSettingsPopover.classList.contains('hidden');
+      this.elSettingsPopover.classList.toggle('hidden', !willOpen);
+      this.elSettingsToggleBtn.classList.toggle('active', willOpen);
+    });
+    this.elBannersToggleBtn.addEventListener('click', () => {
+      this.callbacks.onToggleWorldBanners();
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      const t = ev.target as HTMLElement | null;
+      if (!t?.closest('.settings-wrap')) {
+        this.closeSettingsPopover();
+      }
+    });
     this.elEnterBattleBtn.addEventListener('click', () => {
       this.callbacks.onSwitchScenario('sarhu');
     });
     this.elMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
-    this.elInspectBtn.addEventListener('click', () => this.callbacks.onToggleInspect());
+    this.elInspectBtn.addEventListener('click', () => {
+      this.closeSettingsPopover();
+      this.callbacks.onToggleInspect();
+    });
     this.q('[data-action="inspect-prev"]').addEventListener('click', () => {
       this.callbacks.onCycleInspectUnit(-1);
     });
@@ -874,6 +984,12 @@ export class HudController {
     this.elFireToggleBtn.addEventListener('click', () => {
       this.callbacks.onToggleFireAtWill();
     });
+    this.elAttackMoveBtn.addEventListener('click', () => {
+      this.callbacks.onToggleAttackMoveMode();
+    });
+    this.elLockFormationBtn.addEventListener('click', () => {
+      this.callbacks.onToggleLockFormation();
+    });
 
     const toggleScrollBtn = this.q<HTMLButtonElement>('[data-action="toggle-scroll"]');
     toggleScrollBtn.addEventListener('click', () => {
@@ -895,11 +1011,18 @@ export class HudController {
       this.elSquadRailToggleBtn.textContent = collapsed ? '展开' : '收起';
     });
 
-    this.elBriefingStartBtn.addEventListener('click', () => {
-      this.callbacks.onStartBattle();
+    this.q('[data-action="open-mode-select"]').addEventListener('click', () => {
+      this.closeSettingsPopover();
+      this.callbacks.onOpenModeSelect();
     });
-    this.elBriefingAltBtn.addEventListener('click', () => {
-      this.callbacks.onStartBattleAlt();
+    this.elStartTrainingBtn.addEventListener('click', () => {
+      this.callbacks.onStartTraining();
+    });
+    this.elStartCampaignBtn.addEventListener('click', () => {
+      this.callbacks.onStartCampaign();
+    });
+    this.elResumeModeBtn.addEventListener('click', () => {
+      this.callbacks.onResumeCurrentMode();
     });
 
     const navFromPointer = (ev: PointerEvent) => {
@@ -926,6 +1049,75 @@ export class HudController {
         this.elMinimapCanvas.releasePointerCapture(ev.pointerId);
       }
     });
+    this.elMinimapCanvas.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      const rect = this.elMinimapCanvas.getBoundingClientRect();
+      const mx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * this.elMinimapCanvas.width;
+      const my = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * this.elMinimapCanvas.height;
+      const mapHalf =
+        this.currentScenario === 'training' ? TRAINING_WORLD.minimapHalf : WORLD.half;
+      const w = minimapPxToWorld(mx, my, this.elMinimapCanvas.width, mapHalf);
+      this.callbacks.onMinimapRightClick(w.x, w.z, ev.shiftKey);
+    });
+  }
+
+  private closeSettingsPopover(): void {
+    this.elSettingsPopover.classList.add('hidden');
+    this.elSettingsToggleBtn.classList.remove('active');
+  }
+
+  public showToast(text: string, tone: 'info' | 'warn' | 'good' = 'info'): void {
+    this.elToast.textContent = text;
+    this.elToast.className = `hud-toast ${tone}`;
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = window.setTimeout(() => {
+      this.elToast.classList.add('hidden');
+      this.toastTimer = null;
+    }, 2400);
+  }
+
+  public isConfirmOpen(): boolean {
+    return !this.elConfirmOverlay.classList.contains('hidden');
+  }
+
+  public closeConfirmModal(): void {
+    this.confirmCallback = null;
+    this.elConfirmOverlay.classList.add('hidden');
+    this.elConfirmModal.innerHTML = '';
+  }
+
+  public showConfirmModal(
+    title: string,
+    desc: string,
+    confirmLabel: string,
+    onConfirm: () => void,
+  ): void {
+    this.confirmCallback = onConfirm;
+    this.elConfirmModal.innerHTML = `
+      <span class="corner-ornament tl"></span>
+      <span class="corner-ornament tr"></span>
+      <span class="corner-ornament bl"></span>
+      <span class="corner-ornament br"></span>
+      <h3 class="confirm-title">${title}</h3>
+      <p class="confirm-desc">${desc}</p>
+      <div class="confirm-actions">
+        <button type="button" class="hud-btn" data-confirm-action="cancel">取消</button>
+        <button type="button" class="hud-btn active" data-confirm-action="ok">${confirmLabel}</button>
+      </div>
+    `;
+    this.elConfirmOverlay.classList.remove('hidden');
+    this.elConfirmModal
+      .querySelector('[data-confirm-action="cancel"]')
+      ?.addEventListener('click', () => this.closeConfirmModal());
+    this.elConfirmModal
+      .querySelector('[data-confirm-action="ok"]')
+      ?.addEventListener('click', () => {
+        const cb = this.confirmCallback;
+        this.closeConfirmModal();
+        cb?.();
+      });
   }
 
   public setMutedState(muted: boolean): void {
@@ -944,19 +1136,17 @@ export class HudController {
   }
 
   public showBriefing(visible: boolean): void {
+    this.showModeSelect(visible, false);
+  }
+
+  public showModeSelect(visible: boolean, canResumeCurrent = false): void {
     this.elBriefingOverlay.classList.toggle('hidden', !visible);
+    this.elResumeModeBtn.classList.toggle('hidden', !canResumeCurrent);
   }
 
   public setBriefingTutorialState(completedBefore: boolean): void {
-    if (completedBefore) {
-      this.elBriefingHint.textContent = '已默认选中前锋三营 · 点击旗牌即可直接点选或集火';
-      this.elBriefingAltBtn.textContent = '前往新手训练场';
-      this.elBriefingStartBtn.textContent = '击鼓出战';
-    } else {
-      this.elBriefingHint.textContent = '首次征战推荐先入「辽东演武校场」熟悉方阵操控与攻寨';
-      this.elBriefingAltBtn.textContent = '跳过训练 · 直接开战';
-      this.elBriefingStartBtn.textContent = '前往新手训练场';
-    }
+    this.elTrainingRecBadge.textContent = completedBefore ? '可随时复训' : '首次推荐';
+    this.elTrainingRecBadge.classList.toggle('filled', !completedBefore);
   }
 
   public setScenarioMode(scenario: ScenarioId): void {
@@ -1047,13 +1237,16 @@ export class HudController {
     const selSig = selectedSquads
       .map(
         (s) =>
-          `${s.id}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.orderState}:${s.aliveCount}:${s.attackTargetSquadId ?? ''}`,
+          `${s.id}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.orderState}:${s.aliveCount}:${s.tacticalFlags}:${Math.round(s.fatigue * 20)}:${s.attackTargetSquadId ?? ''}`,
       )
       .join('|');
     const objSig = state.objectives
       .map((o) => `${o.id}:${o.status}:${o.progressText}`)
       .join('|');
-    const enemyId = perfInfo.inspectedEnemy?.id ?? '';
+    const enemySnap = perfInfo.inspectedEnemy ?? null;
+    const enemyId = enemySnap
+      ? `${enemySnap.id}:${enemySnap.aliveCount}:${Math.round(enemySnap.quiverRatio * 20)}:${Math.round(enemySnap.morale)}:${enemySnap.tacticalFlags}`
+      : '';
     const finaleActive = Boolean(perfInfo.finaleActive);
     const now = performance.now();
 
@@ -1108,7 +1301,7 @@ export class HudController {
     );
     this.updateSquadRail(playerSquads);
     this.updateSelectionCard(state.squads, perfInfo.inspectedEnemy ?? null);
-    this.updateCommandDock(state.squads, state.scenario);
+    this.updateCommandDock(state.squads, state.scenario, perfInfo);
     this.updateReports(state);
     this.drawMinimap(state, camera);
 
@@ -1132,12 +1325,73 @@ export class HudController {
       .join('');
   }
 
+  private buildBannerBadgesHtml(
+    sq: SquadSnapshot,
+    matchupHint: string,
+  ): string {
+    const tags: string[] = [];
+    const f = sq.tacticalFlags;
+    if (f & TACTICAL_FLAG.FLANKED) tags.push('<span class="wb-tag warn">⚠侧背</span>');
+    if (f & TACTICAL_FLAG.NIGHT_TORCH) tags.push('<span class="wb-tag warn">🔥举火</span>');
+    if (f & TACTICAL_FLAG.WIND_PENALTY) tags.push('<span class="wb-tag warn">💨风沙</span>');
+    if (f & TACTICAL_FLAG.CAV_QUIVER_LOW && tags.length < 2) {
+      tags.push('<span class="wb-tag">🏹箭少</span>');
+    }
+    if (f & TACTICAL_FLAG.FATIGUED && tags.length < 2) {
+      tags.push('<span class="wb-tag warn">疲</span>');
+    }
+    if (f & TACTICAL_FLAG.BRACED && tags.length < 2) {
+      tags.push('<span class="wb-tag">⚔拒马</span>');
+    }
+    if (f & TACTICAL_FLAG.SHIELD_SCREEN && tags.length < 2) {
+      tags.push('<span class="wb-tag">🛡盾屏</span>');
+    }
+    if (f & TACTICAL_FLAG.WAGON_COVER && tags.length < 2) {
+      tags.push('<span class="wb-tag">🛞车掩</span>');
+    }
+    if (f & TACTICAL_FLAG.HIGH_GROUND && tags.length < 2) {
+      tags.push('<span class="wb-tag">⛰高地</span>');
+    }
+    if (f & TACTICAL_FLAG.ATTACK_MOVE && tags.length < 2) {
+      tags.push('<span class="wb-tag">推进</span>');
+    }
+    if (matchupHint) {
+      const cls = matchupHint.includes('防') || matchupHint.includes('险') ? 'warn' : 'counter';
+      tags.unshift(`<span class="wb-tag ${cls}">${matchupHint}</span>`);
+    }
+    return tags.slice(0, 2).join('');
+  }
+
+  private computeMatchupHint(
+    enemy: SquadSnapshot,
+    hasSpear: boolean,
+    hasMatchlock: boolean,
+    hasCav: boolean,
+    hasShield: boolean,
+  ): string {
+    if (enemy.unitType === 'laterjin_cavalry') {
+      if (hasSpear) return '长枪克制';
+      if (hasMatchlock && !hasSpear) return '防骑突袭';
+      return '';
+    }
+    if (enemy.unitType === 'laterjin_heavy_melee') {
+      if (hasMatchlock) return '火铳破甲';
+      if (hasCav && !hasSpear && !hasShield) return '重步险阻';
+      return '';
+    }
+    if (enemy.unitType === 'laterjin_archer') {
+      if (hasCav) return '骑冲优势';
+      if (hasShield) return '盾牌抗箭';
+    }
+    return '';
+  }
+
   private updateWorldBanners(
     state: HudSimulationState,
     camera: THREE.PerspectiveCamera,
     perfInfo: HudPerfInfo,
   ): void {
-    if (perfInfo.inspectMode) {
+    if (perfInfo.inspectMode || perfInfo.worldBannersHidden) {
       this.elWorldBanners.classList.add('hidden');
       return;
     }
@@ -1146,6 +1400,21 @@ export class HudController {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     const activeIds = new Set<string>();
+    this.bannerLayoutScratch.length = 0;
+
+    let hasSpear = false;
+    let hasMatchlock = false;
+    let hasCav = false;
+    let hasShield = false;
+    for (let i = 0; i < state.squads.length; i++) {
+      const s = state.squads[i];
+      if (!s.selected || s.faction !== 'ming' || !s.isVanguardPlayer || s.aliveCount <= 0) continue;
+      if (s.unitType === 'ming_spearman') hasSpear = true;
+      else if (s.unitType === 'ming_matchlock') hasMatchlock = true;
+      else if (s.unitType === 'ming_cavalry') hasCav = true;
+      else if (s.unitType === 'ming_shield_guard') hasShield = true;
+    }
+    const anyMingSel = hasSpear || hasMatchlock || hasCav || hasShield;
 
     for (const sq of state.squads) {
       if (sq.evacuated || sq.aliveCount <= 0) continue;
@@ -1169,36 +1438,73 @@ export class HudController {
             <div class="wb-bar-track"><div class="wb-morale-fill"></div></div>
           </div>
           <div class="wb-state"></div>
+          <div class="wb-badges"></div>
         `;
-        el.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (role === 'ming') {
-            this.callbacks.onSelectSquad(sq.id, ev.shiftKey);
-          } else {
-            this.callbacks.onInspectEnemy(sq.id);
-          }
-        });
-        el.addEventListener('contextmenu', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (role === 'jin') {
-            this.callbacks.onAttackSquad(sq.id);
-          }
-        });
-
-        node = {
+        const createdNode: WorldBannerNode = {
           el,
           role,
           squadId: sq.id,
+          unitType: sq.unitType,
           countEl: el.querySelector('.wb-count') as HTMLElement,
           hpFillEl: el.querySelector('.wb-hp-fill') as HTMLElement,
           moraleFillEl: el.querySelector('.wb-morale-fill') as HTMLElement,
           stateEl: el.querySelector('.wb-state') as HTMLElement,
+          badgesEl: el.querySelector('.wb-badges') as HTMLElement,
+          downX: 0,
+          downY: 0,
+          wasDragged: false,
           lastSummary: '',
         };
+        el.addEventListener('pointerdown', (ev) => {
+          createdNode.downX = ev.clientX;
+          createdNode.downY = ev.clientY;
+          createdNode.wasDragged = false;
+        });
+        el.addEventListener('pointerup', (ev) => {
+          createdNode.wasDragged =
+            Math.hypot(ev.clientX - createdNode.downX, ev.clientY - createdNode.downY) > 6;
+        });
+        el.addEventListener('click', (ev) => {
+          if (createdNode.wasDragged) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (createdNode.role === 'ming') {
+            this.callbacks.onSelectSquad(sq.id, ev.shiftKey, false);
+          } else {
+            this.callbacks.onInspectEnemy(sq.id, false);
+          }
+        });
+        el.addEventListener('dblclick', (ev) => {
+          if (createdNode.wasDragged) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (createdNode.role === 'ming') {
+            this.callbacks.onSelectSameType(createdNode.unitType);
+          } else {
+            this.callbacks.onInspectEnemy(sq.id, true);
+          }
+        });
+        el.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          if (createdNode.wasDragged) return;
+          ev.stopPropagation();
+          if (createdNode.role === 'jin') {
+            this.callbacks.onAttackSquad(sq.id);
+          }
+        });
+
+        node = createdNode;
         this.worldBannerEls.set(sq.id, node);
         this.elWorldBanners.appendChild(el);
+      }
+
+      // 动态更新友军被接应归建后的 role 样式
+      const actualRole: 'ming' | 'ally' | 'jin' =
+        sq.faction === 'laterjin' ? 'jin' : sq.isVanguardPlayer ? 'ming' : 'ally';
+      if (node.role !== actualRole) {
+        node.role = actualRole;
+        node.el.classList.remove('ming', 'ally', 'jin');
+        node.el.classList.add(actualRole);
       }
 
       this.tmpProj.set(sq.centerX, sq.centerY + 4.0, sq.centerZ).project(camera);
@@ -1218,8 +1524,8 @@ export class HudController {
 
       node.el.style.display = '';
       const px = Math.round(nx * vw);
-      const py = Math.round(ny * vh);
-      node.el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, -100%)`;
+      const py = Math.max(88, Math.round(ny * vh));
+      this.bannerLayoutScratch.push({ node, px, py });
 
       const hpPct = Math.max(0, Math.min(100, Math.round((sq.aliveCount / Math.max(1, sq.initialCount)) * 100)));
       const moralePct = Math.max(0, Math.min(100, Math.round(sq.morale)));
@@ -1233,17 +1539,36 @@ export class HudController {
           : sq.faction === 'ming' && !sq.isVanguardPlayer
             ? '友军'
             : COMMAND_TEXT[sq.command];
-      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isRouted ? 1 : 0}`;
+      const matchupHint =
+        actualRole === 'jin' && anyMingSel && (isHovered || isInspected)
+          ? this.computeMatchupHint(sq, hasSpear, hasMatchlock, hasCav, hasShield)
+          : '';
+      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${matchupHint}`;
       if (summary !== node.lastSummary) {
         node.lastSummary = summary;
         node.countEl.textContent = `${sq.aliveCount}`;
         node.hpFillEl.style.width = `${hpPct}%`;
         node.moraleFillEl.style.width = `${moralePct}%`;
         node.stateEl.textContent = stateText;
+        node.badgesEl.innerHTML = this.buildBannerBadgesHtml(sq, matchupHint);
         node.el.classList.toggle('selected', sq.selected || isInspected);
         node.el.classList.toggle('hovered', isHovered);
         node.el.classList.toggle('routed', isRouted);
       }
+    }
+
+    // 轻量屏幕防重叠排斥：混战时将重叠上方旗牌上移 38px
+    const layout = this.bannerLayoutScratch;
+    layout.sort((a, b) => b.py - a.py);
+    for (let i = 0; i < layout.length; i++) {
+      const cur = layout[i];
+      for (let j = 0; j < i; j++) {
+        const prev = layout[j];
+        if (Math.abs(cur.px - prev.px) < 88 && Math.abs(cur.py - prev.py) < 38) {
+          cur.py = Math.max(82, prev.py - 38);
+        }
+      }
+      cur.node.el.style.transform = `translate3d(${cur.px}px, ${cur.py}px, 0) translate(-50%, -100%)`;
     }
 
     for (const [id, node] of this.worldBannerEls.entries()) {
@@ -1274,7 +1599,10 @@ export class HudController {
           </div>
         `;
         btn.addEventListener('click', (ev) => {
-          this.callbacks.onSelectSquad(sq.id, ev.shiftKey);
+          this.callbacks.onSelectSquad(sq.id, ev.shiftKey, true);
+        });
+        btn.addEventListener('dblclick', () => {
+          this.callbacks.onSelectSameType(sq.unitType);
         });
         this.squadCardEls.set(sq.id, btn);
         this.elSquadRail.appendChild(btn);
@@ -1330,6 +1658,12 @@ export class HudController {
     const avgMorale = Math.round(
       primaryList.reduce((sum, s) => sum + s.morale, 0) / primaryList.length,
     );
+    const avgFatiguePct = Math.round(
+      (primaryList.reduce((sum, s) => sum + s.fatigue, 0) / primaryList.length) * 100,
+    );
+    const avgCohesionPct = Math.round(
+      (primaryList.reduce((sum, s) => sum + s.cohesion, 0) / primaryList.length) * 100,
+    );
 
     const litCount =
       primary.orderState === 'STEADY'
@@ -1350,6 +1684,9 @@ export class HudController {
 
     const showReload = primary.unitType === 'ming_matchlock';
     const reloadPct = Math.round(primary.volleyReady * 100);
+    const showQuiver =
+      primary.unitType === 'laterjin_archer' || primary.unitType === 'laterjin_cavalry';
+    const quiverPct = Math.round(primary.quiverRatio * 100);
 
     const statusTags: string[] = [];
     if (isEnemyPreview) {
@@ -1360,6 +1697,26 @@ export class HudController {
     }
     if (primary.inFord) statusTags.push('涉渡浅滩');
     if (primary.isCavalry) statusTags.push('无铠战骑');
+    const f = primary.tacticalFlags;
+    if (f & TACTICAL_FLAG.BRACED) statusTags.push('拒马就绪');
+    if (f & TACTICAL_FLAG.SHIELD_SCREEN) statusTags.push('盾屏掩护');
+    if (f & TACTICAL_FLAG.HIGH_GROUND) statusTags.push('高地增益');
+    if (f & TACTICAL_FLAG.WAGON_COVER) statusTags.push('重车掩体');
+    if (f & TACTICAL_FLAG.FLANKED) statusTags.push('侧背受敌');
+    if (f & TACTICAL_FLAG.WIND_PENALTY) statusTags.push('狂风-32%');
+    if (f & TACTICAL_FLAG.NIGHT_TORCH) statusTags.push('举火暴露');
+
+    const enemyPeekHtml =
+      !isEnemyPreview && inspectedEnemy
+        ? `<div class="sel-multi-note">
+             <span>侦察：${inspectedEnemy.name} (${inspectedEnemy.aliveCount}) · 士气 ${Math.round(inspectedEnemy.morale)}%${
+               inspectedEnemy.unitType === 'laterjin_archer' ||
+               inspectedEnemy.unitType === 'laterjin_cavalry'
+                 ? ` · 箭囊 ${Math.round(inspectedEnemy.quiverRatio * 100)}%`
+                 : ''
+             }</span>
+           </div>`
+        : '';
 
     this.elSelectionCard.innerHTML = `
       <span class="corner-ornament tl"></span>
@@ -1378,7 +1735,7 @@ export class HudController {
           </div>
           <div class="sel-tags-row">
             <span class="sel-layer-tag">${lore.evidenceTag}</span>
-            ${statusTags.map((t) => `<span class="ford-badge">${t}</span>`).join('')}
+            ${statusTags.slice(0, 4).map((t) => `<span class="ford-badge">${t}</span>`).join('')}
           </div>
         </div>
       </div>
@@ -1398,13 +1755,24 @@ export class HudController {
         <div class="order-caption">${lore.role}</div>
       </div>
 
+      <div class="sel-metrics-row">
+        <div class="sel-metric-box">
+          <div class="sel-metric-head"><span>疲劳</span><span>${avgFatiguePct}%</span></div>
+          <div class="sel-metric-track"><div class="sel-metric-fill fatigue" style="width:${avgFatiguePct}%"></div></div>
+        </div>
+        <div class="sel-metric-box">
+          <div class="sel-metric-head"><span>整齐度</span><span>${avgCohesionPct}%</span></div>
+          <div class="sel-metric-track"><div class="sel-metric-fill" style="width:${avgCohesionPct}%"></div></div>
+        </div>
+      </div>
+
       ${
         showReload && !isEnemyPreview
           ? `
         <div class="reload-section">
           <div class="reload-head">
-            <span>火绳鸟铳 (${primary.fireAtWill ? '自由射击' : '停火留弹'})</span>
-            <span>${reloadPct >= 99 ? '齐射就绪' : `${reloadPct}%`}</span>
+            <span>三段击火绳 (${primary.fireAtWill ? '自由射击' : '停火留弹'})</span>
+            <span>${reloadPct >= 99 ? '轮射就绪' : `${reloadPct}%`}</span>
           </div>
           <div class="reload-track">
             <div class="reload-fill ${reloadPct >= 99 ? 'ready' : ''}" style="width: ${reloadPct}%"></div>
@@ -1415,11 +1783,28 @@ export class HudController {
       }
 
       ${
-        primaryList.length > 1
-          ? `<div class="sel-multi-note">右键拖拽可一字排开，或按 Z / C 集体变阵冲锋</div>`
+        showQuiver
+          ? `
+        <div class="reload-section">
+          <div class="reload-head">
+            <span>八旗箭囊余量</span>
+            <span>${quiverPct}%</span>
+          </div>
+          <div class="reload-track">
+            <div class="sel-metric-fill quiver" style="width: ${quiverPct}%"></div>
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      ${
+        enemyPeekHtml ||
+        (primaryList.length > 1
+          ? `<div class="sel-multi-note">右键拖拽自动分层拉阵 · Ctrl+右键/L锁阵推进</div>`
           : isEnemyPreview
             ? `<div class="sel-multi-note">选中我军后右键点此敌阵可直接追击集火或冲锋</div>`
-            : ''
+            : '')
       }
     `;
   }
@@ -1427,6 +1812,7 @@ export class HudController {
   private updateCommandDock(
     squads: SquadSnapshot[],
     scenario: ScenarioId = this.currentScenario,
+    perfInfo?: HudPerfInfo,
   ): void {
     const selectedMing = squads.filter(
       (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
@@ -1453,6 +1839,13 @@ export class HudController {
       btn.disabled = !hasSelection;
       btn.classList.toggle('active', hasSelection && activeShape === shape);
     });
+
+    this.elAttackMoveBtn.disabled = !hasSelection;
+    this.elAttackMoveBtn.classList.toggle('active', Boolean(perfInfo?.attackMoveMode));
+    this.elLockFormationBtn.disabled = !hasSelection;
+    this.elLockFormationBtn.classList.toggle('active', Boolean(perfInfo?.lockFormationMode));
+    this.elBannersToggleBtn.textContent = perfInfo?.worldBannersHidden ? '旗牌:隐' : '旗牌:开';
+    this.elBannersToggleBtn.classList.toggle('active', Boolean(perfInfo?.worldBannersHidden));
 
     const matchlocks = selectedMing.filter((s) => s.unitType === 'ming_matchlock');
     if (matchlocks.length > 0) {
@@ -1673,9 +2066,11 @@ export class HudController {
       : ['先锋鏖战时长', '北岸先锋余部', '累计歼灭八旗'];
 
     const actionsHtml = isTrainingOutcome
-      ? `<button type="button" class="outcome-secondary-btn" data-el="outcome-restart">再练一局</button>
-         <button type="button" class="outcome-restart-btn" data-el="outcome-enter-battle">开赴浑河实战（第一关）</button>`
-      : `<button type="button" class="outcome-restart-btn" data-el="outcome-restart">再战浑河</button>`;
+      ? `<button type="button" class="outcome-secondary-btn" data-el="outcome-mode-select">返回模式选择</button>
+         <button type="button" class="outcome-secondary-btn" data-el="outcome-restart">再练一局</button>
+         <button type="button" class="outcome-restart-btn" data-el="outcome-enter-battle">开赴第一关战役</button>`
+      : `<button type="button" class="outcome-secondary-btn" data-el="outcome-mode-select">返回模式选择</button>
+         <button type="button" class="outcome-restart-btn" data-el="outcome-restart">再战浑河</button>`;
 
     this.elOutcomeModal.innerHTML = `
       <span class="corner-ornament tl"></span>
@@ -1730,8 +2125,15 @@ export class HudController {
 
     this.elOutcomeOverlay.classList.remove('hidden');
     this.q('[data-el="outcome-restart"]').addEventListener('click', () => {
-      this.callbacks.onRestart();
+      this.callbacks.onRestart(true);
     });
+    const modeSelectBtn = this.elOutcomeModal.querySelector('[data-el="outcome-mode-select"]');
+    if (modeSelectBtn) {
+      modeSelectBtn.addEventListener('click', () => {
+        this.elOutcomeOverlay.classList.add('hidden');
+        this.callbacks.onOpenModeSelect();
+      });
+    }
     const enterBattleBtn = this.elOutcomeModal.querySelector('[data-el="outcome-enter-battle"]');
     if (enterBattleBtn) {
       enterBattleBtn.addEventListener('click', () => {

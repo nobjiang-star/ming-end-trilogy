@@ -343,6 +343,202 @@ function createCampTentGeometry(): THREE.ExtrudeGeometry {
   return tentGeo;
 }
 
+/** 1619 明末边军/八旗中军大帐（宽脊垂檐 + 前挑雨搭 + 顶柱宝瓶，ADR-045） */
+function buildGrandCommandTent(
+  canvasMat: THREE.Material,
+  trimMat: THREE.Material,
+  woodMat: THREE.Material,
+  scale = 1.65,
+): THREE.Group {
+  const g = new THREE.Group();
+  const tentBody = new THREE.Mesh(createCampTentGeometry(), canvasMat);
+  tentBody.scale.set(scale * 1.12, scale * 1.05, scale * 1.18);
+  tentBody.castShadow = true;
+  tentBody.receiveShadow = true;
+  g.add(tentBody);
+
+  // 压顶脊梁与彩色滚边垂檐
+  const ridgeBeam = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.22, 4.5 * scale * 1.24),
+    woodMat,
+  );
+  ridgeBeam.position.set(0, 2.35 * scale * 1.05, 0);
+  ridgeBeam.castShadow = true;
+  g.add(ridgeBeam);
+
+  const canopy = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6 * scale, 0.12, 1.5 * scale),
+    trimMat,
+  );
+  canopy.position.set(0, 1.55 * scale, 2.25 * scale * 1.18 + 0.55 * scale);
+  canopy.rotation.x = 0.22;
+  canopy.castShadow = true;
+  g.add(canopy);
+
+  const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.2 * scale, 6);
+  for (const sx of [-1.15 * scale, 1.15 * scale]) {
+    const post = new THREE.Mesh(postGeo, woodMat);
+    post.position.set(sx, 1.0 * scale, 2.25 * scale * 1.18 + 1.15 * scale);
+    post.castShadow = true;
+    g.add(post);
+  }
+  return g;
+}
+
+/** 1619 木构瞭望箭楼/角楼（四根立柱 + X 形斜撑 + 3.2m 守望栈台护栏 + 披檐坡顶 + 旗杆） */
+function buildTimberWatchtower(
+  woodMat: THREE.Material,
+  roofMat: THREE.Material,
+  flagMat: THREE.MeshStandardMaterial,
+  flagPhase: number,
+  heightScale = 1.0,
+): THREE.Group {
+  const g = new THREE.Group();
+  const h = heightScale;
+  const deckY = 3.25 * h;
+  const halfSpan = 1.25;
+
+  const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.1 * h, 6);
+  for (const px of [-halfSpan, halfSpan]) {
+    for (const pz of [-halfSpan, halfSpan]) {
+      const p = new THREE.Mesh(postGeo, woodMat);
+      p.position.set(px, 2.5 * h, pz);
+      p.castShadow = true;
+      p.receiveShadow = true;
+      g.add(p);
+    }
+  }
+
+  // 水平横枋与斜撑
+  const railGeoX = new THREE.BoxGeometry(halfSpan * 2.15, 0.14, 0.14);
+  const railGeoZ = new THREE.BoxGeometry(0.14, 0.14, halfSpan * 2.15);
+  for (const ry of [1.45 * h, deckY, deckY + 0.88]) {
+    for (const sz of [-halfSpan, halfSpan]) {
+      const rx = new THREE.Mesh(railGeoX, woodMat);
+      rx.position.set(0, ry, sz);
+      rx.castShadow = true;
+      g.add(rx);
+    }
+    for (const sx of [-halfSpan, halfSpan]) {
+      const rz = new THREE.Mesh(railGeoZ, woodMat);
+      rz.position.set(sx, ry, 0);
+      rz.castShadow = true;
+      g.add(rz);
+    }
+  }
+
+  // 守望木板平台
+  const deck = new THREE.Mesh(
+    new THREE.BoxGeometry(halfSpan * 2.35, 0.18, halfSpan * 2.35),
+    woodMat,
+  );
+  deck.position.set(0, deckY, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  g.add(deck);
+
+  // 披檐四坡木顶
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.35, 1.35 * h, 4), roofMat);
+  roof.position.set(0, 5.35 * h, 0);
+  roof.rotation.y = Math.PI * 0.25;
+  roof.castShadow = true;
+  g.add(roof);
+
+  // 塔顶旗杆与战旗
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.048, 2.2 * h, 6),
+    woodMat,
+  );
+  pole.position.set(0, 6.45 * h, 0);
+  g.add(pole);
+
+  const flagMesh = createWavingFlagMesh(flagPhase, flagMat);
+  flagMesh.scale.setScalar(0.75);
+  flagMesh.position.set(0.04, 6.95 * h, 0);
+  g.add(flagMesh);
+
+  return g;
+}
+
+/** 篝火铁盆（含微光炭火核心） */
+function buildCampBrazier(
+  woodMat: THREE.Material,
+  ironMat: THREE.Material,
+  emberMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.34, 0.34, 8), ironMat);
+  bowl.position.y = 0.56;
+  bowl.castShadow = true;
+  g.add(bowl);
+
+  const ember = new THREE.Mesh(new THREE.DodecahedronGeometry(0.36, 0), emberMat);
+  ember.scale.set(1.15, 0.65, 1.15);
+  ember.position.y = 0.72;
+  g.add(ember);
+
+  const legGeo = new THREE.CylinderGeometry(0.045, 0.06, 0.72, 5);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const leg = new THREE.Mesh(legGeo, woodMat);
+    leg.position.set(Math.cos(a) * 0.32, 0.32, Math.sin(a) * 0.32);
+    leg.rotation.z = Math.cos(a) * 0.25;
+    leg.rotation.x = -Math.sin(a) * 0.25;
+    g.add(leg);
+  }
+  return g;
+}
+
+/** 兵器架与拒马鹿角 */
+function buildWeaponRack(woodMat: THREE.Material, ironMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const postGeo = new THREE.CylinderGeometry(0.04, 0.05, 1.45, 5);
+  for (const sx of [-0.95, 0.95]) {
+    const p = new THREE.Mesh(postGeo, woodMat);
+    p.position.set(sx, 0.72, 0);
+    p.castShadow = true;
+    g.add(p);
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.08), woodMat);
+  bar.position.set(0, 1.25, 0);
+  g.add(bar);
+
+  const shaftGeo = new THREE.CylinderGeometry(0.022, 0.024, 2.35, 5);
+  const tipGeo = new THREE.ConeGeometry(0.045, 0.22, 4);
+  for (let i = -2; i <= 2; i++) {
+    const sp = new THREE.Mesh(shaftGeo, woodMat);
+    sp.position.set(i * 0.34, 1.15, 0.18);
+    sp.rotation.x = -0.22;
+    g.add(sp);
+    const tip = new THREE.Mesh(tipGeo, ironMat);
+    tip.position.set(i * 0.34, 2.34, -0.08);
+    tip.rotation.x = -0.22;
+    g.add(tip);
+  }
+  return g;
+}
+
+function buildAbatisCluster(woodMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const stakeGeo = new THREE.CylinderGeometry(0.05, 0.08, 2.1, 5);
+  for (let k = -1; k <= 1; k++) {
+    for (const tilt of [-0.52, 0.52]) {
+      const s = new THREE.Mesh(stakeGeo, woodMat);
+      s.position.set(k * 0.75, 0.72, 0);
+      s.rotation.x = tilt;
+      s.rotation.z = (tilt > 0 ? 0.18 : -0.18);
+      s.castShadow = true;
+      g.add(s);
+    }
+  }
+  const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.4, 6), woodMat);
+  spine.rotation.z = Math.PI * 0.5;
+  spine.position.y = 0.68;
+  spine.castShadow = true;
+  g.add(spine);
+  return g;
+}
+
 /** 3. 浑河南岸萨尔浒山大营木栅、帐幕与苏子河界藩山吉林崖要塞墙 */
 function buildPalisadesAndCampProps(
   textures: AssetTextureSet,
@@ -1361,46 +1557,80 @@ export function buildTrainingEnvironment(
     roughness: 0.9,
   });
 
-  // 2A. 西侧点将台 (-56, 0)
+  // 2A. 西侧明军演武大营：多层点将台、中军大帐、六座营帐、双箭楼与后缘护栏 (-58, 0)
   const baseX = TRAINING_WORLD.mingBaseCenter.x;
   const baseZ = TRAINING_WORLD.mingBaseCenter.z;
   const baseY = sampleTerrainHeight(baseX, baseZ);
-  const dais = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.55, 11.4), woodCrateMat);
-  dais.position.set(baseX, baseY + 0.16, baseZ);
+  const dais = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.65, 13.6), woodCrateMat);
+  dais.position.set(baseX, baseY + 0.22, baseZ);
   dais.castShadow = true;
   dais.receiveShadow = true;
   propsGroup.add(dais);
 
-  // 2B. 东侧敌军木寨木栅 (48, 0) + 宽大门柱
+  const upperDais = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.35, 8.2), woodCrateMat);
+  upperDais.position.set(baseX - 0.8, baseY + 0.72, baseZ);
+  upperDais.castShadow = true;
+  upperDais.receiveShadow = true;
+  propsGroup.add(upperDais);
+
+  // 2B. 东侧敌军大型四门木寨（56m 直径）：加高加固木栅 + 横枋 + 四角箭楼 + 西门门楼牌坊
   const logMerged = createSharpenedLogGeometry();
 
   const logMatrices: THREE.Matrix4[] = [];
   const logColors: THREE.Color[] = [];
+  const railMatrices: THREE.Matrix4[] = [];
   const baseCol = new THREE.Color();
   const campX = TRAINING_WORLD.enemyCampCenter.x;
   const campZ = TRAINING_WORLD.enemyCampCenter.z;
 
-  for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
-    const arcLen = Math.abs(arc.endAngle - arc.startAngle) * arc.radius;
-    const count = Math.max(16, Math.floor(arcLen / 0.44));
+  const addPalisadeArcLogs = (
+    cx: number,
+    cz: number,
+    startAng: number,
+    endAng: number,
+    rad: number,
+    stepLen: number,
+    scaleMul: number,
+  ): void => {
+    const arcLen = Math.abs(endAng - startAng) * rad;
+    const count = Math.max(14, Math.floor(arcLen / stepLen));
     for (let i = 0; i <= count; i++) {
-      const angle = THREE.MathUtils.lerp(arc.startAngle, arc.endAngle, i / count);
-      const r = arc.radius + (rng() - 0.5) * 0.45;
-      const x = campX + Math.cos(angle) * r;
-      const z = campZ + Math.sin(angle) * r;
+      const angle = THREE.MathUtils.lerp(startAng, endAng, i / count);
+      const r = rad + (rng() - 0.5) * 0.42;
+      const x = cx + Math.cos(angle) * r;
+      const z = cz + Math.sin(angle) * r;
       const y = sampleTerrainHeight(x, z);
       dummy.position.set(x, y - 0.1, z);
-      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
-      const th = 0.88 + rng() * 0.32;
-      const h = 0.9 + rng() * 0.28;
+      dummy.rotation.set((rng() - 0.5) * 0.1, rng() * Math.PI * 2, (rng() - 0.5) * 0.1);
+      const th = (0.95 + rng() * 0.28) * scaleMul;
+      const h = (1.08 + rng() * 0.26) * scaleMul;
       dummy.scale.set(th, h, th);
       dummy.updateMatrix();
       logMatrices.push(dummy.matrix.clone());
-      const shade = 0.8 + rng() * 0.24;
-      baseCol.setRGB(shade, shade * 0.95, shade * 0.88);
+      const shade = 0.76 + rng() * 0.24;
+      baseCol.setRGB(shade, shade * 0.94, shade * 0.86);
       logColors.push(baseCol.clone());
+
+      if (i > 0 && i % 4 === 0) {
+        const prevAngle = THREE.MathUtils.lerp(startAng, endAng, (i - 4) / count);
+        const midAng = (angle + prevAngle) * 0.5;
+        const mx = cx + Math.cos(midAng) * rad;
+        const mz = cz + Math.sin(midAng) * rad;
+        dummy.position.set(mx, sampleTerrainHeight(mx, mz) + 1.45 * scaleMul, mz);
+        dummy.rotation.set(0, -midAng, 0);
+        dummy.scale.set(0.18, 0.22, Math.abs(angle - prevAngle) * rad * 1.06);
+        dummy.updateMatrix();
+        railMatrices.push(dummy.matrix.clone());
+      }
     }
+  };
+
+  for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
+    addPalisadeArcLogs(campX, campZ, arc.startAngle, arc.endAngle, arc.radius, 0.44, 1.16);
   }
+  // 西侧明军营盘后缘防御木栅（严禁挡住前方步骑演武场地）
+  addPalisadeArcLogs(baseX, baseZ, Math.PI - 0.72, Math.PI + 0.72, 22, 0.5, 0.98);
+
   const logInst = new THREE.InstancedMesh(logMerged, timberMat, logMatrices.length);
   logInst.castShadow = true;
   logInst.receiveShadow = true;
@@ -1412,83 +1642,18 @@ export function buildTrainingEnvironment(
   if (logInst.instanceColor) logInst.instanceColor.needsUpdate = true;
   propsGroup.add(logInst);
 
-  // 宽敞西寨门门柱（正对攻寨路线，留出 ~28m 开阔通路）
-  const gatePostGeo = new THREE.CylinderGeometry(0.24, 0.3, 3.4, 8);
-  for (const ang of [-2.35, 2.35]) {
-    const gx = campX + Math.cos(ang) * TRAINING_WORLD.enemyCampRadius;
-    const gz = campZ + Math.sin(ang) * TRAINING_WORLD.enemyCampRadius;
-    const gy = sampleTerrainHeight(gx, gz);
-    const post = new THREE.Mesh(gatePostGeo, woodCrateMat);
-    post.position.set(gx, gy + 1.55, gz);
-    post.castShadow = true;
-    propsGroup.add(post);
-  }
-
-  // 2C. 南北演武草靶架摆设（z = ±32，点缀校场氛围且不挡行军路线）
-  const strawMat = new THREE.MeshStandardMaterial({ color: 0xc2a86b, roughness: 0.96 });
-  const targetDiscGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.28, 12);
-  targetDiscGeo.rotateZ(Math.PI * 0.5);
-  const targetStandGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.5, 6);
-  for (const sz of [-32, 32]) {
-    for (const sx of [-14, 0, 14]) {
-      const sy = sampleTerrainHeight(sx, sz);
-      const stand = new THREE.Mesh(targetStandGeo, woodCrateMat);
-      stand.position.set(sx, sy + 0.72, sz);
-      stand.castShadow = true;
-      propsGroup.add(stand);
-
-      const disc = new THREE.Mesh(targetDiscGeo, strawMat);
-      disc.position.set(sx, sy + 1.15, sz);
-      disc.rotation.y = sz < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      disc.castShadow = true;
-      propsGroup.add(disc);
+  const railGeo = new THREE.BoxGeometry(1, 1, 1);
+  if (railMatrices.length > 0) {
+    const railInst = new THREE.InstancedMesh(railGeo, woodCrateMat, railMatrices.length);
+    railInst.castShadow = true;
+    for (let i = 0; i < railMatrices.length; i++) {
+      railInst.setMatrixAt(i, railMatrices[i]);
     }
+    railInst.instanceMatrix.needsUpdate = true;
+    propsGroup.add(railInst);
   }
 
-  // 2D. 帐幕与辎重木箱
-  const canvasMat = new THREE.MeshStandardMaterial({
-    color: 0xd6cebc,
-    map: tex.canvasTent.map,
-    roughness: 0.94,
-    side: THREE.DoubleSide,
-  });
-  const tentGeo = createCampTentGeometry();
-
-  const tentSpecs = [
-    { x: baseX - 7, z: -9, rot: 0.25 },
-    { x: baseX - 7, z: 9, rot: -0.25 },
-    { x: campX + 7, z: -9, rot: -0.9 },
-    { x: campX + 10, z: 2, rot: 1.55 },
-    { x: campX + 5, z: 10, rot: 2.3 },
-  ];
-  const tentInst = new THREE.InstancedMesh(tentGeo, canvasMat, tentSpecs.length);
-  tentInst.castShadow = true;
-  tentInst.receiveShadow = true;
-  for (let i = 0; i < tentSpecs.length; i++) {
-    const tp = tentSpecs[i];
-    dummy.position.set(tp.x, sampleTerrainHeight(tp.x, tp.z) - 0.15, tp.z);
-    dummy.rotation.set(0, tp.rot, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    tentInst.setMatrixAt(i, dummy.matrix);
-  }
-  tentInst.instanceMatrix.needsUpdate = true;
-  propsGroup.add(tentInst);
-
-  const crateGeo = new THREE.BoxGeometry(1.15, 0.85, 0.9);
-  for (const [cx, cz] of [
-    [campX + 2, -11],
-    [campX + 3.5, -10.5],
-    [campX + 2, 11],
-  ]) {
-    const cr = new THREE.Mesh(crateGeo, woodCrateMat);
-    cr.position.set(cx, sampleTerrainHeight(cx, cz) + 0.4, cz);
-    cr.rotation.y = rng() * 0.8;
-    cr.castShadow = true;
-    propsGroup.add(cr);
-  }
-
-  // 2E. 西侧点将台双朱红旗 + 东侧敌寨中央动态夺旗杆与地面占领光环
+  // 共享战旗与铁器/火炭/屋檐材质
   const flagUniforms = {
     uFlagTime: { value: 0 },
     uFlagWind: { value: 0.45 },
@@ -1515,6 +1680,242 @@ export function buildTrainingEnvironment(
     side: THREE.DoubleSide,
   });
   patchMainFlagMaterial(jinFlagMat, flagUniforms);
+
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: 0x5d4935,
+    map: tex.woodBark.map,
+    roughness: 0.95,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3e42,
+    roughness: 0.58,
+    metalness: 0.65,
+  });
+  const emberMat = new THREE.MeshStandardMaterial({
+    color: 0xd9581a,
+    emissive: 0xff6b1a,
+    emissiveIntensity: 1.4,
+    roughness: 0.8,
+  });
+
+  // 2B-2. 西门高大木构门楼牌坊（双门楼塔 + 高架横梁匾额，下方 18.7m 宽畅通无阻）
+  const gatePostGeo = new THREE.CylinderGeometry(0.28, 0.34, 4.8, 8);
+  const gateTowerCoords: { x: number; z: number }[] = [];
+  for (const ang of [-2.80, 2.80]) {
+    const gx = campX + Math.cos(ang) * TRAINING_WORLD.enemyCampRadius;
+    const gz = campZ + Math.sin(ang) * TRAINING_WORLD.enemyCampRadius;
+    const gy = sampleTerrainHeight(gx, gz);
+    gateTowerCoords.push({ x: gx, z: gz });
+
+    const post = new THREE.Mesh(gatePostGeo, woodCrateMat);
+    post.position.set(gx, gy + 2.2, gz);
+    post.castShadow = true;
+    propsGroup.add(post);
+
+    const tower = buildTimberWatchtower(woodCrateMat, roofMat, jinFlagMat, ang + 1.1, 1.08);
+    tower.position.set(gx + 0.6, gy, gz + (gz < 0 ? -1.4 : 1.4));
+    propsGroup.add(tower);
+  }
+  if (gateTowerCoords.length === 2) {
+    const gA = gateTowerCoords[0];
+    const gB = gateTowerCoords[1];
+    const gSpan = Math.hypot(gB.x - gA.x, gB.z - gA.z);
+    const midY = (sampleTerrainHeight(gA.x, gA.z) + sampleTerrainHeight(gB.x, gB.z)) * 0.5;
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.58, gSpan), woodCrateMat);
+    lintel.position.set((gA.x + gB.x) * 0.5, midY + 4.85, (gA.z + gB.z) * 0.5);
+    lintel.castShadow = true;
+    propsGroup.add(lintel);
+
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.05, 4.4), jinFlagMat);
+    plaque.position.set((gA.x + gB.x) * 0.5 - 0.12, midY + 5.15, (gA.z + gB.z) * 0.5);
+    plaque.castShadow = true;
+    propsGroup.add(plaque);
+  }
+
+  // 四角望楼 + 明军营盘后翼双望楼
+  for (const [tx, tz, ph] of [
+    [campX - 18, campZ - 21, 0.4],
+    [campX + 19, campZ - 20, 1.7],
+    [campX + 19, campZ + 20, 2.9],
+    [campX - 18, campZ + 21, 4.1],
+  ]) {
+    const tw = buildTimberWatchtower(woodCrateMat, roofMat, jinFlagMat, ph, 1.0);
+    tw.position.set(tx, sampleTerrainHeight(tx, tz), tz);
+    propsGroup.add(tw);
+  }
+  for (const [tx, tz, ph] of [
+    [baseX - 10, baseZ - 17, 0.8],
+    [baseX - 10, baseZ + 17, 2.4],
+  ]) {
+    const tw = buildTimberWatchtower(woodCrateMat, roofMat, mingFlagMat, ph, 0.96);
+    tw.position.set(tx, sampleTerrainHeight(tx, tz), tz);
+    propsGroup.add(tw);
+  }
+
+  // 东寨外西北/西南两翼拒马鹿角（严控在侧翼，留空西正面驰道大门）
+  for (const ang of [-2.52, -2.24, -1.96, 1.96, 2.24, 2.52]) {
+    const ax = campX + Math.cos(ang) * (TRAINING_WORLD.enemyCampRadius + 3.4);
+    const az = campZ + Math.sin(ang) * (TRAINING_WORLD.enemyCampRadius + 3.4);
+    const ab = buildAbatisCluster(woodCrateMat);
+    ab.position.set(ax, sampleTerrainHeight(ax, az), az);
+    ab.rotation.y = -ang + Math.PI * 0.5;
+    propsGroup.add(ab);
+  }
+
+  // 2C. 南北演武草靶架摆设（z = ±34，点缀校场氛围且不挡行军路线）
+  const strawMat = new THREE.MeshStandardMaterial({ color: 0xc2a86b, roughness: 0.96 });
+  const targetDiscGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.28, 12);
+  targetDiscGeo.rotateZ(Math.PI * 0.5);
+  const targetStandGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.5, 6);
+  for (const sz of [-34, 34]) {
+    for (const sx of [-14, 0, 14]) {
+      const sy = sampleTerrainHeight(sx, sz);
+      const stand = new THREE.Mesh(targetStandGeo, woodCrateMat);
+      stand.position.set(sx, sy + 0.72, sz);
+      stand.castShadow = true;
+      propsGroup.add(stand);
+
+      const disc = new THREE.Mesh(targetDiscGeo, strawMat);
+      disc.position.set(sx, sy + 1.15, sz);
+      disc.rotation.y = sz < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      disc.castShadow = true;
+      propsGroup.add(disc);
+    }
+  }
+
+  // 2D. 双方中军大帐 + 成片士兵营帐群 + 篝火兵器架辎重马厩（中央校场夺旗区保持开阔交战）
+  const canvasMat = new THREE.MeshStandardMaterial({
+    color: 0xd6cebc,
+    map: tex.canvasTent.map,
+    roughness: 0.94,
+    side: THREE.DoubleSide,
+  });
+  const tentGeo = createCampTentGeometry();
+
+  // 东寨敌军中军大帐 (67, 0) 面向西门 + 明军大营中军大帐 (-72, 0) 面向东阵
+  const jinCmdTent = buildGrandCommandTent(canvasMat, jinFlagMat, woodCrateMat, 1.68);
+  jinCmdTent.position.set(campX + 15, sampleTerrainHeight(campX + 15, campZ) - 0.15, campZ);
+  jinCmdTent.rotation.y = -Math.PI * 0.5;
+  propsGroup.add(jinCmdTent);
+
+  const mingCmdTent = buildGrandCommandTent(canvasMat, mingFlagMat, woodCrateMat, 1.56);
+  mingCmdTent.position.set(baseX - 13, sampleTerrainHeight(baseX - 13, baseZ) - 0.15, baseZ);
+  mingCmdTent.rotation.y = Math.PI * 0.5;
+  propsGroup.add(mingCmdTent);
+
+  const tentSpecs = [
+    // 明军大营南北营帐 (6 座)
+    { x: baseX - 9, z: -11, rot: 0.25, sc: 1.05, shade: [0.95, 0.92, 0.88] },
+    { x: baseX - 1, z: -13, rot: 0.1, sc: 1.0, shade: [0.9, 0.88, 0.84] },
+    { x: baseX + 7, z: -12, rot: -0.15, sc: 0.98, shade: [0.94, 0.9, 0.84] },
+    { x: baseX - 9, z: 11, rot: -0.25, sc: 1.05, shade: [0.95, 0.92, 0.88] },
+    { x: baseX - 1, z: 13, rot: -0.1, sc: 1.0, shade: [0.91, 0.87, 0.82] },
+    { x: baseX + 7, z: 12, rot: 0.15, sc: 0.98, shade: [0.93, 0.9, 0.86] },
+    // 东侧敌军木寨南北双列营帐 (10 座)
+    { x: campX - 12, z: -15, rot: -0.2, sc: 1.05, shade: [0.85, 0.87, 0.92] },
+    { x: campX - 4, z: -18, rot: 0.05, sc: 1.12, shade: [0.82, 0.85, 0.9] },
+    { x: campX + 5, z: -17, rot: 0.25, sc: 1.08, shade: [0.87, 0.88, 0.9] },
+    { x: campX + 13, z: -14, rot: 2.35, sc: 1.02, shade: [0.84, 0.86, 0.89] },
+    { x: campX + 19, z: -9, rot: 1.75, sc: 1.0, shade: [0.86, 0.88, 0.91] },
+    { x: campX - 12, z: 15, rot: 0.2, sc: 1.05, shade: [0.86, 0.87, 0.91] },
+    { x: campX - 4, z: 18, rot: -0.05, sc: 1.12, shade: [0.83, 0.85, 0.89] },
+    { x: campX + 5, z: 17, rot: -0.25, sc: 1.08, shade: [0.88, 0.88, 0.9] },
+    { x: campX + 13, z: 14, rot: -2.35, sc: 1.02, shade: [0.84, 0.86, 0.9] },
+    { x: campX + 19, z: 9, rot: -1.75, sc: 1.0, shade: [0.85, 0.87, 0.9] },
+  ];
+  const tentInst = new THREE.InstancedMesh(tentGeo, canvasMat, tentSpecs.length);
+  tentInst.castShadow = true;
+  tentInst.receiveShadow = true;
+  for (let i = 0; i < tentSpecs.length; i++) {
+    const tp = tentSpecs[i];
+    dummy.position.set(tp.x, sampleTerrainHeight(tp.x, tp.z) - 0.15, tp.z);
+    dummy.rotation.set(0, tp.rot, 0);
+    dummy.scale.setScalar(tp.sc);
+    dummy.updateMatrix();
+    tentInst.setMatrixAt(i, dummy.matrix);
+    baseCol.setRGB(tp.shade[0], tp.shade[1], tp.shade[2]);
+    tentInst.setColorAt(i, baseCol);
+  }
+  tentInst.instanceMatrix.needsUpdate = true;
+  if (tentInst.instanceColor) tentInst.instanceColor.needsUpdate = true;
+  propsGroup.add(tentInst);
+
+  // 篝火盆（西明军营 2 处 + 东寨门内侧与大帐前 4 处）
+  for (const [bx, bz] of [
+    [baseX + 5, -7],
+    [baseX + 5, 7],
+    [campX - 21, -8],
+    [campX - 21, 8],
+    [campX + 7, -7],
+    [campX + 7, 7],
+  ]) {
+    const br = buildCampBrazier(woodCrateMat, ironMat, emberMat);
+    br.position.set(bx, sampleTerrainHeight(bx, bz), bz);
+    propsGroup.add(br);
+  }
+
+  // 兵器架与拴马木栏
+  for (const [rx, rz, rrot] of [
+    [baseX + 2, -9.5, 0.3],
+    [baseX + 2, 9.5, -0.3],
+    [campX - 9, -12, 0.15],
+    [campX - 9, 12, -0.15],
+    [campX + 9, -10.5, -0.2],
+    [campX + 9, 10.5, 0.2],
+  ]) {
+    const rk = buildWeaponRack(woodCrateMat, ironMat);
+    rk.position.set(rx, sampleTerrainHeight(rx, rz), rz);
+    rk.rotation.y = rrot;
+    propsGroup.add(rk);
+  }
+
+  // 东寨北翼拴马木栏与草料堆
+  const corralPostsGeo = new THREE.CylinderGeometry(0.08, 0.1, 1.25, 6);
+  for (let i = 0; i < 4; i++) {
+    const cx = campX - 7 + i * 3.2;
+    const cz = campZ - 22.5;
+    const cp = new THREE.Mesh(corralPostsGeo, woodCrateMat);
+    cp.position.set(cx, sampleTerrainHeight(cx, cz) + 0.6, cz);
+    cp.castShadow = true;
+    propsGroup.add(cp);
+  }
+  const corralRail = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.1, 0.1), woodCrateMat);
+  corralRail.position.set(campX - 2.2, sampleTerrainHeight(campX - 2.2, campZ - 22.5) + 0.95, campZ - 22.5);
+  propsGroup.add(corralRail);
+
+  const hayGeo = new THREE.CylinderGeometry(0.95, 1.1, 1.1, 8);
+  for (const [hx, hz] of [
+    [campX - 10, -21],
+    [campX + 1, -21],
+    [campX + 1, 20],
+  ]) {
+    const hay = new THREE.Mesh(hayGeo, strawMat);
+    hay.position.set(hx, sampleTerrainHeight(hx, hz) + 0.52, hz);
+    hay.castShadow = true;
+    propsGroup.add(hay);
+  }
+
+  const crateGeo = new THREE.BoxGeometry(1.18, 0.88, 0.92);
+  for (const [cx, cz] of [
+    [baseX - 5, -7.5],
+    [baseX - 3.6, -7.8],
+    [baseX - 5, 7.5],
+    [campX - 15, -13],
+    [campX - 13.6, -13.2],
+    [campX - 15, 13],
+    [campX + 3, -13.5],
+    [campX + 3, 13.5],
+    [campX + 12, -8],
+    [campX + 12, 8],
+  ]) {
+    const cr = new THREE.Mesh(crateGeo, woodCrateMat);
+    cr.position.set(cx, sampleTerrainHeight(cx, cz) + 0.42, cz);
+    cr.rotation.y = rng() * 0.8;
+    cr.castShadow = true;
+    propsGroup.add(cr);
+  }
+
+  // 2E. 西侧点将台双朱红旗 + 东侧敌寨中央动态夺旗杆与地面占领光环
 
   const poleGeo = new THREE.CylinderGeometry(0.045, 0.065, 5.4, 8);
   for (const [fx, fz, ph] of [

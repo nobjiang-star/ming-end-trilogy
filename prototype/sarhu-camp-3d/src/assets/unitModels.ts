@@ -1908,7 +1908,7 @@ export function createSoldierRig(
     horsePelvis.add(horseNeck);
 
     horseTail = new THREE.Group();
-    horseTail.position.set(0, 0.14, -0.78);
+    horseTail.position.set(0, 0.13, -0.68);
     horseTail.add(new THREE.Mesh(geos.horseTail, mats.horseMane));
     horsePelvis.add(horseTail);
 
@@ -1945,6 +1945,9 @@ export function createSoldierRig(
 
   const pelvis = new THREE.Group();
   pelvis.position.set(0, isCav ? 0.34 : 0.9, isCav ? -0.02 : 0);
+  if (isCav) {
+    pelvis.userData.upperBodyZone = 3;
+  }
   riderParent.add(pelvis);
 
   const torso = new THREE.Group();

@@ -3,7 +3,7 @@
  * 职责：
  *  1. 玩家北岸千人先锋 9 队（1,000 人/骑 @ scaleRatio=1.0；500 人/骑 @ scaleRatio=0.5）
  *     + 浑河/苏子河半渡与萨尔浒山南岸大营 3 队（240 @ 1.0；120 @ 0.5）
- *     + 后金八旗 6->10 队（1,160 @ 1.0；580 @ 0.5）；
+ *     + 后金八旗 7->15 队（840->1,840 @ 1.0；420->920 @ 0.5，骑兵占比 52.2%）；
  *  2. O(1) 空间哈希严格 1:1 索引对齐 + 整型避让 + 每 4 帧槽位重算分摊；
  *  3. 骑兵冲锋爆发（+16 伤害 & 士气剧震）、长枪正面 2.2x 反骑、刀牌 0.62 抗箭、
  *     鸟铳 44m 射程（Stage4 狂风起沙 -32% 装填/命中）与入夜「明兵举火」暗射 +28%；
@@ -19,12 +19,14 @@ import {
   type SoldierRenderBuffer,
 } from '../engine/renderBuffer';
 import {
+  TACTICAL_FLAG,
   TRAINING_WORLD,
   WORLD,
   isCavalryUnit,
   isInCampZone,
   isInForestZone,
   isInRiverFord,
+  isInWagonCover,
   isOnJilinCliff,
   isOnWithdrawalPath,
   sampleTerrainHeight,
@@ -48,7 +50,12 @@ import {
   type UnitType,
   type Vec2,
 } from '../shared/contracts';
-import { DISPATCH_TIMELINE, TRAINING_DISPATCHES } from '../shared/dispatches';
+import {
+  DISPATCH_TIMELINE,
+  TRAINING_DISPATCHES,
+  makeHalfCrossingRescuedDispatch,
+  makeSarhuCampFallenDispatch,
+} from '../shared/dispatches';
 import {
   INITIAL_JIN_SQUADS,
   LaterJinAIController,
@@ -64,6 +71,7 @@ import {
   computeFormationSlots,
   computeLineFormationTargets,
   computeMultiSquadTargets,
+  computePreserveFormationTargets,
   computeSquadCohesion,
   computeTerrainSpeedFactor,
   computeUnstuckNudgeInto,
@@ -194,6 +202,13 @@ interface InternalSquad {
   cavalryPendingVolleyTargetId: string | null;
   cavalryPendingAccuracySum: number;
   isVanguardPlayer: boolean;
+  waypoints: Vec2[];
+  attackMove: boolean;
+  attackMoveResumePt: Vec2 | null;
+  volleyRankIndex: number;
+  tacticalFlags: number;
+  shieldScreenedCached: boolean;
+  hadFlankPressure: boolean;
   slotUpdateTick: number;
   members: InternalSoldier[];
 }
@@ -244,6 +259,8 @@ export class BattleSimulation {
   private obj1Done = false;
   private obj2Done = false;
   private forceWave3 = false;
+  private forceWave4 = false;
+  private sarhuCampFallen = false;
   private objectiveText = '目标一：率先锋东仰吉林崖，挫败前哨后金二队或歼敌 35%';
   private windSandIntensity = 0;
   private nightTorchIntensity = 0;
@@ -325,6 +342,8 @@ export class BattleSimulation {
     this.obj1Done = false;
     this.obj2Done = false;
     this.forceWave3 = false;
+    this.forceWave4 = false;
+    this.sarhuCampFallen = false;
     this.objectiveText =
       this.scenario === 'training'
         ? '练兵列阵：指挥四营方阵击破东侧守军并进占【敌军木寨】旗台'
@@ -502,20 +521,76 @@ export class BattleSimulation {
     return bestSquad ? this.toSquadSnapshot(bestSquad) : null;
   }
 
-  public issueMove(worldX: number, worldZ: number, facing?: number): void {
+  public issueMove(
+    worldX: number,
+    worldZ: number,
+    facing?: number,
+    options?: {
+      appendWaypoint?: boolean;
+      preserveFormation?: boolean;
+      attackMove?: boolean;
+    },
+  ): void {
     if (Number.isNaN(worldX) || Number.isNaN(worldZ)) return;
     const obeying = this.collectObeyingSelectedMingSquads();
     if (obeying.length === 0) return;
     if (this.scenario === 'training') this.trainingOrdered = true;
 
+    const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
+    const targets = options?.preserveFormation
+      ? computePreserveFormationTargets(centers, worldX, worldZ, facing)
+      : computeMultiSquadTargets(centers, worldX, worldZ, facing);
+
+    if (options?.appendWaypoint) {
+      const count = Math.min(obeying.length, targets.length);
+      for (let i = 0; i < count; i++) {
+        const sq = obeying[i];
+        const tgt = targets[i];
+        sq.attackTargetSquadId = null;
+        sq.resumeWithdrawAfterRally = false;
+        const movingNow =
+          sq.command === 'MOVE' && hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ) > 2.5;
+        if (movingNow) {
+          if (sq.waypoints.length < 6) {
+            sq.waypoints.push({ x: tgt.x, z: tgt.z });
+          }
+          if (sq.attackMove) {
+            sq.attackMoveResumePt = { x: tgt.x, z: tgt.z };
+          }
+          this.frameEvents.push({
+            type: 'command_issued',
+            x: tgt.x,
+            y: sampleTerrainHeight(tgt.x, tgt.z),
+            z: tgt.z,
+            faction: 'ming',
+            command: 'MOVE',
+            squadId: sq.id,
+          });
+        } else {
+          sq.waypoints.length = 0;
+          sq.customCols = null;
+          sq.attackMove = Boolean(options?.attackMove);
+          sq.attackMoveResumePt = sq.attackMove ? { x: tgt.x, z: tgt.z } : null;
+          this.applyMoveTargets([sq], [tgt]);
+        }
+      }
+      return;
+    }
+
     for (const sq of obeying) {
       sq.attackTargetSquadId = null;
       sq.customCols = null;
+      sq.waypoints.length = 0;
+      sq.attackMove = Boolean(options?.attackMove);
+      sq.attackMoveResumePt = null;
     }
 
-    const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
-    const targets = computeMultiSquadTargets(centers, worldX, worldZ, facing);
     this.applyMoveTargets(obeying, targets);
+    if (options?.attackMove) {
+      for (let i = 0; i < obeying.length && i < targets.length; i++) {
+        obeying[i].attackMoveResumePt = { x: targets[i].x, z: targets[i].z };
+      }
+    }
   }
 
   public issueMoveLine(startWorld: Vec2, endWorld: Vec2): void {
@@ -523,10 +598,21 @@ export class BattleSimulation {
     if (obeying.length === 0) return;
     for (const sq of obeying) {
       sq.attackTargetSquadId = null;
+      sq.waypoints.length = 0;
+      sq.attackMove = false;
+      sq.attackMoveResumePt = null;
+      sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
     }
     const singleSpacing = obeying.length === 1 && obeying[0].isCavalry ? 2.2 : 1.38;
     const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
-    const targets = computeLineFormationTargets(centers, startWorld, endWorld, singleSpacing);
+    const unitTypes = obeying.map((sq) => sq.unitType);
+    const targets = computeLineFormationTargets(
+      centers,
+      startWorld,
+      endWorld,
+      singleSpacing,
+      unitTypes,
+    );
     this.applyMoveTargets(obeying, targets);
   }
 
@@ -551,6 +637,8 @@ export class BattleSimulation {
       }
       sq.withdrawWaypointIdx = 0;
       sq.slotUpdateTick = 0;
+      if (sq.attackMove) sq.tacticalFlags |= TACTICAL_FLAG.ATTACK_MOVE;
+      else sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
 
       this.frameEvents.push({
         type: 'command_issued',
@@ -574,6 +662,10 @@ export class BattleSimulation {
 
     for (const sq of obeying) {
       sq.attackTargetSquadId = targetSquadId;
+      sq.waypoints.length = 0;
+      sq.attackMove = false;
+      sq.attackMoveResumePt = null;
+      sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
       sq.resumeWithdrawAfterRally = false;
       sq.slotUpdateTick = 0;
       sq.command = forceCharge || sq.isCavalry ? 'CHARGE' : 'ATTACK';
@@ -642,6 +734,10 @@ export class BattleSimulation {
 
     for (const sq of obeying) {
       sq.slotUpdateTick = 0;
+      sq.waypoints.length = 0;
+      sq.attackMove = false;
+      sq.attackMoveResumePt = null;
+      sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
       sq.resumeWithdrawAfterRally = cmd === 'WITHDRAW';
       if (cmd === 'HOLD_FORMATION') {
         sq.attackTargetSquadId = null;
@@ -794,8 +890,74 @@ export class BattleSimulation {
       }
     }
 
-    if (this.jilinReinforcementTriggered && this.waveIndex < 3 && curJinAlive <= 4) {
+    if (this.jilinReinforcementTriggered && this.waveIndex === 2 && curJinAlive <= 4) {
       this.forceWave3 = true;
+    }
+    if (this.waveIndex === 3 && curJinAlive <= 4) {
+      this.forceWave4 = true;
+    }
+
+    // 半渡友军安全登岸东半岛后归入先锋指挥（盘活河口渡口战略博弈）
+    if (this.timeSec >= 20) {
+      for (let i = 0; i < this.squads.length; i++) {
+        const sq = this.squads[i];
+        if (
+          sq.faction === 'ming' &&
+          !sq.isVanguardPlayer &&
+          sq.id !== 'ming-sarhu-camp' &&
+          !sq.evacuated &&
+          sq.aliveCount >= 10 &&
+          sq.orderState !== 'ROUTED' &&
+          sq.centerX >= 30 &&
+          !sq.inFord
+        ) {
+          sq.isVanguardPlayer = true;
+          sq.command = 'HOLD_FORMATION';
+          sq.targetX = sq.centerX;
+          sq.targetZ = sq.centerZ;
+          this.mingInitial += sq.aliveCount;
+          const rep = makeHalfCrossingRescuedDispatch(this.timeSec, sq.name);
+          if (!this.triggeredReportIds.has(rep.id)) {
+            this.triggeredReportIds.add(rep.id);
+            this.triggeredReports.push(rep);
+            this.frameEvents.push({
+              type: 'report_added',
+              x: sq.centerX,
+              y: sq.centerY,
+              z: sq.centerZ,
+            });
+          }
+          for (const ally of this.squads) {
+            if (ally.faction === 'ming' && ally.isVanguardPlayer && !ally.evacuated && ally.aliveCount > 0) {
+              this.applyMoraleDelta(ally, 6);
+            }
+          }
+        }
+      }
+    }
+
+    // 西南萨尔浒山大营真实失守检测（1140s 为最晚兜底）
+    if (!this.sarhuCampFallen) {
+      const campSq = this.squadMap.get('ming-sarhu-camp');
+      if ((campSq && campSq.aliveCount <= 0) || this.timeSec >= 1140) {
+        this.sarhuCampFallen = true;
+        const rep = makeSarhuCampFallenDispatch(this.timeSec);
+        if (!this.triggeredReportIds.has(rep.id)) {
+          this.triggeredReportIds.add(rep.id);
+          this.triggeredReports.push(rep);
+          this.frameEvents.push({
+            type: 'report_added',
+            x: WORLD.campCenter.x,
+            y: sampleTerrainHeight(WORLD.campCenter.x, WORLD.campCenter.z),
+            z: WORLD.campCenter.z,
+          });
+        }
+        for (const ally of this.squads) {
+          if (ally.faction === 'ming' && ally.isVanguardPlayer && !ally.evacuated && ally.aliveCount > 0) {
+            this.applyMoraleDelta(ally, -6);
+          }
+        }
+      }
     }
 
     if (this.timeSec >= 1440) {
@@ -864,7 +1026,11 @@ export class BattleSimulation {
     out.chargeReadyRatio = sq.isCavalry ? clamp(sq.chargeReadyRatio, 0, 1) : 0;
     out.orderState = sq.orderState;
     out.morale = Math.round(sq.morale * 10) * 0.1;
+    out.fatigue = Math.round(sq.fatigue * 100) * 0.01;
     out.cohesion = Math.round(sq.cohesion * 100) * 0.01;
+    out.quiverRatio = Math.round(sq.quiverRatio * 100) * 0.01;
+    out.tacticalFlags = sq.tacticalFlags;
+    out.waypoints = sq.waypoints.length > 0 ? sq.waypoints.map((w) => ({ x: w.x, z: w.z })) : [];
     out.aliveCount = sq.aliveCount;
     out.initialCount = sq.initialCount;
     out.centerX = sq.centerX;
@@ -1138,22 +1304,29 @@ export class BattleSimulation {
     return Math.max(10, Math.round(baseCount * this.scaleRatio));
   }
 
+  /**
+   * 演武校场四营标准四层测试阵（ADR-042，依据 docs/design/明末1619军阵排布与战法设计方案.md 第 2.2 节）
+   */
   private spawnTrainingForces(): void {
-    // 西侧明军四营标准方阵（共 122 人/骑，不随低画质 scaleRatio 缩减）
-    this.createSquad('train-spear', '步营·长枪方阵', 'ming', 'ming_spearman', 36, -24, -7, 1.57, 'HOLD_FORMATION', 0, true);
-    this.createSquad('train-shield', '步营·藤牌刀盾', 'ming', 'ming_shield_guard', 36, -24, 7, 1.57, 'HOLD_FORMATION', 0, true);
-    this.createSquad('train-fire', '步营·火绳鸟铳', 'ming', 'ming_matchlock', 30, -34, 0, 1.57, 'HOLD_FORMATION', 0.95, true);
-    this.createSquad('train-cav', '骑营·边镇精骑', 'ming', 'ming_cavalry', 20, -28, -20, 1.57, 'HOLD_FORMATION', 0, true);
+    // 西侧明军四营四层标准战阵（共 122 人/骑，不随低画质 scaleRatio 缩减：盾前 → 枪承 → 铳后 → 骑翼偏后）
+    this.createSquad('train-shield', '步营·藤牌刀盾', 'ming', 'ming_shield_guard', 36, -20, 0, 1.57, 'HOLD_FORMATION', 0, true);
+    this.createSquad('train-spear', '步营·长枪方阵', 'ming', 'ming_spearman', 36, -26, 0, 1.57, 'HOLD_FORMATION', 0, true);
+    this.createSquad('train-fire', '步营·火绳鸟铳', 'ming', 'ming_matchlock', 30, -33, 0, 1.57, 'HOLD_FORMATION', 0.95, true);
+    this.createSquad('train-cav', '骑营·边镇精骑', 'ming', 'ming_cavalry', 20, -29, -19, 1.57, 'HOLD_FORMATION', 0, true);
 
-    // 东侧演武木寨守军三队（共 60 人/骑，血量 0.72× 便于新手演练破阵）
-    this.createSquad('train-jin-arch', '演武假想敌·弓步哨', 'laterjin', 'laterjin_archer', 22, 18, -4, -1.57, 'HOLD_FORMATION', 0, false);
-    this.createSquad('train-jin-heavy', '演武假想敌·守寨重步', 'laterjin', 'laterjin_heavy_melee', 22, 38, 4, -1.57, 'HOLD_FORMATION', 0, false);
-    this.createSquad('train-jin-cav', '演武假想敌·巡哨轻骑', 'laterjin', 'laterjin_cavalry', 16, 30, -22, -1.65, 'HOLD_FORMATION', 0, false);
+    // 东侧演武木寨内外五队梯次守军（共 100 人/骑，演武轻甲血量 0.56× 便于新手攻寨破阵）
+    // 1) 寨外前哨与北翼游骑
+    this.createSquad('train-jin-arch', '演武假想敌·寨前弓步哨', 'laterjin', 'laterjin_archer', 20, 18, -5, -1.57, 'HOLD_FORMATION', 0, false);
+    this.createSquad('train-jin-cav', '演武假想敌·巡哨轻骑', 'laterjin', 'laterjin_cavalry', 16, 26, -24, -1.65, 'HOLD_FORMATION', 0, false);
+    // 2) 西门与寨内大帐常驻守军（坚守寨门与中军校场旗台）
+    this.createSquad('train-jin-gate', '演武假想敌·寨门重步守卫', 'laterjin', 'laterjin_heavy_melee', 22, 30, 0, -1.57, 'HOLD_FORMATION', 0, false);
+    this.createSquad('train-jin-heavy', '演武假想敌·中军巴牙喇', 'laterjin', 'laterjin_heavy_melee', 22, 52, 5, -1.57, 'HOLD_FORMATION', 0, false);
+    this.createSquad('train-jin-garrison-arch', '演武假想敌·寨内压阵弓营', 'laterjin', 'laterjin_archer', 20, 56, -9, -1.57, 'HOLD_FORMATION', 0, false);
 
     for (const sq of this.squads) {
       if (sq.faction !== 'laterjin') continue;
       for (const s of sq.members) {
-        s.maxHp = Math.round(s.maxHp * 0.72);
+        s.maxHp = Math.round(s.maxHp * 0.56);
         s.hp = s.maxHp;
       }
     }
@@ -1161,27 +1334,32 @@ export class BattleSimulation {
     this.refreshSquadStats();
   }
 
+  /**
+   * 萨尔浒东半岛九营先锋四层古法布阵（ADR-042，依据 docs/design/明末1619军阵排布与战法设计方案.md 第 2.1 节）：
+   * 第1线 藤牌刀盾抗箭 → 第2线 长枪跨盾拒骑 → 第3线 火绳鸟铳隔盾三段击 → 第4线 王宣/赵梦麟游骑分护两翼偏后
+   */
   private spawnInitialForces(): void {
-    // 1. 玩家可指挥的东半岛先锋战阵（9 队 = 1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25），避开河岸陡崖直指界藩吉林崖
-    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), 58, -12, 1.88, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), 60, -2, 1.92, 'HOLD_FORMATION', 0, true);
+    // 1. 玩家可指挥的东半岛先锋战阵（9 队 = 1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25）
+    // 严格沿东北偏东主向量（1.92 rad ≈ (+0.94, -0.34)）布设四层正交横排：盾(59.6m) → 枪(53.3m) → 铳(44.9m) → 两翼偏后游骑(<=52.3m)
+    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), 60, -10, 1.90, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), 64, 2, 1.94, 'HOLD_FORMATION', 0, true);
+
+    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), 52, -14, 1.88, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), 56, -2, 1.92, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), 60, 10, 1.96, 'HOLD_FORMATION', 0, true);
 
-    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), 50, -8, 1.90, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), 48, 3, 1.94, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), 46, -5, 1.92, 'HOLD_FORMATION', 0.9, true);
+    this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), 50, 6, 1.94, 'HOLD_FORMATION', 0.9, true);
 
-    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), 42, -2, 1.92, 'HOLD_FORMATION', 0.9, true);
-    this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), 40, 4, 1.94, 'HOLD_FORMATION', 0.9, true);
-
-    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), 64, -12, 1.88, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), 56, 20, 1.98, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), 48, -21, 1.86, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), 54, 21, 1.98, 'HOLD_FORMATION', 0, true);
 
     // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（3 队 = 240 @ 1.0 | 120 @ 0.5）
     this.createSquad('ming-half-north', '苏子河半渡后继步营', 'ming', 'ming_spearman', this.scaledCount(80), 14, 14, 1.15, 'MOVE', 0, false, 36, -2);
     this.createSquad('ming-half-south', '河西涉渡车步营', 'ming', 'ming_matchlock', this.scaledCount(80), -18, 16, 1.35, 'MOVE', 0.35, false, 20, 12);
     this.createSquad('ming-sarhu-camp', '萨尔浒山南岸大营', 'ming', 'ming_shield_guard', this.scaledCount(80), -34, 102, 2.15, 'HOLD_FORMATION', 0, false);
 
-    // 3. 后金八旗初始 6 支大军（520 @ 1.0 | 260 @ 0.5）
+    // 3. 后金八旗初始 7 支大军（ADR-044 方案 A：840 @ 1.0 | 420 @ 0.5；四波次累计 1,840 @ 1.0 | 920 @ 0.5）
     for (const spec of INITIAL_JIN_SQUADS) {
       this.spawnJinSquad({
         ...spec,
@@ -1293,6 +1471,13 @@ export class BattleSimulation {
       cavalryPendingVolleyTargetId: null,
       cavalryPendingAccuracySum: 0,
       isVanguardPlayer: faction === 'ming' && isVanguardPlayer,
+      waypoints: [],
+      attackMove: false,
+      attackMoveResumePt: null,
+      volleyRankIndex: 0,
+      tacticalFlags: 0,
+      shieldScreenedCached: false,
+      hadFlankPressure: false,
       slotUpdateTick: this.squads.length & 3,
       members: [],
     };
@@ -1474,11 +1659,11 @@ export class BattleSimulation {
           sq.aiPreferMelee = false;
           sq.aiTargetSquadId = null;
           sq.targetX = 18;
-          sq.targetZ = -4;
+          sq.targetZ = -5;
           sq.facing = -1.57;
         }
-      } else if (sq.id === 'train-jin-heavy') {
-        if (dist <= 26 || underAttack) {
+      } else if (sq.id === 'train-jin-gate') {
+        if ((dist <= 19 || underAttack) && tgt.centerX >= 14) {
           sq.command = 'ATTACK';
           sq.aiPreferMelee = true;
           sq.aiTargetSquadId = tgt.id;
@@ -1489,8 +1674,48 @@ export class BattleSimulation {
           sq.command = 'HOLD_FORMATION';
           sq.aiPreferMelee = true;
           sq.aiTargetSquadId = null;
-          sq.targetX = 38;
-          sq.targetZ = 4;
+          sq.targetX = 30;
+          sq.targetZ = 0;
+          sq.facing = -1.57;
+        }
+      } else if (sq.id === 'train-jin-heavy') {
+        // 寨内中军巴牙喇常驻守寨，仅在明军抵近寨门/入寨时迎击
+        if (tgt.centerX >= 26 || dist <= 22 || underAttack) {
+          sq.command = 'ATTACK';
+          sq.aiPreferMelee = true;
+          sq.aiTargetSquadId = tgt.id;
+          sq.targetX = tgt.centerX;
+          sq.targetZ = tgt.centerZ;
+          sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, -1.57);
+        } else {
+          sq.command = 'HOLD_FORMATION';
+          sq.aiPreferMelee = true;
+          sq.aiTargetSquadId = null;
+          sq.targetX = 52;
+          sq.targetZ = 5;
+          sq.facing = -1.57;
+        }
+      } else if (sq.id === 'train-jin-garrison-arch') {
+        if (dist <= 10.5) {
+          sq.command = 'ATTACK';
+          sq.aiPreferMelee = true;
+          sq.aiTargetSquadId = tgt.id;
+          sq.targetX = tgt.centerX;
+          sq.targetZ = tgt.centerZ;
+          sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, -1.57);
+        } else if (dist <= 40 || tgt.centerX >= 22 || underAttack) {
+          sq.command = 'HOLD_FORMATION';
+          sq.aiPreferMelee = false;
+          sq.aiTargetSquadId = tgt.id;
+          sq.targetX = 56;
+          sq.targetZ = -9;
+          sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, -1.57);
+        } else {
+          sq.command = 'HOLD_FORMATION';
+          sq.aiPreferMelee = false;
+          sq.aiTargetSquadId = null;
+          sq.targetX = 56;
+          sq.targetZ = -9;
           sq.facing = -1.57;
         }
       } else if (sq.id === 'train-jin-cav') {
@@ -1539,8 +1764,8 @@ export class BattleSimulation {
           sq.command = 'HOLD_FORMATION';
           sq.aiPreferMelee = false;
           sq.aiTargetSquadId = null;
-          sq.targetX = 30;
-          sq.targetZ = -22;
+          sq.targetX = 26;
+          sq.targetZ = -24;
           sq.facing = -1.65;
         }
       }
@@ -1587,6 +1812,7 @@ export class BattleSimulation {
       this.aiViewsCache,
       this.jilinReinforcementTriggered,
       this.forceWave3,
+      this.forceWave4,
     );
     this.waveIndex = result.waveIndex;
 
@@ -1650,12 +1876,19 @@ export class BattleSimulation {
           const tgt = this.squadMap.get(sq.attackTargetSquadId);
           if (!tgt || tgt.evacuated || tgt.aliveCount <= 0) {
             sq.attackTargetSquadId = null;
-            sq.command = 'HOLD_FORMATION';
-            sq.targetX = sq.centerX;
-            sq.targetZ = sq.centerZ;
-            const near = this.findNearestEnemySquad(sq, 90);
-            if (near) {
-              sq.facing = safeAtan2(near.centerX - sq.centerX, near.centerZ - sq.centerZ, sq.facing);
+            if (sq.attackMove && sq.attackMoveResumePt) {
+              sq.command = 'MOVE';
+              sq.targetX = sq.attackMoveResumePt.x;
+              sq.targetZ = sq.attackMoveResumePt.z;
+              sq.facing = safeAtan2(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ, sq.facing);
+            } else {
+              sq.command = 'HOLD_FORMATION';
+              sq.targetX = sq.centerX;
+              sq.targetZ = sq.centerZ;
+              const near = this.findNearestEnemySquad(sq, 90);
+              if (near) {
+                sq.facing = safeAtan2(near.centerX - sq.centerX, near.centerZ - sq.centerZ, sq.facing);
+              }
             }
           } else {
             const dx = tgt.centerX - sq.centerX;
@@ -1664,10 +1897,11 @@ export class BattleSimulation {
             sq.facing = safeAtan2(dx, dz, sq.facing);
             if (sq.unitType === 'ming_matchlock') {
               const effMax = isOnJilinCliff(sq.centerX, sq.centerZ) ? 50.0 : 41.0;
-              if (d <= effMax - 2.0) {
+              // 6m 射程滞回：进入射程即稳步停射，仅目标拉远超 effMax+2 时再跟进
+              if (d <= effMax) {
                 sq.targetX = sq.centerX;
                 sq.targetZ = sq.centerZ;
-              } else {
+              } else if (d > effMax + 2.0) {
                 const ratio = (d - (effMax - 5.0)) / Math.max(1, d);
                 sq.targetX = sq.centerX + dx * ratio;
                 sq.targetZ = sq.centerZ + dz * ratio;
@@ -1678,8 +1912,49 @@ export class BattleSimulation {
             }
           }
         } else if (sq.command === 'MOVE') {
+          if (sq.attackMove) {
+            const detectRange =
+              sq.unitType === 'ming_matchlock'
+                ? isOnJilinCliff(sq.centerX, sq.centerZ)
+                  ? 50.0
+                  : 42.0
+                : 18.0;
+            const nearThreat = this.findNearestEnemySquad(sq, detectRange);
+            if (nearThreat && nearThreat.orderState !== 'ROUTED') {
+              if (!sq.attackMoveResumePt) {
+                sq.attackMoveResumePt = { x: sq.targetX, z: sq.targetZ };
+              }
+              sq.attackTargetSquadId = nearThreat.id;
+              sq.command = 'ATTACK';
+              sq.facing = safeAtan2(
+                nearThreat.centerX - sq.centerX,
+                nearThreat.centerZ - sq.centerZ,
+                sq.facing,
+              );
+              if (sq.unitType === 'ming_matchlock') {
+                sq.targetX = sq.centerX;
+                sq.targetZ = sq.centerZ;
+              } else {
+                sq.targetX = nearThreat.centerX;
+                sq.targetZ = nearThreat.centerZ;
+              }
+              continue;
+            }
+          }
+
           const distToDest = hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ);
-          if (distToDest <= 1.45) {
+          if (sq.waypoints.length > 0 && distToDest <= 3.5) {
+            const nextWp = sq.waypoints.shift()!;
+            sq.targetX = nextWp.x;
+            sq.targetZ = nextWp.z;
+            if (sq.attackMove) {
+              sq.attackMoveResumePt = { x: nextWp.x, z: nextWp.z };
+            }
+            sq.facing = safeAtan2(nextWp.x - sq.centerX, nextWp.z - sq.centerZ, sq.facing);
+          } else if (distToDest <= 1.45) {
+            sq.waypoints.length = 0;
+            sq.attackMove = false;
+            sq.attackMoveResumePt = null;
             sq.command = 'HOLD_FORMATION';
             sq.targetX = sq.centerX;
             sq.targetZ = sq.centerZ;
@@ -1944,12 +2219,12 @@ export class BattleSimulation {
         s.knockVx *= kDecay;
         s.knockVz *= kDecay;
         const knockMag = hypot(s.knockVx, s.knockVz);
-        if (knockMag < 0.15) {
+        if (knockMag < 0.28) {
           s.knockVx = 0;
           s.knockVz = 0;
           s.knockHeavy = false;
         } else {
-          s.hitRecoil = Math.max(s.hitRecoil, clamp(knockMag / 5.0, 0, 1));
+          s.hitRecoil = Math.max(s.hitRecoil, clamp(knockMag / 4.2, 0.06, 1));
         }
       }
 
@@ -2129,6 +2404,15 @@ export class BattleSimulation {
         const scale = (Math.min(1, vMag) * maxSpeed * hitMoveScale) / vMag;
         stepX += vx * scale * dt;
         stepZ += vz * scale * dt;
+      }
+      if (s.hitRecoil < 0.05) {
+        const capDist = hardSpeedCap * dt;
+        const stepDist = hypot(stepX, stepZ);
+        if (stepDist > capDist && stepDist > 1e-6) {
+          const clampMul = capDist / stepDist;
+          stepX *= clampMul;
+          stepZ *= clampMul;
+        }
       }
       if (Math.abs(stepX) > 1e-5 || Math.abs(stepZ) > 1e-5) {
         const resolved = resolvePalisadeCollision(
@@ -2432,8 +2716,12 @@ export class BattleSimulation {
     }
 
     const windReloadPenalty = 1 - this.windSandIntensity * 0.32;
+    // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md M4）：前排盾墙庇护下三段击装填更稳定
+    const shieldSteadyMul = sq.shieldScreenedCached ? 1.08 : 1.0;
+    // 明军火绳鸟铳三段击轮射：每 ~3.83s 一排开火，持续保持火力压制与硝烟节奏
+    const rankCycleSec = MATCHLOCK_RELOAD_SEC / 3;
     const reloadRate =
-      (isMoving ? 0.2 / MATCHLOCK_RELOAD_SEC : 1.0 / MATCHLOCK_RELOAD_SEC) * windReloadPenalty;
+      (isMoving ? 0.2 / rankCycleSec : 1.0 / rankCycleSec) * windReloadPenalty * shieldSteadyMul;
     sq.volleyReady = clamp(sq.volleyReady + reloadRate * dt, 0, 1);
 
     if (isMoving) return;
@@ -2458,24 +2746,41 @@ export class BattleSimulation {
     sq.facing = lerpAngle(sq.facing, aimFacing, 2.8 * dt);
 
     const aliveList = this.collectAliveFromSquad(sq);
-    if (sq.volleyReady >= 0.85 && sq.volleyReady < 1.0) {
-      for (const s of aliveList) {
-        if (!s.inMelee) s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.35);
+    const activeRank = sq.volleyRankIndex % 3;
+    const useThreeRank = aliveList.length >= 6;
+    if (sq.volleyReady >= 0.8 && sq.volleyReady < 1.0) {
+      for (let i = 0; i < aliveList.length; i++) {
+        const s = aliveList[i];
+        if (!s.inMelee && (!useThreeRank || i % 3 === activeRank)) {
+          s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.35);
+        }
       }
     }
 
     if (sq.volleyReady >= 1.0) {
       let shooters = 0;
-      for (const s of aliveList) {
-        if (!s.inMelee) {
+      for (let i = 0; i < aliveList.length; i++) {
+        const s = aliveList[i];
+        if (!s.inMelee && (!useThreeRank || i % 3 === activeRank)) {
           shooters++;
           s.fireAnimTimer = 0.58;
           s.facing = aimFacing;
         }
       }
+      if (shooters === 0) {
+        for (let i = 0; i < aliveList.length; i++) {
+          const s = aliveList[i];
+          if (!s.inMelee) {
+            shooters++;
+            s.fireAnimTimer = 0.58;
+            s.facing = aimFacing;
+          }
+        }
+      }
       if (shooters === 0) return;
 
       sq.volleyReady = 0;
+      sq.volleyRankIndex = (sq.volleyRankIndex + 1) % 3;
       this.frameEvents.push({
         type: 'matchlock_volley',
         x: sq.centerX,
@@ -2668,6 +2973,7 @@ export class BattleSimulation {
       const heavyArrowMit = defProf.armor >= 24 ? 0.62 : 1.0;
 
       const holdCover = targetSq.command === 'HOLD_FORMATION' ? 0.78 : 1.0;
+      const wagonCoverMul = isInWagonCover(targetSq.centerX, targetSq.centerZ) ? 0.75 : 1.0;
       const nightTorchBonus = 1 + this.nightTorchIntensity * 0.28;
       const shieldScreenMul =
         imp.attackerFaction === 'laterjin' &&
@@ -2688,6 +2994,7 @@ export class BattleSimulation {
           cliffCover *
           shapeArrowCover *
           holdCover *
+          wagonCoverMul *
           shieldScreenMul *
           nightTorchBonus *
           (imp.accuracyMul ?? 1.0),
@@ -2721,6 +3028,7 @@ export class BattleSimulation {
         const hitRatio = hits / Math.max(12, targetSq.initialCount);
         let shock = 1.6 + hitRatio * 24.0;
         if (targetSq.unitType === 'ming_shield_guard' && !isFlankOrRear) shock *= 0.48;
+        if (targetSq.unitType === 'ming_spearman' && targetSq.shieldScreenedCached) shock *= 0.85;
         if (targetSq.command === 'HOLD_FORMATION') shock *= 0.62;
         if (isFlankOrRear) shock *= 1.42;
         if (targetSq.command === 'WITHDRAW') shock *= 1.12;
@@ -2849,11 +3157,14 @@ export class BattleSimulation {
       const cosAlpha = clamp(-facingDot, 0.2, 1.0);
       const eRel = 0.5 * profile.mass * vCav * vCav * cosAlpha;
       const braceShape = defSq.formationShape === 'dense' ? 1.35 : 1.0;
+      // ADR-042（M5 盾枪互掩·鸳鸯拒马）：身处友军藤牌盾屏掩护内的长枪获得 +15% 拒马协同稳固度
+      const shieldSynergy = defSq.shieldScreenedCached ? 1.15 : 1.0;
       const kBrace =
         UNIT_PROFILES.ming_spearman.antiCavMultiplier *
         (0.75 + 0.45 * defSq.cohesion) *
         (1 - 0.35 * defSq.fatigue) *
-        braceShape;
+        braceShape *
+        shieldSynergy;
       const etaStop = clamp(0.32 + 0.055 * kBrace * (eRel / 6000), 0.28, 0.92);
 
       if (toAtkLen > 1e-4) {
@@ -2901,7 +3212,16 @@ export class BattleSimulation {
       attacker.attackVariant = 1;
       const wedgeBonus = atkSq.formationShape === 'special' ? 1.35 : 1.0;
       const momentumScale = 0.55 + 0.45 * clamp(vCav / 5.5, 0.45, 1.3);
-      dmg += profile.chargePower * wedgeBonus * momentumScale;
+      // ADR-042（M6 两翼护肩拦截与无马铠陡坡仰攻衰减）：护援 30m 内步/铳阵获 +25% 冲击；仰攻陡坡 >12° 衰减至 0.72×
+      const flankIntercept =
+        attacker.unitType === 'ming_cavalry' && this.isAlliedInfantryThreatenedNear(defSq, 30.0);
+      const steepUphillCavMul = attacker.slope > 0.22 && attacker.y < defender.y ? 0.72 : 1.0;
+      dmg +=
+        profile.chargePower *
+        wedgeBonus *
+        momentumScale *
+        (flankIntercept ? 1.25 : 1.0) *
+        steepUphillCavMul;
       // 后金骑兵拔刀高速冲锋破甲加成（ADR-038 V2.1b）
       if (attacker.unitType === 'laterjin_cavalry' && attacker.weaponState === 1 && vCav >= 4.55) {
         dmg += 15.0;
@@ -2931,7 +3251,7 @@ export class BattleSimulation {
       }
 
       const flankOrRear = !defInfCircle && dot <= 0.5736;
-      const shockMul = atkSq.formationShape === 'special' ? 1.4 : 1.0;
+      const shockMul = (atkSq.formationShape === 'special' ? 1.4 : 1.0) * (flankIntercept ? 1.35 : 1.0);
       this.applyMoraleDelta(defSq, -(flankOrRear ? 8.5 : 4.5) * shockMul);
       if (flankOrRear) defSq.flankPressureThisStep += 2.0 * shockMul;
 
@@ -3009,21 +3329,33 @@ export class BattleSimulation {
       if (defSq.command === 'HOLD_FORMATION' && (defInfCircle || dot >= 0.5736)) {
         meleeMoraleHit *= 0.55;
       }
+      if (defender.unitType === 'ming_spearman' && defSq.shieldScreenedCached) {
+        meleeMoraleHit *= 0.85;
+      }
       if (defender.unitType === 'ming_matchlock') meleeMoraleHit *= 1.75;
       this.applyMoraleDelta(defSq, -meleeMoraleHit);
     }
 
     if (atkSq.clashEventCooldown <= 0) {
-      atkSq.clashEventCooldown = 0.85;
+      atkSq.clashEventCooldown = 0.42;
       const midX = (attacker.x + defender.x) * 0.5;
       const midZ = (attacker.z + defender.z) * 0.5;
+      const shieldBlocked = shieldMul < 0.99;
       this.frameEvents.push({
         type: 'melee_clash',
         x: midX,
-        y: sampleTerrainHeight(midX, midZ) + 1.0,
+        y: sampleTerrainHeight(midX, midZ) + (attacker.isCavalry ? 1.55 : 1.15),
         z: midZ,
+        targetX: defender.x,
+        targetY: defender.y + 1.0,
+        targetZ: defender.z,
         faction: attacker.faction,
         squadId: atkSq.id,
+        unitType: attacker.unitType,
+        weaponState: attacker.weaponState,
+        blocked: shieldBlocked,
+        heavyHit: isCavalryChargeStrike || attacker.unitType === 'laterjin_heavy_melee',
+        facing: attacker.facing,
       });
     }
   }
@@ -3056,6 +3388,7 @@ export class BattleSimulation {
         z: soldier.z,
         faction: soldier.faction,
         squadId: squad.id,
+        unitType: soldier.unitType,
       });
 
       squad.lossRate4s = Math.min(1.0, squad.lossRate4s + 1 / Math.max(12, squad.initialCount));
@@ -3180,6 +3513,14 @@ export class BattleSimulation {
           this.applyMoraleDelta(sq, 0.45 * recoveryMul * dt);
         }
         if (
+          sq.faction === 'ming' &&
+          isInWagonCover(sq.centerX, sq.centerZ) &&
+          sq.morale < 88 &&
+          sq.flankPressureThisStep <= 0
+        ) {
+          this.applyMoraleDelta(sq, 0.9 * recoveryMul * dt);
+        }
+        if (
           this.scenario === 'sarhu' &&
           sq.faction === 'laterjin' &&
           this.timeSec >= 750 &&
@@ -3285,7 +3626,10 @@ export class BattleSimulation {
 
   private applyMoraleDelta(sq: InternalSquad, delta: number): void {
     if (Number.isNaN(delta) || !Number.isFinite(delta)) return;
-    sq.morale = clamp(sq.morale + delta, 0, 100);
+    // 演武校场为我军新军提供轻量士气护持（0.55× 负向冲击），防止单一侧翼绕射引发全军连锁惊溃
+    const effDelta =
+      this.scenario === 'training' && sq.faction === 'ming' && delta < 0 ? delta * 0.55 : delta;
+    sq.morale = clamp(sq.morale + effDelta, 0, 100);
   }
 
   // ==================== 统计与胜负评估 ====================
@@ -3322,6 +3666,7 @@ export class BattleSimulation {
       }
 
       sq.aliveCount = alive;
+      sq.hadFlankPressure = sq.flankPressureThisStep > 0;
       if (alive > 0) {
         sq.centerX = sumX / alive;
         sq.centerZ = sumZ / alive;
@@ -3339,6 +3684,73 @@ export class BattleSimulation {
             : sq.unitType === 'laterjin_archer'
               ? clamp(arrowsSum / Math.max(1, alive * 30), 0, 1)
               : 0;
+
+        let flags = 0;
+        const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
+        if (
+          sq.unitType === 'ming_spearman' &&
+          sq.orderState !== 'ROUTED' &&
+          (sq.command === 'HOLD_FORMATION' || sq.command === 'STOP' || isCircle)
+        ) {
+          flags |= TACTICAL_FLAG.BRACED;
+        }
+        if (sq.faction === 'ming' && sq.unitType !== 'ming_shield_guard') {
+          let screened = false;
+          const fwdX = Math.sin(sq.facing);
+          const fwdZ = Math.cos(sq.facing);
+          for (let j = 0; j < this.squads.length; j++) {
+            const ally = this.squads[j];
+            if (
+              ally.faction !== 'ming' ||
+              ally.unitType !== 'ming_shield_guard' ||
+              ally.evacuated ||
+              ally.aliveCount <= 0 ||
+              ally.orderState === 'ROUTED'
+            ) {
+              continue;
+            }
+            const adx = ally.centerX - sq.centerX;
+            const adz = ally.centerZ - sq.centerZ;
+            const distSq = adx * adx + adz * adz;
+            // ADR-042（M4）：扩展抗箭盾屏探测半径至 18.5m，使第 2 线长枪与第 3 线鸟铳均可稳获盾屏掩护
+            if (distSq <= 18.5 * 18.5 && adx * fwdX + adz * fwdZ > 1.5) {
+              screened = true;
+              break;
+            }
+          }
+          sq.shieldScreenedCached = screened;
+          if (screened) flags |= TACTICAL_FLAG.SHIELD_SCREEN;
+        } else {
+          sq.shieldScreenedCached = false;
+        }
+        if (isOnJilinCliff(sq.centerX, sq.centerZ) || sq.centerY >= 6.8) {
+          flags |= TACTICAL_FLAG.HIGH_GROUND;
+        }
+        if (isInWagonCover(sq.centerX, sq.centerZ)) {
+          flags |= TACTICAL_FLAG.WAGON_COVER;
+        }
+        if (sq.hadFlankPressure) {
+          flags |= TACTICAL_FLAG.FLANKED;
+        }
+        if (sq.unitType === 'ming_matchlock' && this.windSandIntensity > 0.25) {
+          flags |= TACTICAL_FLAG.WIND_PENALTY;
+        }
+        if (sq.faction === 'ming' && this.nightTorchIntensity > 0.25) {
+          flags |= TACTICAL_FLAG.NIGHT_TORCH;
+        }
+        if (sq.fatigue > 0.65) {
+          flags |= TACTICAL_FLAG.FATIGUED;
+        }
+        if (
+          (sq.unitType === 'laterjin_cavalry' || sq.unitType === 'laterjin_archer') &&
+          sq.quiverRatio <= 0.2
+        ) {
+          flags |= TACTICAL_FLAG.CAV_QUIVER_LOW;
+        }
+        if (sq.attackMove) {
+          flags |= TACTICAL_FLAG.ATTACK_MOVE;
+        }
+        sq.tacticalFlags = flags;
       } else {
         sq.selected = false;
         sq.cohesion = 0;
@@ -3346,14 +3758,16 @@ export class BattleSimulation {
         sq.chargeReadyRatio = 0;
         sq.quiverRatio = 0;
         sq.inFord = false;
+        sq.tacticalFlags = 0;
+        sq.shieldScreenedCached = false;
       }
     }
   }
 
   private updateTrainingCampCapture(dt: number): void {
     const camp = TRAINING_WORLD.enemyCampCenter;
-    const capR = TRAINING_WORLD.enemyCampRadius;
-    const defR = 24;
+    const capR = TRAINING_WORLD.captureRadius;
+    const defR = TRAINING_WORLD.enemyCampRadius + 4;
     let mingInside = 0;
     let enemyNear = 0;
     let enemyFightingTotal = 0;
@@ -3390,7 +3804,7 @@ export class BattleSimulation {
     } else if (enemyCleared) {
       this.objectiveText = '守军已破！右键指挥任意方阵进驻东侧【敌军木寨】旗台完成占领';
     } else if (this.trainingOrdered) {
-      this.objectiveText = '击溃东侧木寨三队假想敌，并率军进驻木寨旗台';
+      this.objectiveText = '击溃东侧木寨内外五队守军，并率军进驻木寨旗台';
     } else {
       this.objectiveText = '练兵列阵：指挥四营方阵击破东侧守军并进占【敌军木寨】旗台';
     }
@@ -3430,7 +3844,7 @@ export class BattleSimulation {
       }
     }
 
-    if (this.waveIndex >= 3 && (jinAlive === 0 || jinFighting === 0)) {
+    if (this.waveIndex >= 4 && (jinAlive === 0 || jinFighting === 0)) {
       this.outcome = 'TACTICAL_BREAKTHROUGH';
       return;
     }
@@ -3496,7 +3910,33 @@ export class BattleSimulation {
       const pz = az + abz * t;
       const dx = sq.centerX - px;
       const dz = sq.centerZ - pz;
-      if (dx * dx + dz * dz <= 81.0) {
+      // ADR-042（M4）：抗箭盾屏走廊横向半宽扩至 11.5m（132.25），覆盖双盾墙后方整条枪铳防线
+      if (dx * dx + dz * dz <= 132.25) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * ADR-042（M6 两翼护肩拦截）：判断敌方是否逼近己方非溃散步/铳营 <= radius（30m）
+   */
+  private isAlliedInfantryThreatenedNear(enemySq: InternalSquad, radius: number): boolean {
+    const rSq = radius * radius;
+    for (let i = 0; i < this.squads.length; i++) {
+      const ally = this.squads[i];
+      if (
+        ally.faction !== 'ming' ||
+        ally.isCavalry ||
+        ally.evacuated ||
+        ally.aliveCount <= 0 ||
+        ally.orderState === 'ROUTED'
+      ) {
+        continue;
+      }
+      const dx = enemySq.centerX - ally.centerX;
+      const dz = enemySq.centerZ - ally.centerZ;
+      if (dx * dx + dz * dz <= rSq) {
         return true;
       }
     }

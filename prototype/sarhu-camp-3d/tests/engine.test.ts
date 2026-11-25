@@ -24,6 +24,11 @@ import {
   quantizeUpperYawOctant,
 } from '../src/engine/renderBuffer';
 import { SCENARIO_REGISTRY, getScenarioConfig } from '../src/engine/scenarioRegistry';
+import {
+  VOICE_SCRIPT_CATALOG,
+  VoiceDirector,
+  type VoicePlayRequest,
+} from '../src/audio/voiceDirector';
 import type { Faction, SoldierSnapshot } from '../src/shared/contracts';
 
 test('TypedEventBus delivers on/once/off/clear reliably without mutation hazards', () => {
@@ -245,4 +250,59 @@ test('16-bit SoldierRenderBuffer flags round-trip all V2.1a fields without bit c
   assert.equal(decodeUpperYawOctant(packedFl), 2);
   assert.equal(decodeHitFlash(packedFl), true);
   assert.ok(Math.abs(buf.floats[4] - 0.25) < 1e-6);
+});
+
+test('VoiceDirector enforces <= 10 concurrency cap, L1/L2 eviction, cooldowns, 45m cutoff, and clean 1619 scripts', () => {
+  const emitted: VoicePlayRequest[] = [];
+  let rngStep = 0;
+  const director = new VoiceDirector(
+    (req) => emitted.push(req),
+    () => {
+      rngStep = (rngStep + 1) % 10;
+      return rngStep / 10;
+    },
+  );
+
+  // 1. 洪水压测：连续触发 > 16 个不同方阵的 L3 近景与 L2 齐吼，并发数严格 <= 10 且 L3 <= 4
+  for (let i = 0; i < 8; i++) {
+    director.tryEmitL3('ming', 'melee_bark', 22 + i * 2, 0, 22 + i * 2, 1000 + i * 400, `sq-l3-${i}`);
+  }
+  assert.ok(director.getStats(3800).activeByLayer.l3 <= 4);
+
+  for (let i = 0; i < 6; i++) {
+    director.tryEmitL2Single('laterjin', 'saber_charge', 25, i * 6, 30, 3900, `sq-l2-${i}`);
+  }
+  const stAfterL2 = director.getStats(3900);
+  assert.ok(stAfterL2.activeTotal <= 10, `activeTotal exceeded 10: ${stAfterL2.activeTotal}`);
+
+  // 2. L1 军令全局冷却 1200ms、同词冷却 2800ms，且能抢占挤出最远 L3
+  assert.equal(director.tryEmitL1('ming', 'order_brace', 0, 0, 0, 0, 4000, 'sq-1'), true);
+  assert.equal(director.tryEmitL1('ming', 'order_march', 0, 0, 0, 0, 4600, 'sq-1'), false);
+  assert.equal(director.tryEmitL1('ming', 'order_brace', 0, 0, 0, 0, 5600, 'sq-1'), false);
+  assert.equal(director.tryEmitL1('ming', 'order_brace', 0, 0, 0, 0, 6900, 'sq-1'), true);
+
+  // 3. L3 > 45m 硬静音截止、同队 2200ms 冷却及焦点 20m 内 350ms 最小间隔
+  director.reset();
+  assert.equal(director.tryEmitL3('ming', 'pain_grunt', 46, 0, 46, 10000, 'sq-far'), false);
+  assert.equal(director.tryEmitL3('ming', 'melee_bark', 5, 0, 5, 10000, 'sq-near-1'), true);
+  assert.equal(director.tryEmitL3('ming', 'melee_bark', 6, 0, 6, 10200, 'sq-near-2'), false);
+  assert.equal(director.tryEmitL3('ming', 'melee_bark', 5, 0, 5, 11500, 'sq-near-1'), false);
+  assert.equal(director.tryEmitL3('ming', 'melee_bark', 6, 0, 6, 10450, 'sq-near-2'), true);
+
+  // 4. L2 齐吼 9000ms 同队冷却 + 错峰延迟 [0..120ms]
+  director.reset();
+  emitted.length = 0;
+  assert.equal(director.tryEmitL2Staggered('laterjin', 'saber_charge', 18, 0, 18, 20000, 'jin-cav', 3), true);
+  assert.equal(director.tryEmitL2Staggered('laterjin', 'saber_charge', 18, 0, 18, 25000, 'jin-cav', 3), false);
+  assert.equal(emitted.length, 3);
+  for (const r of emitted) {
+    assert.ok(r.playbackRate >= 0.92 && r.playbackRate <= 1.09);
+    assert.ok(r.delaySec >= 0 && r.delaySec <= 0.125);
+  }
+
+  // 5. 1619 史实词表无禁词检查
+  const allScripts = JSON.stringify(VOICE_SCRIPT_CATALOG);
+  for (const bad of ['鞑子', 'Uraghša', 'Afaha', 'Ere jakan']) {
+    assert.equal(allScripts.includes(bad), false);
+  }
 });

@@ -644,7 +644,7 @@ varying vec3 vInstParams2;`,
         .replace(
           '#include <beginnormal_vertex>',
           `#include <beginnormal_vertex>
-if (aPartMask.w > 0.5 && abs(aInstParams2.x) > 0.01) {
+if (aInstParams2.y >= -0.5 && aPartMask.w > 0.5 && aPartMask.w < 2.5 && abs(aInstParams2.x) > 0.01) {
   float cN = cos(aInstParams2.x);
   float sN = sin(aInstParams2.x);
   float nx = objectNormal.x * cN + objectNormal.z * sN;
@@ -661,13 +661,19 @@ vRoughMetal = aRoughMetal;
 vPartMask = aPartMask;
 vInstParams = aInstParams;
 vInstParams2 = aInstParams2;
-if (aPartMask.w > 0.5 && abs(aInstParams2.x) > 0.01) {
+if (aInstParams2.y >= -0.5 && aPartMask.w > 0.5 && aPartMask.w < 2.5 && abs(aInstParams2.x) > 0.01) {
   float cY = cos(aInstParams2.x);
   float sY = sin(aInstParams2.x);
   vec3 pivot = aPartMask.w > 1.5 ? vec3(0.0, 1.52, -0.02) : vec3(0.0, 0.94, 0.0);
   vec3 rel = transformed - pivot;
   transformed.x = pivot.x + rel.x * cY + rel.z * sY;
   transformed.z = pivot.z - rel.x * sY + rel.z * cY;
+}
+if (aInstParams2.y < -0.5 && aPartMask.w > 1.5) {
+  float throwAmt = abs(aInstParams2.x);
+  transformed.y += throwAmt * 0.62;
+  transformed.z -= throwAmt * 0.36;
+  transformed.x -= aInstParams2.x * 0.08;
 }
 if (aInstParams2.y > 0.05) {
   transformed.y *= 1.0 - min(0.06, aInstParams2.y * 0.045);
@@ -1075,6 +1081,10 @@ if (vInstParams2.y > 0.05) {
     let actionIdx = 0;
     let instPhase = phaseSeed;
 
+    let deadCavEase = 0;
+    let deadCavRollSign = 1;
+    let recoilOffset = 0;
+
     if (isDead) {
       instPhase = 0;
       const ease = 1 - Math.pow(1 - deathDur, 3);
@@ -1085,6 +1095,8 @@ if (vInstParams2.y > 0.05) {
       );
       const forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
       const rollSign = (hash & 2) === 0 ? 1 : -1;
+      deadCavEase = ease;
+      deadCavRollSign = rollSign;
       const targetPitch = isCav ? 0 : ((hash & 4) === 0 ? 1.44 : -1.42) + forwardSlope * 0.82;
       const targetRoll = isCav ? rollSign * 1.48 : rollSign * (0.16 + (hash2 % 12) * 0.02);
       const sinkY = isCav ? 0.18 : 0.13;
@@ -1097,7 +1109,11 @@ if (vInstParams2.y > 0.05) {
       actionIdx = 0;
     } else {
       const recoil = Math.max(0, Math.min(1, hitRecoilRaw));
-      this.tmpPos.set(jx, jy, jz);
+      recoilOffset = recoil > 0.02 ? recoil * 0.14 : 0;
+      const pushX = recoilOffset > 0 ? jx - Math.sin(facing) * recoilOffset : jx;
+      const pushZ = recoilOffset > 0 ? jz - Math.cos(facing) * recoilOffset : jz;
+      const pushY = recoilOffset > 0 ? sampleTerrainHeight(pushX, pushZ) : jy;
+      this.tmpPos.set(pushX, pushY, pushZ);
       this.tmpEuler.set(-recoil * 0.34, facing, 0, 'YXZ');
       this.tmpQuat.setFromEuler(this.tmpEuler);
       const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
@@ -1225,9 +1241,14 @@ if (vInstParams2.y > 0.05) {
 
     const pArr2 = this.bucketInstAttrs2[bIdx].array as Float32Array;
     const pBase2 = writeIdx * 3;
-    const twistRad = !isDead && Math.abs(upperYawRad) > 0.01 ? upperYawRad : 0;
-    pArr2[pBase2] = twistRad;
-    pArr2[pBase2 + 1] = !isDead && (hitFlash || hitRecoilRaw > 0.65) ? 1.0 : 0.0;
+    if (isDead && isCav) {
+      pArr2[pBase2] = deadCavRollSign * deadCavEase;
+      pArr2[pBase2 + 1] = -1.0;
+    } else {
+      const twistRad = !isDead && Math.abs(upperYawRad) > 0.01 ? upperYawRad : 0;
+      pArr2[pBase2] = twistRad;
+      pArr2[pBase2 + 1] = !isDead && (hitFlash || hitRecoilRaw > 0.65) ? 1.0 : 0.0;
+    }
     pArr2[pBase2 + 2] = isLaterJin ? 1.0 : 0.0;
 
     const morphCount = this.bucketMorphCounts[bIdx];

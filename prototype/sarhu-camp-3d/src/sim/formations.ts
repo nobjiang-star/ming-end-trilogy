@@ -442,11 +442,12 @@ function recomputePalisadeCache(): void {
         ? TRAINING_WORLD.mingSpawnCenter
         : WORLD.withdrawalWaypoints[0] ?? WORLD.evacZone;
     const toApproach = Math.atan2(approachPt.z - center.z, approachPt.x - center.x);
-    const gapStart = arcs[2].endAngle + 0.16;
+    const lastArc = arcs[arcs.length - 1];
+    const gapStart = lastArc.endAngle + 0.16;
     const gapEnd = arcs[0].startAngle + TWO_PI - 0.16;
     const unwrapped = toApproach < 0 ? toApproach + TWO_PI : toApproach;
     const swAngle = normalizeAngle(clamp(unwrapped, gapStart, gapEnd));
-    const swRadius = (arcs[2].radius + arcs[0].radius) * 0.5;
+    const swRadius = (lastArc.radius + arcs[0].radius) * 0.5;
 
     activeCampGates = [
       makeGate(center.x, center.z, 'nne', nneAngle, nneRadius),
@@ -1378,11 +1379,62 @@ export function computeMultiSquadTargets(
   return results;
 }
 
+export function computePreserveFormationTargets(
+  squadCenters: readonly Vec2[],
+  destX: number,
+  destZ: number,
+  explicitFacing?: number,
+): SquadMoveTarget[] {
+  const n = squadCenters.length;
+  if (n === 0) return [];
+
+  let avgX = 0;
+  let avgZ = 0;
+  for (let i = 0; i < n; i++) {
+    avgX += squadCenters[i].x;
+    avgZ += squadCenters[i].z;
+  }
+  avgX /= n;
+  avgZ /= n;
+
+  const safeDest = nudgeToSafeTerrain(destX, destZ, 1.0);
+  const dx = safeDest.x - avgX;
+  const dz = safeDest.z - avgZ;
+  const dist = hypot(dx, dz);
+  const facing =
+    explicitFacing !== undefined
+      ? normalizeAngle(explicitFacing)
+      : dist > 0.8
+        ? safeAtan2(dx, dz, 1.57)
+        : 1.57;
+
+  if (n === 1) {
+    return [{ x: safeDest.x, z: safeDest.z, facing }];
+  }
+
+  const results = new Array<SquadMoveTarget>(n);
+  for (let i = 0; i < n; i++) {
+    const offX = squadCenters[i].x - avgX;
+    const offZ = squadCenters[i].z - avgZ;
+    const safe = nudgeToSafeTerrain(safeDest.x + offX, safeDest.z + offZ, 1.0);
+    results[i] = { x: safe.x, z: safe.z, facing };
+  }
+  return results;
+}
+
+/**
+ * 多营右键拖拽拉阵型线解算器（四层明末步骑协同自动分层，依据 ADR-042 & docs/design/明末1619军阵排布与战法设计方案.md）：
+ * - 第 1 线：藤牌刀盾（0m 前沿抗箭盾墙）
+ * - 第 2 线：步营长枪 / 后金重步（-6.0m 跨盾拒马/支撑）
+ * - 第 3 线：火绳鸟铳 / 后金弓步（-14.0m 隔盾三段击 / 抛射）
+ * - 第 4 线：左右外翼偏后骑兵（-15.0m 外翼护肩，单骑按点积就近分翼，严禁超前步阵）
+ */
 export function computeLineFormationTargets(
   squadCenters: readonly Vec2[],
   lineStart: Vec2,
   lineEnd: Vec2,
   singleUnitSpacing = 1.38,
+  unitTypes?: readonly UnitType[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1432,6 +1484,115 @@ export function computeLineFormationTargets(
     const safeMid = nudgeToSafeTerrain(midX, midZ, 1.0);
     const cols = clamp(Math.round(lineLen / Math.max(1.1, singleUnitSpacing)), 4, 40);
     return [{ x: safeMid.x, z: safeMid.z, facing, customCols: cols }];
+  }
+
+  if (unitTypes && unitTypes.length === n) {
+    const shieldIndices: number[] = [];
+    const spearMeleeIndices: number[] = [];
+    const rangedIndices: number[] = [];
+    const cavIndices: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const ut = unitTypes[i];
+      if (isCavalryUnit(ut)) cavIndices.push(i);
+      else if (ut === 'ming_matchlock' || ut === 'laterjin_archer') rangedIndices.push(i);
+      else if (ut === 'ming_shield_guard') shieldIndices.push(i);
+      else spearMeleeIndices.push(i);
+    }
+    const roleGroups =
+      (shieldIndices.length > 0 ? 1 : 0) +
+      (spearMeleeIndices.length > 0 ? 1 : 0) +
+      (rangedIndices.length > 0 ? 1 : 0) +
+      (cavIndices.length > 0 ? 1 : 0);
+
+    if (roleGroups >= 2) {
+      const results = new Array<SquadMoveTarget>(n);
+      const sortBucket = (indices: number[]): number[] => {
+        const subCenters = indices.map((idx) => squadCenters[idx]);
+        const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
+        return localOrder.map((localIdx) => indices[localIdx]);
+      };
+
+      let infHalfSpan = 9.0;
+      const placeInfantryRow = (indices: number[], fwdOff: number, spanScale: number, minStep: number): void => {
+        const ordered = sortBucket(indices);
+        const cnt = ordered.length;
+        const step = cnt > 1 ? Math.max(minStep, (lineLen * spanScale) / cnt) : 0;
+        infHalfSpan = Math.max(infHalfSpan, ((cnt - 1) * step) * 0.5 + 4.0);
+        for (let slot = 0; slot < cnt; slot++) {
+          const offset = (slot - (cnt - 1) * 0.5) * step;
+          const safe = nudgeToSafeTerrain(
+            midX + rightX * offset + fwdX * fwdOff,
+            midZ + rightZ * offset + fwdZ * fwdOff,
+            1.0,
+          );
+          results[ordered[slot]] = { x: safe.x, z: safe.z, facing };
+        }
+      };
+
+      if (shieldIndices.length > 0) {
+        placeInfantryRow(shieldIndices, 0, 0.85, 12.0);
+      }
+
+      if (spearMeleeIndices.length > 0) {
+        const sFwdOff = shieldIndices.length > 0 ? -6.0 : 0;
+        placeInfantryRow(spearMeleeIndices, sFwdOff, 0.9, 12.0);
+      }
+
+      if (rangedIndices.length > 0) {
+        const rFwdOff =
+          shieldIndices.length > 0 && spearMeleeIndices.length > 0
+            ? -14.0
+            : shieldIndices.length > 0 || spearMeleeIndices.length > 0
+              ? -11.0
+              : 0;
+        placeInfantryRow(rangedIndices, rFwdOff, 0.68, 11.5);
+      }
+
+      if (cavIndices.length > 0) {
+        const orderedCav = sortBucket(cavIndices);
+        const cCount = orderedCav.length;
+        const hasMelee = shieldIndices.length > 0 || spearMeleeIndices.length > 0;
+        const hasInf = hasMelee || rangedIndices.length > 0;
+        const cFwdOff = hasMelee ? -15.0 : hasInf ? -9.0 : 0;
+        const wingStart = infHalfSpan + 9.5;
+        if (cCount === 1) {
+          const idx = orderedCav[0];
+          const sideDot =
+            (squadCenters[idx].x - avgX) * rightX + (squadCenters[idx].z - avgZ) * rightZ;
+          const offset = sideDot < 0 ? -wingStart : wingStart;
+          const safe = nudgeToSafeTerrain(
+            midX + rightX * offset + fwdX * cFwdOff,
+            midZ + rightZ * offset + fwdZ * cFwdOff,
+            1.0,
+          );
+          results[idx] = { x: safe.x, z: safe.z, facing };
+        } else {
+          const leftCount = cCount >> 1;
+          const rightStart = leftCount;
+          for (let i = 0; i < leftCount; i++) {
+            const offset = -(wingStart + (leftCount - 1 - i) * 11.0);
+            const safe = nudgeToSafeTerrain(
+              midX + rightX * offset + fwdX * cFwdOff,
+              midZ + rightZ * offset + fwdZ * cFwdOff,
+              1.0,
+            );
+            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+          }
+          for (let i = rightStart; i < cCount; i++) {
+            const wingIdx = i - rightStart;
+            const offset = wingStart + wingIdx * 11.0;
+            const safe = nudgeToSafeTerrain(
+              midX + rightX * offset + fwdX * cFwdOff,
+              midZ + rightZ * offset + fwdZ * cFwdOff,
+              1.0,
+            );
+            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+          }
+        }
+      }
+
+      return results;
+    }
   }
 
   const orderIndices = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);

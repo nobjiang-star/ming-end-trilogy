@@ -46,6 +46,12 @@ export class RtsCameraController {
   public pitch = 0.56;
   public inspectMode = false;
 
+  private desiredTargetX = 64;
+  private desiredTargetZ = -12;
+  private desiredDist = 64;
+  private desiredYaw = -0.58;
+  private desiredPitch = 0.56;
+
   private savedPose: CameraPoseSnapshot = {
     x: 64,
     z: -12,
@@ -74,6 +80,11 @@ export class RtsCameraController {
     this.dist = d.dist;
     this.yaw = d.yaw;
     this.pitch = d.pitch;
+    this.desiredTargetX = d.x;
+    this.desiredTargetZ = d.z;
+    this.desiredDist = d.dist;
+    this.desiredYaw = d.yaw;
+    this.desiredPitch = d.pitch;
     this.savedPose = { ...d };
     this.updateTransform();
   }
@@ -86,11 +97,12 @@ export class RtsCameraController {
   ): void {
     const cx = Math.max(-bounds.maxX, Math.min(bounds.maxX, x));
     const cz = Math.max(-bounds.maxZ, Math.min(bounds.maxZ, z));
-    this.target.set(cx, sampleTerrainHeight(cx, cz), cz);
+    this.desiredTargetX = cx;
+    this.desiredTargetZ = cz;
     if (dist !== undefined) {
-      this.dist = Math.max(6, Math.min(185, dist));
+      this.desiredDist = Math.max(6, Math.min(185, dist));
     }
-    this.updateTransform();
+    this.onDirty();
   }
 
   public setExplicitPose(
@@ -101,24 +113,88 @@ export class RtsCameraController {
     yaw?: number,
     pitch?: number,
   ): void {
-    if (yaw !== undefined) this.yaw = yaw;
-    if (pitch !== undefined) this.pitch = Math.max(0.24, Math.min(1.38, pitch));
-    this.focusWorld(x, z, bounds, dist);
+    const cx = Math.max(-bounds.maxX, Math.min(bounds.maxX, x));
+    const cz = Math.max(-bounds.maxZ, Math.min(bounds.maxZ, z));
+    if (yaw !== undefined) {
+      this.yaw = yaw;
+      this.desiredYaw = yaw;
+    }
+    if (pitch !== undefined) {
+      const clampedPitch = Math.max(0.24, Math.min(1.38, pitch));
+      this.pitch = clampedPitch;
+      this.desiredPitch = clampedPitch;
+    }
+    this.desiredTargetX = cx;
+    this.desiredTargetZ = cz;
+    this.target.set(cx, sampleTerrainHeight(cx, cz), cz);
+    if (dist !== undefined) {
+      const clampedDist = Math.max(6, Math.min(185, dist));
+      this.dist = clampedDist;
+      this.desiredDist = clampedDist;
+    }
+    this.updateTransform();
   }
 
   public applyOrbitDrag(dx: number, dy: number): number {
     const dYaw = Math.abs(dx) * 0.0055;
     const dPitch = Math.abs(dy) * 0.005;
-    this.yaw -= dx * 0.0055;
-    this.pitch = Math.max(0.24, Math.min(1.38, this.pitch + dy * 0.005));
+    this.desiredYaw -= dx * 0.0055;
+    this.desiredPitch = Math.max(0.24, Math.min(1.38, this.desiredPitch + dy * 0.005));
+    this.yaw = this.desiredYaw;
+    this.pitch = this.desiredPitch;
     this.updateTransform();
     return dYaw + dPitch;
   }
 
   public applyWheelZoom(deltaY: number): void {
-    const factor = 1 + Math.sign(deltaY) * 0.1;
-    this.dist = Math.max(4.2, Math.min(185, this.dist * factor));
+    // 比例阻尼缩放：兼容 Mac 触控板高频微幅双指滑动与传统鼠标滚轮
+    const norm = THREE.MathUtils.clamp(deltaY, -140, 140) / 140;
+    this.desiredDist = THREE.MathUtils.clamp(
+      this.desiredDist * Math.pow(1.18, norm),
+      4.2,
+      185,
+    );
+    this.onDirty();
+  }
+
+  public updateSmooth(dt: number): boolean {
+    if (this.inspectMode) return false;
+    const alpha = 1 - Math.exp(-13.5 * Math.min(dt, 0.08));
+    const dX = this.desiredTargetX - this.target.x;
+    const dZ = this.desiredTargetZ - this.target.z;
+    const dDist = this.desiredDist - this.dist;
+    const dYaw = this.desiredYaw - this.yaw;
+    const dPitch = this.desiredPitch - this.pitch;
+
+    if (
+      Math.abs(dX) < 0.008 &&
+      Math.abs(dZ) < 0.008 &&
+      Math.abs(dDist) < 0.008 &&
+      Math.abs(dYaw) < 0.0008 &&
+      Math.abs(dPitch) < 0.0008
+    ) {
+      if (dX !== 0 || dZ !== 0 || dDist !== 0 || dYaw !== 0 || dPitch !== 0) {
+        this.target.set(
+          this.desiredTargetX,
+          sampleTerrainHeight(this.desiredTargetX, this.desiredTargetZ),
+          this.desiredTargetZ,
+        );
+        this.dist = this.desiredDist;
+        this.yaw = this.desiredYaw;
+        this.pitch = this.desiredPitch;
+        this.updateTransform();
+      }
+      return false;
+    }
+
+    const nx = this.target.x + dX * alpha;
+    const nz = this.target.z + dZ * alpha;
+    this.target.set(nx, sampleTerrainHeight(nx, nz), nz);
+    this.dist += dDist * alpha;
+    this.yaw += dYaw * alpha;
+    this.pitch += dPitch * alpha;
     this.updateTransform();
+    return true;
   }
 
   public updateKeyboardControls(
@@ -126,19 +202,19 @@ export class RtsCameraController {
     dt: number,
     bounds: { maxX: number; maxZ: number },
   ): CameraControlStep {
-    const panSpeed = (0.65 * this.dist + 16) * dt;
+    const panSpeed = (0.65 * this.desiredDist + 16) * dt;
     const rotSpeed = 1.45 * dt;
     let moved = false;
     let pannedDist = 0;
     let rotatedRad = 0;
 
     if (keysDown.has('KeyQ')) {
-      this.yaw += rotSpeed;
+      this.desiredYaw += rotSpeed;
       rotatedRad += rotSpeed;
       moved = true;
     }
     if (keysDown.has('KeyE')) {
-      this.yaw -= rotSpeed;
+      this.desiredYaw -= rotSpeed;
       rotatedRad += rotSpeed;
       moved = true;
     }
@@ -154,26 +230,32 @@ export class RtsCameraController {
       const len = Math.hypot(fwd, right);
       fwd /= len;
       right /= len;
-      const forwardX = -Math.sin(this.yaw);
-      const forwardZ = -Math.cos(this.yaw);
-      const rightX = Math.cos(this.yaw);
-      const rightZ = -Math.sin(this.yaw);
+      const forwardX = -Math.sin(this.desiredYaw);
+      const forwardZ = -Math.cos(this.desiredYaw);
+      const rightX = Math.cos(this.desiredYaw);
+      const rightZ = -Math.sin(this.desiredYaw);
 
       const nx = Math.max(
         -bounds.maxX,
-        Math.min(bounds.maxX, this.target.x + (forwardX * fwd + rightX * right) * panSpeed),
+        Math.min(bounds.maxX, this.desiredTargetX + (forwardX * fwd + rightX * right) * panSpeed),
       );
       const nz = Math.max(
         -bounds.maxZ,
-        Math.min(bounds.maxZ, this.target.z + (forwardZ * fwd + rightZ * right) * panSpeed),
+        Math.min(bounds.maxZ, this.desiredTargetZ + (forwardZ * fwd + rightZ * right) * panSpeed),
       );
-      this.target.set(nx, sampleTerrainHeight(nx, nz), nz);
+      this.desiredTargetX = nx;
+      this.desiredTargetZ = nz;
       pannedDist = panSpeed;
       moved = true;
     }
 
     if (moved) {
-      this.updateTransform();
+      if (this.inspectMode) {
+        this.yaw = this.desiredYaw;
+        this.updateTransform();
+      } else {
+        this.onDirty();
+      }
     }
     return { moved, pannedDist, rotatedRad };
   }
@@ -181,11 +263,11 @@ export class RtsCameraController {
   public enterInspect(x: number, y: number, z: number, facing: number, isCavalry: boolean): void {
     if (!this.inspectMode) {
       this.savedPose = {
-        x: this.target.x,
-        z: this.target.z,
-        dist: this.dist,
-        yaw: this.yaw,
-        pitch: this.pitch,
+        x: this.desiredTargetX,
+        z: this.desiredTargetZ,
+        dist: this.desiredDist,
+        yaw: this.desiredYaw,
+        pitch: this.desiredPitch,
       };
     }
     this.inspectMode = true;
@@ -193,18 +275,30 @@ export class RtsCameraController {
     this.dist = isCavalry ? 6.8 : 5.4;
     this.pitch = 0.28;
     this.yaw = facing + 0.52;
+    this.desiredTargetX = x;
+    this.desiredTargetZ = z;
+    this.desiredDist = this.dist;
+    this.desiredPitch = this.pitch;
+    this.desiredYaw = this.yaw;
     this.updateTransform();
   }
 
   public followInspectTarget(x: number, y: number, z: number): void {
     if (!this.inspectMode) return;
     this.target.set(x, y + 1.1, z);
+    this.desiredTargetX = x;
+    this.desiredTargetZ = z;
     this.updateTransform();
   }
 
   public exitInspect(): boolean {
     if (!this.inspectMode) return false;
     this.inspectMode = false;
+    this.desiredTargetX = this.savedPose.x;
+    this.desiredTargetZ = this.savedPose.z;
+    this.desiredDist = this.savedPose.dist;
+    this.desiredYaw = this.savedPose.yaw;
+    this.desiredPitch = this.savedPose.pitch;
     this.target.set(
       this.savedPose.x,
       sampleTerrainHeight(this.savedPose.x, this.savedPose.z),

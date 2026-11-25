@@ -105,6 +105,20 @@ export interface SoldierSnapshot {
   hitFlash?: boolean;
 }
 
+/** 战术态势位掩码（零分配导出给 HUD 世界旗牌与选中卡显性提示） */
+export const TACTICAL_FLAG = {
+  BRACED: 1 << 0,
+  SHIELD_SCREEN: 1 << 1,
+  HIGH_GROUND: 1 << 2,
+  WAGON_COVER: 1 << 3,
+  FLANKED: 1 << 4,
+  WIND_PENALTY: 1 << 5,
+  NIGHT_TORCH: 1 << 6,
+  FATIGUED: 1 << 7,
+  CAV_QUIVER_LOW: 1 << 8,
+  ATTACK_MOVE: 1 << 9,
+} as const;
+
 export interface SquadSnapshot {
   id: string;
   name: string;
@@ -119,7 +133,11 @@ export interface SquadSnapshot {
   chargeReadyRatio: number; // 0..1 骑兵冲锋蓄势进度
   orderState: OrderState;
   morale: number; // 0..100
+  fatigue: number; // 0..1 疲劳度
   cohesion: number; // 0..1
+  quiverRatio: number; // 0..1 后金弓步/旗骑箭囊余量
+  tacticalFlags: number; // TACTICAL_FLAG 位掩码
+  waypoints: Vec2[]; // Shift+右键路径点队列
   aliveCount: number;
   initialCount: number;
   centerX: number;
@@ -186,6 +204,11 @@ export interface BattleEvent {
   orderState?: OrderState;
   count?: number;
   squadId?: string;
+  unitType?: UnitType;
+  weaponState?: 0 | 1;
+  blocked?: boolean;
+  heavyHit?: boolean;
+  facing?: number;
 }
 
 export interface SimulationState {
@@ -293,24 +316,26 @@ export const WORLD = {
  * 独立新手训练场「辽东演武校场 · 攻寨教学」（与萨尔浒大战场完全隔离）
  */
 export const TRAINING_WORLD = {
-  playableHalfX: 96,
-  playableHalfZ: 74,
-  minimapHalf: 96,
-  mingBaseCenter: { x: -56, z: 0 },
+  playableHalfX: 100,
+  playableHalfZ: 78,
+  minimapHalf: 100,
+  mingBaseCenter: { x: -58, z: 0 },
   mingSpawnCenter: { x: -26, z: 0 },
-  enemyCampCenter: { x: 48, z: 0 },
-  enemyCampRadius: 20,
-  captureRadius: 18,
+  enemyCampCenter: { x: 52, z: 0 },
+  enemyCampRadius: 28,
+  captureRadius: 24,
+  // 四面合围木寨壁（ADR-045）：宽阔西正门(±2.80, ~18.7m)、南北侧门(±1.57±0.18)与东后门(±0.22)
   enemyCampPalisadeArcs: [
-    { startAngle: -2.35, endAngle: -0.55, radius: 20 },
-    { startAngle: -0.28, endAngle: 0.28, radius: 20 },
-    { startAngle: 0.55, endAngle: 2.35, radius: 20 },
+    { startAngle: -2.80, endAngle: -1.75, radius: 28 },
+    { startAngle: -1.39, endAngle: -0.22, radius: 28 },
+    { startAngle: 0.22, endAngle: 1.39, radius: 28 },
+    { startAngle: 1.75, endAngle: 2.80, radius: 28 },
   ],
   drillRoad: [
-    { x: -54, z: 0 },
+    { x: -56, z: 0 },
     { x: -16, z: 0 },
     { x: 16, z: 0 },
-    { x: 46, z: 0 },
+    { x: 50, z: 0 },
   ] as Vec2[],
 };
 
@@ -722,22 +747,22 @@ function sampleTerrainHeightProceduralTraining(x: number, z: number): number {
     z,
     TRAINING_WORLD.mingBaseCenter.x,
     TRAINING_WORLD.mingBaseCenter.z,
-    13,
-    15,
-    1.1,
+    18,
+    22,
+    1.15,
   );
   const eastCampPlateau = gaussianHill(
     x,
     z,
     TRAINING_WORLD.enemyCampCenter.x,
     TRAINING_WORLD.enemyCampCenter.z,
-    24,
-    24,
-    1.3,
+    32,
+    32,
+    1.45,
   );
 
-  const ringX = smoothStep(88, 126, Math.abs(x));
-  const ringZ = smoothStep(68, 108, Math.abs(z));
+  const ringX = smoothStep(92, 130, Math.abs(x));
+  const ringZ = smoothStep(72, 112, Math.abs(z));
   const outerRing = clamp01(Math.max(ringX, ringZ));
 
   const macroGround = fbm(x * 0.022 + 2.1, z * 0.022 - 1.4) * (0.18 + outerRing * 2.2);
@@ -907,8 +932,13 @@ export const sampleSnowWeight = sampleSnowMask;
 export function isInForestZone(x: number, z: number): boolean {
   if (activeScenario === 'training') {
     if (isInCampZone(x, z)) return false;
+    const dWestBase = Math.hypot(
+      x - TRAINING_WORLD.mingBaseCenter.x,
+      z - TRAINING_WORLD.mingBaseCenter.z,
+    );
+    if (dWestBase < 24) return false;
     if (distToPath(x, z, TRAINING_WORLD.drillRoad) < 12) return false;
-    const outer = Math.abs(x) > 82 || Math.abs(z) > 60;
+    const outer = Math.abs(x) > 86 || Math.abs(z) > 62;
     if (!outer) return false;
     return fbm(x * 0.032 + 1.9, z * 0.032 - 2.4) > -0.15;
   }
@@ -942,6 +972,13 @@ export function isInCampZone(x: number, z: number): boolean {
   const dx = x - c.x;
   const dz = z - c.z;
   return dx * dx + dz * dz <= r * r;
+}
+
+export function isInWagonCover(x: number, z: number): boolean {
+  if (activeScenario !== 'sarhu') return false;
+  const dx = x - WORLD.strandedWagonsCenter.x;
+  const dz = z - WORLD.strandedWagonsCenter.z;
+  return dx * dx + dz * dz <= 18.0 * 18.0;
 }
 
 export function isOnWithdrawalPath(x: number, z: number): boolean {

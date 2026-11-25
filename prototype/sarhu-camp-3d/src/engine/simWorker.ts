@@ -14,7 +14,15 @@ import { createSoldierRenderBuffer, type SoldierRenderBuffer } from './renderBuf
 export type WorkerSimAction =
   | { kind: 'selectSquads'; ids: string[]; additive: boolean }
   | { kind: 'selectAllMingSquads' }
-  | { kind: 'issueMove'; worldX: number; worldZ: number; facing?: number }
+  | {
+      kind: 'issueMove';
+      worldX: number;
+      worldZ: number;
+      facing?: number;
+      appendWaypoint?: boolean;
+      preserveFormation?: boolean;
+      attackMove?: boolean;
+    }
   | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
   | { kind: 'issueCommand'; cmd: SquadCommand }
   | { kind: 'issueAttackSquad'; targetSquadId: string; forceCharge?: boolean }
@@ -172,7 +180,11 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         sim.selectAllMingSquads();
         break;
       case 'issueMove':
-        sim.issueMove(a.worldX, a.worldZ, a.facing);
+        sim.issueMove(a.worldX, a.worldZ, a.facing, {
+          appendWaypoint: a.appendWaypoint,
+          preserveFormation: a.preserveFormation,
+          attackMove: a.attackMove,
+        });
         break;
       case 'issueMoveLine':
         sim.issueMoveLine(a.start, a.end);

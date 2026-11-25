@@ -1,7 +1,7 @@
 /**
- * 模块：aiController（ADR-021 八旗多兵种协同战术 AI 与三波次合围演进）
- * 支持自适应 scaleRatio（0.5 流畅档 580 人 / 1.0 标准极清档 1,160 人），
- * 严格保持巴牙喇重步强攻、八旗铁骑侧翼迂回、弓步齐射暗射与合围逻辑。
+ * 模块：aiController（ADR-021 / ADR-044 八旗铁骑主导协同战术 AI 与四波次合围演进）
+ * 支持自适应 scaleRatio（0.5 流畅/千人档 420→920 人 / 1.0 大战档 840→1,840 人），
+ * 依据 docs/design/明末1619军阵排布与战法设计方案.md 第 2.3 节：八旗骑兵占 52.2%，巴牙喇重步 27.2%，弓步 20.6%。
  */
 import {
   WORLD,
@@ -108,13 +108,16 @@ interface JinSquadMemory {
   flankSign: number;
 }
 
-/** 开局部署的后金八旗初始 6 支大军（90+85+80+85+80+100 = 520 @ scaleRatio=1.0） */
+/**
+ * 开局部署的后金八旗初始 7 支大军（ADR-044 方案 A：100+120+140+120+160+120+80 = 840 @ 1.0x | 420 @ 0.5x）
+ * 吉林崖正面 5 队 = 640 (0.5x: 320)，萨尔浒南岸 2 队 = 200 (0.5x: 100)，开局即含 3 支铁骑 420 骑
+ */
 export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   {
     id: 'jin-arch-1',
     name: '正白旗 · 吉林崖西坡弓营',
     unitType: 'laterjin_archer',
-    count: 90,
+    count: 100,
     spawnX: 96,
     spawnZ: -24,
     facing: -1.45,
@@ -126,7 +129,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     id: 'jin-heavy-1',
     name: '镶白旗 · 吉林崖守军巴牙喇',
     unitType: 'laterjin_heavy_melee',
-    count: 85,
+    count: 120,
     spawnX: 88,
     spawnZ: -12,
     facing: -1.55,
@@ -138,48 +141,60 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     id: 'jin-cav-1',
     name: '镶黄旗 · 浑河渡口铁骑',
     unitType: 'laterjin_cavalry',
-    count: 80,
+    count: 140,
     spawnX: 88,
     spawnZ: -28,
     facing: -1.8,
     role: 'flank_envelop',
-    activationDelaySec: 35,
+    activationDelaySec: 20,
     waveIndex: 1,
   },
   {
     id: 'jin-heavy-2',
     name: '正黄旗 · 吉林崖南翼重步',
     unitType: 'laterjin_heavy_melee',
-    count: 85,
+    count: 120,
     spawnX: 90,
     spawnZ: 10,
     facing: -1.65,
     role: 'east_flank',
-    activationDelaySec: 55,
+    activationDelaySec: 40,
+    waveIndex: 1,
+  },
+  {
+    id: 'jin-cav-1b',
+    name: '正蓝旗 · 吉林崖南翼驰射铁骑',
+    unitType: 'laterjin_cavalry',
+    count: 160,
+    spawnX: 94,
+    spawnZ: 24,
+    facing: -1.75,
+    role: 'flank_envelop',
+    activationDelaySec: 30,
     waveIndex: 1,
   },
   {
     id: 'jin-cav-2',
     name: '正红旗 · 苏子河截渡铁骑',
     unitType: 'laterjin_cavalry',
-    count: 80,
+    count: 120,
     spawnX: 44,
     spawnZ: 96,
     facing: -1.2,
     role: 'flank_envelop',
-    activationDelaySec: 90,
+    activationDelaySec: 85,
     waveIndex: 1,
   },
   {
     id: 'jin-arch-2',
     name: '镶红旗 · 萨尔浒攻坚弓营',
     unitType: 'laterjin_archer',
-    count: 100,
+    count: 80,
     spawnX: 16,
     spawnZ: 112,
     facing: -0.9,
     role: 'front_harass',
-    activationDelaySec: 120,
+    activationDelaySec: 110,
     waveIndex: 1,
   },
 ];
@@ -191,21 +206,21 @@ interface ScheduledReinforcement {
   spec: JinSquadSpawnSpec;
 }
 
-/** 第 2 波（破敌前哨/推进吉林崖/330s 触发东路二旗援军 +320 @ 1.0）与第 3 波（750s/900s 六旗合围 +320 @ 1.0），总计 1,160 */
+/** 第 2 波（330s / 推进吉林崖 +420）、第 3 波（750s 狂风渡口南岸 +340）与第 4 波（1140s 入夜合围 +240），四波次累计 1,840 @ 1.0x | 920 @ 0.5x */
 export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
   {
     triggerTimeSec: 330,
     triggerOnJilin: true,
     waveIndex: 2,
     spec: {
-      id: 'jin-arch-3',
-      name: '镶蓝旗 · 吉林崖东援弓营',
-      unitType: 'laterjin_archer',
+      id: 'jin-cav-2b',
+      name: '正白旗 · 界藩东麓驰援铁骑',
+      unitType: 'laterjin_cavalry',
       count: 160,
-      spawnX: 144,
-      spawnZ: -28,
-      facing: -1.6,
-      role: 'north_pressure',
+      spawnX: 146,
+      spawnZ: -24,
+      facing: -1.65,
+      role: 'flank_envelop',
       activationDelaySec: 0,
       waveIndex: 2,
     },
@@ -218,7 +233,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       id: 'jin-heavy-3',
       name: '正蓝旗 · 东山巴牙喇援军',
       unitType: 'laterjin_heavy_melee',
-      count: 160,
+      count: 140,
       spawnX: 142,
       spawnZ: -8,
       facing: -1.7,
@@ -228,11 +243,28 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
+    triggerTimeSec: 330,
+    triggerOnJilin: true,
+    waveIndex: 2,
+    spec: {
+      id: 'jin-arch-3',
+      name: '镶蓝旗 · 吉林崖东援弓营',
+      unitType: 'laterjin_archer',
+      count: 120,
+      spawnX: 144,
+      spawnZ: 8,
+      facing: -1.6,
+      role: 'north_pressure',
+      activationDelaySec: 0,
+      waveIndex: 2,
+    },
+  },
+  {
     triggerTimeSec: 750,
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
-      name: '正黄旗 · 六旗合围铁骑',
+      name: '正黄旗 · 渡口截杀铁骑',
       unitType: 'laterjin_cavalry',
       count: 160,
       spawnX: 8,
@@ -244,19 +276,67 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     },
   },
   {
-    triggerTimeSec: 900,
+    triggerTimeSec: 750,
     waveIndex: 3,
     spec: {
-      id: 'jin-arch-4',
-      name: '正红旗 · 夜战暗射合围营',
-      unitType: 'laterjin_archer',
-      count: 160,
-      spawnX: 34,
-      spawnZ: 134,
+      id: 'jin-cav-3b',
+      name: '正红旗 · 浑河突袭铁骑',
+      unitType: 'laterjin_cavalry',
+      count: 100,
+      spawnX: 54,
+      spawnZ: 128,
       facing: -0.5,
       role: 'flank_envelop',
       activationDelaySec: 0,
       waveIndex: 3,
+    },
+  },
+  {
+    triggerTimeSec: 750,
+    waveIndex: 3,
+    spec: {
+      id: 'jin-arch-4',
+      name: '镶红旗 · 南岸压制弓营',
+      unitType: 'laterjin_archer',
+      count: 80,
+      spawnX: 34,
+      spawnZ: 134,
+      facing: -0.5,
+      role: 'front_harass',
+      activationDelaySec: 0,
+      waveIndex: 3,
+    },
+  },
+  {
+    triggerTimeSec: 1140,
+    waveIndex: 4,
+    spec: {
+      id: 'jin-cav-4',
+      name: '镶蓝旗 · 河口合围铁骑',
+      unitType: 'laterjin_cavalry',
+      count: 120,
+      spawnX: -18,
+      spawnZ: 118,
+      facing: 0.4,
+      role: 'pursuit_cutoff',
+      activationDelaySec: 0,
+      waveIndex: 4,
+    },
+  },
+  {
+    triggerTimeSec: 1140,
+    waveIndex: 4,
+    spec: {
+      id: 'jin-heavy-4',
+      name: '正红旗 · 北渡合围巴牙喇',
+      unitType: 'laterjin_heavy_melee',
+      count: 120,
+      spawnX: 56,
+      spawnZ: 112,
+      facing: -0.4,
+      role: 'east_flank',
+      activationDelaySec: 0,
+      waveIndex: 4,
     },
   },
 ];
@@ -310,13 +390,19 @@ export class LaterJinAIController {
     squads: readonly AiSquadView[],
     jilinTriggered = false,
     forceWave3 = false,
+    forceWave4 = false,
   ): AiUpdateResult {
     const newSpawns: JinSquadSpawnSpec[] = [];
 
     for (const wave of REINFORCEMENT_WAVES) {
-      const fired = wave.triggerOnJilin
-        ? jilinTriggered || forceWave3
-        : timeSec >= wave.triggerTimeSec || forceWave3;
+      const fired =
+        wave.waveIndex === 2
+          ? (wave.triggerOnJilin ? jilinTriggered : timeSec >= wave.triggerTimeSec) ||
+            forceWave3 ||
+            forceWave4
+          : wave.waveIndex === 3
+            ? timeSec >= wave.triggerTimeSec || forceWave3 || forceWave4
+            : timeSec >= wave.triggerTimeSec || forceWave4;
       if (fired && !this.spawnedReinforcementIds.has(wave.spec.id)) {
         this.spawnedReinforcementIds.add(wave.spec.id);
         if (wave.waveIndex > this.currentWaveIndex) {

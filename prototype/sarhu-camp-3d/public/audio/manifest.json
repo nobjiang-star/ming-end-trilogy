@@ -3,5 +3,15 @@
     "vanguard": null,
     "siege": null
   },
-  "sfx": {}
+  "sfx": {},
+  "voiceSprites": {
+    "ming": {
+      "url": null,
+      "clips": {}
+    },
+    "laterjin": {
+      "url": null,
+      "clips": {}
+    }
+  }
 }

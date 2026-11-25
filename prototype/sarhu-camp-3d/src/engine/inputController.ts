@@ -25,6 +25,7 @@ export interface RtsInputCallbacks {
   isBriefingOpen: () => boolean;
   isInspectMode: () => boolean;
   isFinaleActive: () => boolean;
+  isAttackMoveMode: () => boolean;
   findSquadAt: (wx: number, wz: number, faction?: Faction) => SquadSnapshot | null;
 
   onUnlockAudio: () => void;
@@ -43,15 +44,25 @@ export interface RtsInputCallbacks {
   onOrbitDrag: (dx: number, dy: number) => void;
   onWheelZoom: (deltaY: number) => void;
   onLeftClickWorld: (pt: Vec2, shiftKey: boolean) => void;
+  onLeftDoubleClickWorld: (pt: Vec2) => void;
   onBoxSelectSquads: (squadIds: string[], additive: boolean) => void;
-  onRightClickMove: (pt: Vec2) => void;
+  onRightClickMove: (
+    pt: Vec2,
+    opts: { appendWaypoint: boolean; preserveFormation: boolean },
+  ) => void;
+  onAttackMoveOrder: (pt: Vec2) => void;
   onRightDragLine: (start: Vec2, end: Vec2) => void;
   onRightClickAttack: (enemySquad: SquadSnapshot) => void;
   onSelectAllMing: () => void;
   onSelectDigitSquad: (digitIndex0Based: number, additive: boolean, doubleTap: boolean) => void;
+  onSaveControlGroup: (groupIndex0Based: number) => void;
   onCommandKey: (cmd: SquadCommand) => void;
   onCycleFormationShape: () => void;
   onToggleFireAtWill: () => void;
+  onToggleAttackMoveMode: () => void;
+  onToggleLockFormation: () => void;
+  onToggleWorldBanners: () => void;
+  onEscape: () => void;
   onToggleInspect: () => void;
   onTogglePause: () => void;
   onToggleTutorial: () => void;
@@ -79,10 +90,14 @@ export class RtsInputController {
   private pointerLastX = 0;
   private pointerLastY = 0;
   private pointerMovedDist = 0;
+  private startedOnBanner = false;
   private rightDragStartWorld: Vec2 | null = null;
   private rightDragLineActive = false;
   private lastDigitKey = '';
   private lastDigitTime = 0;
+  private lastLeftClickTime = 0;
+  private lastLeftClickX = 0;
+  private lastLeftClickY = 0;
   private lastHoverCheckMs = 0;
   private disposed = false;
 
@@ -164,8 +179,13 @@ export class RtsInputController {
   };
 
   private readonly handlePointerDown = (ev: PointerEvent): void => {
-    this.cb.onUnlockAudio();
     const canvas = this.cb.getCanvas();
+    const targetEl = ev.target as HTMLElement | null;
+    const onBanner = Boolean(targetEl?.closest('.world-banner'));
+    if (ev.target !== canvas && !onBanner) return;
+
+    this.cb.onUnlockAudio();
+    this.startedOnBanner = onBanner;
     this.pointerStartX = ev.clientX;
     this.pointerStartY = ev.clientY;
     this.pointerLastX = ev.clientX;
@@ -174,25 +194,25 @@ export class RtsInputController {
 
     if (ev.button === 1 || (ev.button === 0 && ev.altKey)) {
       this.pointerMode = 'middle';
-      canvas.setPointerCapture(ev.pointerId);
+      if (!onBanner) canvas.setPointerCapture(ev.pointerId);
       return;
     }
     if (ev.button === 0) {
       this.pointerMode = 'left';
-      canvas.setPointerCapture(ev.pointerId);
+      if (!onBanner) canvas.setPointerCapture(ev.pointerId);
       return;
     }
     if (ev.button === 2) {
       if (this.cb.isInspectMode()) {
         this.pointerMode = 'orbit';
-        canvas.setPointerCapture(ev.pointerId);
+        if (!onBanner) canvas.setPointerCapture(ev.pointerId);
         return;
       }
       this.pointerMode = 'right';
       this.rightDragLineActive = false;
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
       this.rightDragStartWorld = pt ? { x: pt.x, z: pt.z } : null;
-      canvas.setPointerCapture(ev.pointerId);
+      if (!onBanner) canvas.setPointerCapture(ev.pointerId);
     }
   };
 
@@ -279,7 +299,9 @@ export class RtsInputController {
     if (this.pointerMode === 'none') return;
     const canvas = this.cb.getCanvas();
     const mode = this.pointerMode;
+    const wasBannerStart = this.startedOnBanner;
     this.pointerMode = 'none';
+    this.startedOnBanner = false;
     if (canvas.hasPointerCapture(ev.pointerId)) {
       canvas.releasePointerCapture(ev.pointerId);
     }
@@ -291,9 +313,27 @@ export class RtsInputController {
         return;
       }
       if (this.pointerMovedDist <= 8) {
+        if (wasBannerStart && !this.cb.isAttackMoveMode()) {
+          return;
+        }
         const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
         if (pt) {
-          this.cb.onLeftClickWorld({ x: pt.x, z: pt.z }, ev.shiftKey);
+          if (this.cb.isAttackMoveMode()) {
+            this.cb.onAttackMoveOrder({ x: pt.x, z: pt.z });
+            return;
+          }
+          const now = performance.now();
+          const isDbl =
+            now - this.lastLeftClickTime < 340 &&
+            Math.hypot(ev.clientX - this.lastLeftClickX, ev.clientY - this.lastLeftClickY) <= 18;
+          this.lastLeftClickTime = now;
+          this.lastLeftClickX = ev.clientX;
+          this.lastLeftClickY = ev.clientY;
+          if (isDbl && !ev.shiftKey) {
+            this.cb.onLeftDoubleClickWorld({ x: pt.x, z: pt.z });
+          } else {
+            this.cb.onLeftClickWorld({ x: pt.x, z: pt.z }, ev.shiftKey);
+          }
         }
       } else {
         const left = Math.min(this.pointerStartX, ev.clientX);
@@ -360,14 +400,21 @@ export class RtsInputController {
 
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
       if (!pt) return;
+      if (this.cb.isAttackMoveMode()) {
+        this.cb.onToggleAttackMoveMode();
+        return;
+      }
       if (wasLine && startWorld && Math.hypot(pt.x - startWorld.x, pt.z - startWorld.z) >= 4.0) {
         this.cb.onRightDragLine(startWorld, { x: pt.x, z: pt.z });
-      } else {
+      } else if (!wasBannerStart) {
         const enemyTarget = this.cb.findSquadAt(pt.x, pt.z, 'laterjin');
         if (enemyTarget) {
           this.cb.onRightClickAttack(enemyTarget);
         } else {
-          this.cb.onRightClickMove({ x: pt.x, z: pt.z });
+          this.cb.onRightClickMove(
+            { x: pt.x, z: pt.z },
+            { appendWaypoint: ev.shiftKey, preserveFormation: ev.ctrlKey },
+          );
         }
       }
     }
@@ -395,10 +442,15 @@ export class RtsInputController {
 
     this.keysDown.add(ev.code);
 
-    if (ev.code.startsWith('Digit') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (ev.code.startsWith('Digit') && !ev.metaKey && !ev.altKey) {
       const num = Number(ev.code.slice(5));
       if (num >= 1 && num <= 9) {
         this.cb.onUnlockAudio();
+        if (ev.ctrlKey) {
+          ev.preventDefault();
+          this.cb.onSaveControlGroup(num - 1);
+          return;
+        }
         const now = performance.now();
         const doubleTap = this.lastDigitKey === ev.code && now - this.lastDigitTime < 360;
         this.lastDigitKey = ev.code;
@@ -409,9 +461,25 @@ export class RtsInputController {
     }
 
     switch (ev.code) {
+      case 'Escape':
+        ev.preventDefault();
+        this.cb.onEscape();
+        break;
       case 'F1':
         ev.preventDefault();
         this.cb.onToggleTutorial();
+        break;
+      case 'KeyM':
+        this.cb.onUnlockAudio();
+        this.cb.onToggleAttackMoveMode();
+        break;
+      case 'KeyL':
+        this.cb.onUnlockAudio();
+        this.cb.onToggleLockFormation();
+        break;
+      case 'Backquote':
+        ev.preventDefault();
+        this.cb.onToggleWorldBanners();
         break;
       case 'Enter':
         if (this.cb.isBriefingOpen()) {
@@ -496,11 +564,12 @@ export class RtsInputController {
 
   private bind(): void {
     const canvas = this.cb.getCanvas();
+    const pointerRoot = canvas.parentElement ?? canvas;
     window.addEventListener('resize', this.handleResize);
     canvas.addEventListener('contextmenu', this.handleContextMenu);
-    canvas.addEventListener('pointerdown', this.handlePointerDown);
-    canvas.addEventListener('pointermove', this.handlePointerMove);
-    canvas.addEventListener('pointerup', this.handlePointerUp);
+    pointerRoot.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
     canvas.addEventListener('wheel', this.handleWheel, { passive: false });
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -511,11 +580,12 @@ export class RtsInputController {
     if (this.disposed) return;
     this.disposed = true;
     const canvas = this.cb.getCanvas();
+    const pointerRoot = canvas.parentElement ?? canvas;
     window.removeEventListener('resize', this.handleResize);
     canvas.removeEventListener('contextmenu', this.handleContextMenu);
-    canvas.removeEventListener('pointerdown', this.handlePointerDown);
-    canvas.removeEventListener('pointermove', this.handlePointerMove);
-    canvas.removeEventListener('pointerup', this.handlePointerUp);
+    pointerRoot.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
     canvas.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);

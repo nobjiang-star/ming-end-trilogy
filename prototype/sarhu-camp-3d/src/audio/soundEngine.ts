@@ -9,12 +9,23 @@ import {
   sampleRiverSignedDist,
   type BattleEvent,
   type BattleOutcome,
+  type Faction,
   type FormationShape,
   type OrderState,
   type SimulationState,
   type SoldierSnapshot,
   type SquadCommand,
 } from '../shared/contracts';
+import {
+  VoiceDirector,
+  type VoiceClipKey,
+  type VoicePlayRequest,
+} from './voiceDirector';
+
+export interface VoiceSpriteEntryManifest {
+  url?: string | null;
+  clips?: Partial<Record<VoiceClipKey, [number, number][]>>;
+}
 
 export interface AudioManifest {
   music?: {
@@ -31,6 +42,7 @@ export interface AudioManifest {
     drum?: string[];
     gong?: string[];
   };
+  voiceSprites?: Partial<Record<Faction, VoiceSpriteEntryManifest>>;
 }
 
 export type MusicTrackKey = 'vanguard' | 'siege';
@@ -54,6 +66,9 @@ export interface SoundEngineStatus {
   activeTrack: MusicTrackKey | null;
   loadedTracks: { vanguard: boolean; siege: boolean };
   sfxOverrides: Record<SfxCategory, number>;
+  voiceSpritesLoaded: { ming: boolean; laterjin: boolean };
+  crowdVoiceBedActive: boolean;
+  activeVoiceBusSlots: number;
   valleyReverbReady: boolean;
   bedsActive: boolean;
   pausedDucking: boolean;
@@ -211,8 +226,11 @@ export class BattleSoundEngine {
   private valleyReverb: ConvolverNode | null = null;
   private reverbWetBus: GainNode | null = null;
   private bedBus: GainNode | null = null;
+  private bedDuckGain: GainNode | null = null;
   private musicBus: GainNode | null = null;
   private musicDuckGain: GainNode | null = null;
+  private voiceCompressor: DynamicsCompressorNode | null = null;
+  private voiceBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
 
   private sharedNoise: AudioBuffer | null = null;
@@ -233,8 +251,11 @@ export class BattleSoundEngine {
   private cavLfoDepth: GainNode | null = null;
   private marchBedGain: GainNode | null = null;
   private marchLfoOsc: OscillatorNode | null = null;
+  private crowdVoiceBedGain: GainNode | null = null;
+  private crowdVoiceFilterLo: BiquadFilterNode | null = null;
+  private crowdVoiceFilterHi: BiquadFilterNode | null = null;
 
-  // Music state: external Gemini stems + procedural underscore fallback
+  // Music + voice sprite state: external Gemini stems / sprites + procedural fallback
   private manifestStarted = false;
   private manifestLoaded = false;
   private musicBuffers: Record<MusicTrackKey, AudioBuffer | null> = {
@@ -255,6 +276,15 @@ export class BattleSoundEngine {
     drum: [],
     gong: [],
   };
+  private voiceSpriteBuffers: Record<Faction, AudioBuffer | null> = {
+    ming: null,
+    laterjin: null,
+  };
+  private voiceSpriteClips: Record<Faction, Partial<Record<VoiceClipKey, [number, number][]>>> = {
+    ming: {},
+    laterjin: {},
+  };
+  private readonly voiceDirector: VoiceDirector;
 
   private activeMusic: ActiveMusicChannel | null = null;
   private fadingOutMusic: ActiveMusicChannel | null = null;
@@ -277,7 +307,18 @@ export class BattleSoundEngine {
   private pausedDuckActive = false;
   private eventDuckRatio = 1.0;
   private eventDuckRestoreTimer: number | null = null;
+  private voiceDuckRatio = 1.0;
+  private voiceDuckRestoreTimer: number | null = null;
   private activeVoices = 0;
+
+  constructor() {
+    this.voiceDirector = new VoiceDirector((req) => this.playVoiceTrigger(req));
+  }
+
+  public resetTransientVoices(): void {
+    this.voiceDirector.reset();
+    this.lastPlayed.clear();
+  }
 
   private readonly lastPlayed = new Map<string, number>();
   private readonly minIntervalMs: Record<string, number> = {
@@ -405,6 +446,7 @@ export class BattleSoundEngine {
 
     let fordWaders = 0;
     let meleeCount = 0;
+    let crowdVoiceWeight = 0;
     if (renderBuffer) {
       const floats = renderBuffer.floats;
       const flags = renderBuffer.flags;
@@ -418,9 +460,13 @@ export class BattleSoundEngine {
           (sx - this.listenerX) * (sx - this.listenerX) +
           (sz - this.listenerZ) * (sz - this.listenerZ);
         if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
-        const w = 1 - Math.sqrt(dSq) / 80;
+        const dist = Math.sqrt(dSq);
+        const w = 1 - dist / 80;
         const animIdx = decodeAnimIndex(fl);
         if (animIdx === 3) meleeCount += w;
+        if (dist <= 60 && (animIdx === 3 || animIdx === 5 || animIdx === 7 || animIdx === 10)) {
+          crowdVoiceWeight += 1 - dist / 60;
+        }
         if ((animIdx === 1 || animIdx === 7 || animIdx === 8) && isInRiverFord(sx, sz)) {
           fordWaders += w;
         }
@@ -434,8 +480,12 @@ export class BattleSoundEngine {
           (s.x - this.listenerX) * (s.x - this.listenerX) +
           (s.z - this.listenerZ) * (s.z - this.listenerZ);
         if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
-        const w = 1 - Math.sqrt(dSq) / 80;
+        const dist = Math.sqrt(dSq);
+        const w = 1 - dist / 80;
         if (s.inMelee) meleeCount += w;
+        if (dist <= 60 && (s.inMelee || s.speedRatio > 0.4)) {
+          crowdVoiceWeight += 1 - dist / 60;
+        }
         if (s.inFord && s.speedRatio > 0.15) fordWaders += w;
       }
     }
@@ -500,12 +550,36 @@ export class BattleSoundEngine {
       this.marchBedGain.gain.setTargetAtTime(Math.max(0.0001, marchLevel), now, 0.18);
       this.marchLfoOsc.frequency.setTargetAtTime(1.85, now, 0.2);
     }
+
+    // 6. 第六层连续动态人声嘈杂与远景喊杀噪床（0 人静音 -48dB -> 180+ 人混战 ~-15dB）
+    if (this.crowdVoiceBedGain && this.crowdVoiceFilterLo && this.crowdVoiceFilterHi) {
+      const crowdNorm = paused ? 0 : clamp(crowdVoiceWeight / 180, 0, 1);
+      const targetCrowd =
+        crowdNorm <= 0.01 ? 0.0001 : (0.004 + crowdNorm * 0.145) * (0.55 + 0.45 * zoomFactor);
+      this.crowdVoiceBedGain.gain.setTargetAtTime(clamp(targetCrowd, 0.0001, 0.16), now, 0.24);
+      this.crowdVoiceFilterLo.frequency.setTargetAtTime(340 + crowdNorm * 140, now, 0.25);
+      this.crowdVoiceFilterHi.frequency.setTargetAtTime(820 + crowdNorm * 380, now, 0.25);
+    }
+
+    // L3 近景随机单兵散喊与受击痛呼抽样（零额外 Worker 通信）
+    if (renderBuffer && !this.muted && this.ctx.state === 'running') {
+      this.voiceDirector.sampleCloseBarks(
+        renderBuffer,
+        state.squads,
+        this.listenerX,
+        this.listenerZ,
+        performance.now(),
+        paused,
+      );
+    }
   }
 
   public playEvents(events: BattleEvent[]): void {
     if (this.disposed || this.muted || !events || events.length === 0) return;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
+
+    this.voiceDirector.handleEvents(events, this.listenerX, this.listenerZ, performance.now());
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -679,6 +753,28 @@ export class BattleSoundEngine {
     this.playBronzeChimeNotes([440, 659.25], 0.14, 0.11, 0.2, 0.72);
   }
 
+  /** 无效指令或溃散营拒令提示：短促低沉双木梆声 */
+  public playCommandReject(): void {
+    if (this.disposed || this.muted || !this.canPlay('ui_reject')) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const dest = this.uiBus ?? this.masterGain;
+    if (!dest) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(78, now + 0.11);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    osc.connect(g);
+    g.connect(dest);
+    this.trackVoiceCleanup(osc, [osc, g], now, now + 0.15);
+  }
+
   /** 新手引导步进/结业提示：轻柔单音铜钟与结业五声上行三音 */
   public playTutorialStep(isFinal = false): void {
     if (isFinal) {
@@ -789,6 +885,12 @@ export class BattleSoundEngine {
         drum: this.sfxBuffers.drum.length,
         gong: this.sfxBuffers.gong.length,
       },
+      voiceSpritesLoaded: {
+        ming: this.voiceSpriteBuffers.ming !== null,
+        laterjin: this.voiceSpriteBuffers.laterjin !== null,
+      },
+      crowdVoiceBedActive: this.crowdVoiceBedGain !== null,
+      activeVoiceBusSlots: this.voiceDirector.getActiveVoiceCount(performance.now()),
       valleyReverbReady: this.valleyReverb !== null,
       bedsActive: this.bedsInitialized,
       pausedDucking: this.pausedDuckActive,
@@ -798,6 +900,7 @@ export class BattleSoundEngine {
   public dispose(): void {
     this.disposed = true;
     this.wantAmbience = false;
+    this.voiceDirector.reset();
 
     if (this.procTimerId !== null) {
       window.clearInterval(this.procTimerId);
@@ -806,6 +909,10 @@ export class BattleSoundEngine {
     if (this.eventDuckRestoreTimer !== null) {
       window.clearTimeout(this.eventDuckRestoreTimer);
       this.eventDuckRestoreTimer = null;
+    }
+    if (this.voiceDuckRestoreTimer !== null) {
+      window.clearTimeout(this.voiceDuckRestoreTimer);
+      this.voiceDuckRestoreTimer = null;
     }
 
     this.stopMusicChannel(this.activeMusic);
@@ -819,16 +926,25 @@ export class BattleSoundEngine {
     }
 
     this.masterCompressor?.disconnect();
+    this.voiceCompressor?.disconnect();
+    this.voiceBus?.disconnect();
     this.reverbWetBus?.disconnect();
     this.musicBus?.disconnect();
+    this.bedDuckGain?.disconnect();
     this.masterGain = null;
     this.masterCompressor = null;
     this.sfxDryBus = null;
     this.valleyReverb = null;
     this.reverbWetBus = null;
     this.bedBus = null;
+    this.bedDuckGain = null;
     this.musicBus = null;
     this.musicDuckGain = null;
+    this.voiceCompressor = null;
+    this.voiceBus = null;
+    this.crowdVoiceBedGain = null;
+    this.crowdVoiceFilterLo = null;
+    this.crowdVoiceFilterHi = null;
     this.uiBus = null;
     this.bedsInitialized = false;
   }
@@ -883,9 +999,14 @@ export class BattleSoundEngine {
     this.valleyReverb = reverb;
     this.reverbWetBus = revWet;
 
+    const bedDuck = ctx.createGain();
+    bedDuck.gain.value = 1.0;
+    bedDuck.connect(master);
+    this.bedDuckGain = bedDuck;
+
     const bedBus = ctx.createGain();
     bedBus.gain.value = 0.92;
-    bedBus.connect(master);
+    bedBus.connect(bedDuck);
     this.bedBus = bedBus;
 
     const musicBus = ctx.createGain();
@@ -897,6 +1018,21 @@ export class BattleSoundEngine {
     musicDuck.gain.value = this.pausedDuckActive ? 0.35 : 1.0;
     musicDuck.connect(musicBus);
     this.musicDuckGain = musicDuck;
+
+    // 独立 voiceBus -> 语音专用压限器 -> masterGain（保障三层军令/齐吼/散喊动态不爆）
+    const voiceBus = ctx.createGain();
+    voiceBus.gain.value = 0.92;
+    voiceBus.connect(master);
+    this.voiceBus = voiceBus;
+
+    const voiceComp = ctx.createDynamicsCompressor();
+    voiceComp.threshold.value = -12;
+    voiceComp.knee.value = 14;
+    voiceComp.ratio.value = 4.5;
+    voiceComp.attack.value = 0.005;
+    voiceComp.release.value = 0.18;
+    voiceComp.connect(voiceBus);
+    this.voiceCompressor = voiceComp;
 
     const uiBus = ctx.createGain();
     uiBus.gain.value = 0.78;
@@ -959,6 +1095,25 @@ export class BattleSoundEngine {
             this.fetchDecodeAudio(resolveAudioUrl(p)).then((buf) => {
               if (buf && !this.disposed) {
                 this.sfxBuffers[cat].push(buf);
+              }
+            }),
+          );
+        }
+      }
+    }
+
+    if (manifest.voiceSprites) {
+      for (const fac of ['ming', 'laterjin'] as const) {
+        const spriteCfg = manifest.voiceSprites[fac];
+        if (!spriteCfg) continue;
+        if (spriteCfg.clips) {
+          this.voiceSpriteClips[fac] = spriteCfg.clips;
+        }
+        if (typeof spriteCfg.url === 'string' && spriteCfg.url.length > 0) {
+          tasks.push(
+            this.fetchDecodeAudio(resolveAudioUrl(spriteCfg.url)).then((buf) => {
+              if (buf && !this.disposed) {
+                this.voiceSpriteBuffers[fac] = buf;
               }
             }),
           );
@@ -1115,6 +1270,45 @@ export class BattleSoundEngine {
     marchLfo.start(now);
     this.marchBedGain = marchG;
     this.marchLfoOsc = marchLfo;
+
+    // 6. 第六层连续动态远景人声噪床（双共振人声频段噪床 + 慢波浪起伏）
+    const crowdGain = ctx.createGain();
+    crowdGain.gain.setValueAtTime(0.0001, now);
+
+    const crowdSrcLo = ctx.createBufferSource();
+    crowdSrcLo.buffer = this.sharedNoise;
+    crowdSrcLo.loop = true;
+    crowdSrcLo.loopStart = 0.9;
+    const crowdBpLo = ctx.createBiquadFilter();
+    crowdBpLo.type = 'bandpass';
+    crowdBpLo.frequency.setValueAtTime(380, now);
+    crowdBpLo.Q.value = 1.8;
+
+    const crowdSrcHi = ctx.createBufferSource();
+    crowdSrcHi.buffer = this.sharedNoise;
+    crowdSrcHi.loop = true;
+    crowdSrcHi.loopStart = 2.3;
+    const crowdBpHi = ctx.createBiquadFilter();
+    crowdBpHi.type = 'bandpass';
+    crowdBpHi.frequency.setValueAtTime(880, now);
+    crowdBpHi.Q.value = 2.1;
+
+    const crowdHiMix = ctx.createGain();
+    crowdHiMix.gain.setValueAtTime(0.65, now);
+
+    crowdSrcLo.connect(crowdBpLo);
+    crowdBpLo.connect(crowdGain);
+    crowdSrcHi.connect(crowdBpHi);
+    crowdBpHi.connect(crowdHiMix);
+    crowdHiMix.connect(crowdGain);
+
+    crowdGain.connect(this.bedBus);
+    if (this.valleyReverb) crowdGain.connect(this.valleyReverb);
+    crowdSrcLo.start(now);
+    crowdSrcHi.start(now);
+    this.crowdVoiceBedGain = crowdGain;
+    this.crowdVoiceFilterLo = crowdBpLo;
+    this.crowdVoiceFilterHi = crowdBpHi;
 
     // 启动低沉内敛程序化底乐兜底（外部 Gemini 音轨加载后会平滑接管）
     this.startProceduralUnderscore();
@@ -1297,10 +1491,244 @@ export class BattleSoundEngine {
   }
 
   private applyMusicDuck(timeConstant = 0.15): void {
-    if (!this.ctx || !this.musicDuckGain) return;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
     const pausedTarget = this.pausedDuckActive ? 0.35 : 1.0;
-    const combined = pausedTarget * this.eventDuckRatio;
-    this.musicDuckGain.gain.setTargetAtTime(combined, this.ctx.currentTime, timeConstant);
+    const combinedMusic = pausedTarget * this.eventDuckRatio * this.voiceDuckRatio;
+    if (this.musicDuckGain) {
+      this.musicDuckGain.gain.setTargetAtTime(combinedMusic, now, timeConstant);
+    }
+    if (this.bedDuckGain) {
+      this.bedDuckGain.gain.setTargetAtTime(this.voiceDuckRatio, now, timeConstant);
+    }
+  }
+
+  private duckVoiceSidechain(ratio = 0.53, holdSec = 0.52, releaseSec = 0.45): void {
+    this.voiceDuckRatio = clamp(ratio, 0.25, 1.0);
+    // 0.08s 快速响应压低 -5.5 dB（~0.53）
+    this.applyMusicDuck(0.028);
+    if (this.voiceDuckRestoreTimer !== null) {
+      window.clearTimeout(this.voiceDuckRestoreTimer);
+    }
+    this.voiceDuckRestoreTimer = window.setTimeout(() => {
+      this.voiceDuckRatio = 1.0;
+      this.applyMusicDuck(releaseSec * 0.35);
+      this.voiceDuckRestoreTimer = null;
+    }, Math.max(120, holdSec * 1000));
+  }
+
+  private playVoiceTrigger(req: VoicePlayRequest): void {
+    const ctx = this.ctx;
+    if (this.disposed || this.muted || !ctx || ctx.state !== 'running' || !this.voiceCompressor) {
+      return;
+    }
+
+    const dx = req.x - this.listenerX;
+    const dz = req.z - this.listenerZ;
+    const dist = Math.hypot(dx, dz);
+    if (req.layer === 3 && dist > 45) return;
+
+    if (req.layer === 1 || req.layer === 2) {
+      this.duckVoiceSidechain(
+        req.layer === 1 ? 0.53 : 0.62,
+        Math.max(0.35, req.delaySec + req.durationSec * 0.65),
+        0.45,
+      );
+    }
+
+    const startAt = ctx.currentTime + Math.max(0, req.delaySec);
+    const rightProj = dx * Math.cos(this.listenerYaw) - dz * Math.sin(this.listenerYaw);
+    const panScale = Math.max(24, this.listenerCamDist * 0.62);
+    const spatialWeight = clamp(dist / 10, 0.25, 1.0);
+    const maxPan = req.layer === 1 ? 0.35 : 0.88;
+    const pan = clamp((rightProj / panScale) * spatialWeight, -maxPan, maxPan);
+
+    // 空气吸收与山谷混响梯度（0-15m: 14kHz / 0.15; 15-45m: 降至 3.8kHz / 0.48）
+    const midFrac = clamp((dist - 15) / 30, 0, 1);
+    const farFrac = clamp((dist - 45) / 95, 0, 1);
+    const cutoffHz = dist <= 15 ? 14000 : dist <= 45 ? 14000 - midFrac * 10200 : 3800 - farFrac * 2000;
+    const wetRatio =
+      req.layer === 1
+        ? 0.15
+        : dist <= 15
+          ? 0.15
+          : dist <= 45
+            ? 0.15 + midFrac * 0.33
+            : 0.48 + farFrac * 0.14;
+
+    const baseLayerGain = req.layer === 1 ? 0.42 : req.layer === 2 ? 0.34 : 0.24;
+    const distAtten =
+      req.layer === 1
+        ? 1.0
+        : req.layer === 3
+          ? Math.pow(Math.max(0, 1 - dist / 46), 1.35)
+          : Math.pow(Math.max(0, 1 - dist / 150), 1.3);
+    const amp = baseLayerGain * req.gainScale * distAtten;
+    if (amp < 0.01) return;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(cutoffHz, startAt);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(pan, startAt);
+
+    const dryG = ctx.createGain();
+    dryG.gain.setValueAtTime(amp, startAt);
+
+    const wetG = ctx.createGain();
+    wetG.gain.setValueAtTime(amp * wetRatio, startAt);
+
+    lp.connect(panner);
+    panner.connect(dryG);
+    dryG.connect(this.voiceCompressor);
+    if (this.valleyReverb) {
+      panner.connect(wetG);
+      wetG.connect(this.valleyReverb);
+    }
+
+    const spriteBuf = this.voiceSpriteBuffers[req.faction];
+    const spriteClips = this.voiceSpriteClips[req.faction]?.[req.clipKey];
+    if (spriteBuf && spriteClips && spriteClips.length > 0) {
+      const pair = spriteClips[req.variantIdx % spriteClips.length];
+      if (pair && pair[1] > 0.04) {
+        const src = ctx.createBufferSource();
+        src.buffer = spriteBuf;
+        src.playbackRate.setValueAtTime(req.playbackRate, startAt);
+        src.connect(lp);
+        src.start(startAt, Math.max(0, pair[0]), pair[1]);
+        this.activeVoices++;
+        src.onended = () => {
+          this.activeVoices = Math.max(0, this.activeVoices - 1);
+          for (const n of [src, lp, panner, dryG, wetG]) {
+            try {
+              n.disconnect();
+            } catch {
+              // ignore
+            }
+          }
+        };
+        return;
+      }
+    }
+
+    // 零 404 程序化拟声兜底：严格不合成机器人腔调假词音素，仅模拟胸腔气浪与军喊质感
+    this.playProceduralVoiceFallback(req, lp, [lp, panner, dryG, wetG], startAt);
+  }
+
+  private playProceduralVoiceFallback(
+    req: VoicePlayRequest,
+    dest: AudioNode,
+    chainNodes: AudioNode[],
+    startAt: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.sharedNoise) {
+      for (const n of chainNodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    const isPain = req.clipKey === 'pain_grunt';
+    const isBark = req.clipKey === 'melee_bark';
+    const isJin = req.faction === 'laterjin';
+    const rate = req.playbackRate;
+
+    if (isPain || isBark) {
+      const dur = (isPain ? 0.14 : 0.21) / rate;
+      const thump = ctx.createOscillator();
+      thump.type = 'triangle';
+      const baseF = (isPain ? 112 : isJin ? 132 : 148) * rate;
+      thump.frequency.setValueAtTime(baseF, startAt);
+      thump.frequency.exponentialRampToValueAtTime(baseF * 0.46, startAt + dur);
+      const tg = ctx.createGain();
+      tg.gain.setValueAtTime(0.001, startAt);
+      tg.gain.linearRampToValueAtTime(isPain ? 0.34 : 0.42, startAt + 0.012);
+      tg.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
+      thump.connect(tg);
+      tg.connect(dest);
+
+      const exhale = ctx.createBufferSource();
+      exhale.buffer = this.sharedNoise;
+      exhale.playbackRate.setValueAtTime(rate, startAt);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime((isPain ? 420 : isJin ? 640 : 720) * rate, startAt);
+      bp.Q.value = isPain ? 1.8 : 2.3;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.001, startAt);
+      ng.gain.linearRampToValueAtTime(isPain ? 0.3 : 0.38, startAt + 0.018);
+      ng.gain.exponentialRampToValueAtTime(0.0008, startAt + dur + 0.03);
+      exhale.connect(bp);
+      bp.connect(ng);
+      ng.connect(dest);
+
+      exhale.start(startAt, (req.variantIdx * 0.55) % 2.5);
+      exhale.stop(startAt + dur + 0.04);
+      this.trackVoiceCleanup(
+        thump,
+        [thump, tg, exhale, bp, ng, ...chainNodes],
+        startAt,
+        startAt + dur + 0.05,
+      );
+      return;
+    }
+
+    // L1 军令 / L2 方阵齐喊：胸腔共鸣低频号气 + 节拍性呼喝气浪（非机械合成器人声）
+    const syllables = req.layer === 1 ? 2 : 1;
+    const totalDur = Math.min(0.65, req.durationSec * 0.55);
+    const chest = ctx.createOscillator();
+    chest.type = 'sawtooth';
+    const rootHz = (isJin ? 114 : 126) * rate;
+    chest.frequency.setValueAtTime(rootHz * 0.96, startAt);
+    chest.frequency.linearRampToValueAtTime(rootHz * 1.12, startAt + totalDur * 0.35);
+    chest.frequency.exponentialRampToValueAtTime(rootHz * 0.78, startAt + totalDur);
+
+    const chestLp = ctx.createBiquadFilter();
+    chestLp.type = 'lowpass';
+    chestLp.frequency.setValueAtTime(420, startAt);
+    chestLp.Q.value = 1.6;
+
+    const chestG = ctx.createGain();
+    chestG.gain.setValueAtTime(0.001, startAt);
+    for (let s = 0; s < syllables; s++) {
+      const t0 = startAt + s * (totalDur * 0.48);
+      chestG.gain.linearRampToValueAtTime(0.24, t0 + 0.035);
+      chestG.gain.linearRampToValueAtTime(0.07, t0 + totalDur * 0.42);
+    }
+    chestG.gain.exponentialRampToValueAtTime(0.0008, startAt + totalDur);
+    chest.connect(chestLp);
+    chestLp.connect(chestG);
+    chestG.connect(dest);
+
+    const shout = ctx.createBufferSource();
+    shout.buffer = this.sharedNoise;
+    shout.playbackRate.setValueAtTime(rate, startAt);
+    const sBp = ctx.createBiquadFilter();
+    sBp.type = 'bandpass';
+    sBp.frequency.setValueAtTime((isJin ? 560 : 660) * rate, startAt);
+    sBp.Q.value = 1.75;
+    const sG = ctx.createGain();
+    sG.gain.setValueAtTime(0.001, startAt);
+    sG.gain.linearRampToValueAtTime(0.36, startAt + 0.04);
+    sG.gain.exponentialRampToValueAtTime(0.0008, startAt + totalDur + 0.04);
+    shout.connect(sBp);
+    sBp.connect(sG);
+    sG.connect(dest);
+
+    shout.start(startAt, (req.variantIdx * 0.7) % 2.4);
+    shout.stop(startAt + totalDur + 0.05);
+    this.trackVoiceCleanup(
+      chest,
+      [chest, chestLp, chestG, shout, sBp, sG, ...chainNodes],
+      startAt,
+      startAt + totalDur + 0.06,
+    );
   }
 
   private canPlay(key: string): boolean {
