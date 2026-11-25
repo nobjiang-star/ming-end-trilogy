@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-11-25 10:47（Asia/Shanghai，UTC+8）
+更新时间：2026-11-25 21:05（Asia/Shanghai，UTC+8）
 
 **当前方向（ADR-024 / ADR-036 / ADR-037 ~ ADR-045）**：网页工程 `prototype/sarhu-camp-3d/`（WebGL2 / Three.js）为唯一活跃与后续开发主线（V1 已于 `674b351` 标记 `v1.0.0` 并移除 `unity/` 目录；**V2.0、Gemini `V2.1–V2.3` 蓝图及 `V2.1a + V2.1b`（`0de6e34`）均已推送至 `origin/main`，本次依用户批复将 `V2.2 + V2.3 + ADR-041 ~ ADR-045` 一并提交推送至 `main`**）。
 
@@ -65,8 +65,11 @@
 - 2026-11-25 10:31 完成 **ADR-044（后金八旗兵力重校与铁骑主导比例提升 · 方案 A）**：依用户试玩反馈将 [`aiController.ts`](./prototype/sarhu-camp-3d/src/sim/aiController.ts) 后金开局由 `520 / 260` 提至 **`840 @ 1.0x / 420 @ 0.5x`**（7 队，吉林崖正面即配南北双翼铁骑），四波次总编制提至 **`1,840 @ 1.0x / 920 @ 0.5x`**（15 队，约明军 `1.5×` 兵力），并重配为 **八旗骑兵 `52.2%`（`960/1840`）、巴牙喇重步 `27.2%`、弓步 `20.6%`**，同步写入 [`docs/design/明末1619军阵排布与战法设计方案.md`](./docs/design/明末1619军阵排布与战法设计方案.md) 第 2.3 节与 `M8` 对照表。通过 `npm run build` `0` 错（`3.41s`）、`npm test` **`11/11`**、`bench:sim`（`0.5x` `1,251` 单位 `6.99 ms/step`；`1.0x` `2,500` 单位 `16.907 ms/step`）及 1619 红线 `0` 违规验收（暂未提交）。
 - 2026-11-25 10:47 完成 **ADR-045（辽东演武校场大型四门木寨建筑群重制与五营常驻守军落位）**：在 [`contracts.ts`](./prototype/sarhu-camp-3d/src/shared/contracts.ts)、[`formations.ts`](./prototype/sarhu-camp-3d/src/sim/formations.ts)、[`terrainAndProps.ts`](./prototype/sarhu-camp-3d/src/assets/terrainAndProps.ts)、[`vfx.ts`](./prototype/sarhu-camp-3d/src/assets/vfx.ts) 与 [`simulation.ts`](./prototype/sarhu-camp-3d/src/sim/simulation.ts) 将东侧敌寨扩为 `56m` 四门大木寨（西门双塔门楼牌坊、4 角望楼、加高木栅横枋、中军大帐 + 10 座军帐、火炭盆/兵器架/马栏/拒马鹿角），同步充实西侧明军点将台大营；敌军守军扩为 5 队 `100` 人（含西门巴牙喇守卫 + 寨内中军巴牙喇 + 寨内压阵弓营常驻守寨）。通过 `npm run build` `0` 错（`3.03s`）、`npm test` **`11/11`**、1619 红线 `0` 违规及 `http://127.0.0.1:5187/?scenario=training&tutorial=0` WebGL2 `60 FPS` 零报错与 `final_step_20.png` 看图验收（暂未提交）。
 
+- 2026-11-25 20:29–20:58 完成 **云电脑团队试玩与只读复核归档**（版本 `ed9f8c6`，入口 `http://127.0.0.1:4180/`，视口 `1920×1072`）：浏览器实际操作训练自然胜利（游戏内 02:15、117/122、击破 76、4 倍速、一次重开）及第一关至第二波；干净 URL 与 `?worker=0` 的只读 `getSimMode()` 分别为 `worker` / `sync`。工作室与战术角色仅审阅记录与截图、未亲自操作。综合结论为**训练闭环与战役开局有限通过，可见范围内无 P0/P1，不是发布验收或全面质量定论**；已记录 P2（训练 HUD「3 队」对实际五队、favicon 404、拖线阵宽反馈不清）及 ReadPixels 性能警告（不等于错误）。云电脑 HUD 约 51–60 FPS 不得当作真机或稳定交战帧率。详单见 [`docs/qa/云电脑团队试玩-2026-11-25.md`](./docs/qa/云电脑团队试玩-2026-11-25.md)。
+
 ## 仍待完成
 
+- **本轮试玩仍待补测（不勾销先前未测阶段）**：完整第一关结局（含 `N` 停火与 `R` 撤离的生效/取消及胜败触发）、1 倍速下单营/多营拖线变阵与狭口恢复并对照 4 倍速、至少三次重开、双模式长局与完整 Network 资源审计、目标硬件（ADR-028：Apple Silicon Mac Chrome `1920×1080`）压力测。第 0–2 阶段之后暂停的第 3 阶段材质精细化等既有未测项仍待用户决定，不因本次有限通过而视为完成。
 - **萨尔浒主战场营垒同步升级规划**：由用户继续实机试玩后决定是否将 [`ADR-045`](./docs/决策记录.md) 的同套中军大帐、四角望楼、门楼木栅与常驻守备细节推广至 **萨尔浒山南岸大营与界藩山吉林崖要塞**。
 - **后续音频配音/器乐精灵包接入（可选美化）**：由用户决定是否录制/导入真人明军与满语配音精灵图（`ming_voices.ogg` / `laterjin_voices.ogg`）及 Gemini 配乐 MP3 填入 [`public/audio/manifest.json`](./prototype/sarhu-camp-3d/public/audio/manifest.json) 热加载。
 - **近期 Demo v2 后续分包审定与音效转存（ADR-033 之后）**：由用户决定是否同步合并 [`docs/design/第一关综合重设计方案-Gemini-v2.md`](./docs/design/第一关综合重设计方案-Gemini-v2.md) 中的 **包 B（地形微地貌/河西重车掩体/深冷写实色板）**；同时由用户决定是否将两首 Gemini 原声 MP3 放入 `public/audio/` 热加载。
