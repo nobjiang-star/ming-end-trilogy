@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-11-26 20:56（Asia/Shanghai，UTC+8）
+更新时间：2026-11-26 22:32（Asia/Shanghai，UTC+8）
 
 **当前方向（ADR-024 / ADR-036 / ADR-037 ~ ADR-045）**：网页工程 `prototype/sarhu-camp-3d/`（WebGL2 / Three.js）为唯一活跃与后续开发主线（V1 已于 `674b351` 标记 `v1.0.0` 并移除 `unity/` 目录；**V2.0、Gemini `V2.1–V2.3` 蓝图及 `V2.1a + V2.1b`（`0de6e34`）均已推送至 `origin/main`，本次依用户批复将 `V2.2 + V2.3 + ADR-041 ~ ADR-045` 一并提交推送至 `main`**）。
 
@@ -85,3 +85,4 @@
 - **2026-11-26 7,000 人/骑（3000 vs 3000 + 1000 散兵/友军）≥60 FPS 架构演进（ADR-047）**：
   - **里程碑 P1（`feat/arch-60fps-p1` `@ 5863be8`）已完成**：去 CSS 模糊、编队线/战旗 4 批次合绘、20 Hz 双缓冲插值、3 级军阵 LOD、河道条带水面、动态 DPR 与 COOP/COEP；`15/15` 单测通过，内嵌 WebView `standard` `45–54 FPS`、`ultra` `45–49 FPS`。
   - **里程碑 P2（`feat/arch-60fps-p1`，本次「开7000」）已完成并验收**：实装 **`大战7000`（`grand7000`）档位**（3,000 明军先锋 + 3,000 后金八旗 + 1,000 不受控散兵/溃兵/友军 = **7,000 同屏**）、**9 批次 GPU VAT 顶点动画纹理**（替代 84 批次 MorphTarget，1 份共享 GLSL 程序 + `RGBA32F` DataTexture + 视锥早剔除 + LOD 硬上限）、**4 方向 LOD2 远景精灵图集（512×512）** 及 **三层分级仿真（Tier-A/B/C）**。`typecheck`/`vite build` 0 错，`npm test` **16/16 通过**，Node `bench-sim` 7,000 人单步 `15.89 ms`（20 Hz `50ms` 窗内）；内嵌 WebView 7,000 人实机仅 `DC=47 / 108k tris / render=3.24ms`，常规 Worker 游玩下近景推进 `47–59 FPS`、高空 `49–52 FPS`、混战 `37–47 FPS`、`0` 控制台/WebGL 错误。待用户在原生 Chrome 158 复测并决定合入 `main` 及是否启动 P3（Rust/WASM）。
+- **2026-11-26 六项核心体验与 1619 史实全维重整已完成验收（ADR-048，`feat/arch-60fps-p1` `@ 06ea458`）**：完成①高空 100% 3D 实例化军阵（`LOD2=0`）与 1619 兵马/无铠战马精细建模（`unitModels.ts`/`instancedArmy.ts`）；②多营交叉切向错流防卡顿、动态编队尺度去重与大营拾取半径校准（`formations.ts`/`simulation.ts`/`simClient.ts`）；③明史顾问 1619 兵种战法与军阵审校（[`docs/history/2026-11-26-明末1619兵种战法与军阵史实审校.md`](./docs/history/2026-11-26-明末1619兵种战法与军阵史实审校.md)）及全套仿真/HUD/`dispatches.ts` 修正（无盾归零、真三段排射、藤牌叠盾与动态盾屏、短长相卫双向协同、散阵代价闭环、八旗步弓实扣箭、圆阵/锋矢阵明史正名、清除 1622 孙承宗断代微瑕）；④多声部共振峰冲锋战吼/战号与 5 模态金铁交鸣声场（`soundEngine.ts`/`voiceDirector.ts`）；⑤右键稳态行军与 3D 敌阵/旗牌直攻交互（抗微抖、红准星与闪烁反馈）；⑥彻底移除第一视角/审模模式（`审模V`/`V` 键/F1 速查表条目）。验收通过：`typecheck`/`vite build` 0 错、`npm test` **17/17 通过**、`bench-sim` `0.5x` **2.315ms** / `1.0x` **4.509ms** / `3.0x`（7,000 人）**12.723ms**，Chrome `1440×900` 实机 `standard` `LOD=0/747/0`、`grand7000` `LOD=0/4440/0`（`LOD2=0`）、`0` JS/WebGL 报错、1619 红线与残留词 `0` 命中。留待用户在原生桌面浏览器复测后决定合入 `main`。
