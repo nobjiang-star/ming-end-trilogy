@@ -55,10 +55,10 @@ const VAT_MESH_COUNT = 9; // 0..6 主武器态；7=laterjin_archer 拔刀；8=la
 const VAT_ROW_WIDTH = 1024;
 const VAT_FRAME_COUNT = 20;
 
-const INITIAL_VAT_CAPACITY = 160;
-const INITIAL_LOD1_CAPACITY = 512;
-const INITIAL_LOD2_CAPACITY = 4096;
-const INITIAL_SHADOW_CAPACITY = 1024;
+const INITIAL_VAT_CAPACITY = 256;
+const INITIAL_LOD1_CAPACITY = 1024;
+const INITIAL_LOD2_CAPACITY = 512;
+const INITIAL_SHADOW_CAPACITY = 1280;
 const INITIAL_TRACKER_CAPACITY = 8192;
 
 export interface ArmyLodStats {
@@ -195,36 +195,56 @@ function createArmyDetailTexture(): THREE.DataTexture {
   return tex;
 }
 
-/** LOD1 超轻量索引网格构建辅助（零非索引展开、零 Morph） */
-function makeColoredBox(
-  w: number,
-  h: number,
-  d: number,
+/** LOD1 真正 3D 雕刻低模构建辅助（全索引网格、内置高度/天光 AO 与 aLod1Part 动画/队色/战马毛色掩码） */
+function finalizeLod1Part(
+  geo: THREE.BufferGeometry,
   x: number,
   y: number,
   z: number,
   hex: number,
+  maxH: number,
+  limbTag = 0,
+  teamMask = 0,
+  horseMask = 0,
   rx = 0,
+  ry = 0,
   rz = 0,
 ): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d);
-  if (rx !== 0) g.rotateX(rx);
-  if (rz !== 0) g.rotateZ(rz);
-  g.translate(x, y, z);
-  g.deleteAttribute('uv');
-  const count = g.attributes.position.count;
+  if (rx !== 0) geo.rotateX(rx);
+  if (ry !== 0) geo.rotateY(ry);
+  if (rz !== 0) geo.rotateZ(rz);
+  geo.translate(x, y, z);
+  if (geo.attributes.uv) geo.deleteAttribute('uv');
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const count = pos.count;
   const cols = new Float32Array(count * 3);
+  const partsAttr = new Float32Array(count * 3);
   const c = new THREE.Color(hex);
+
   for (let i = 0; i < count; i++) {
-    cols[i * 3] = c.r;
-    cols[i * 3 + 1] = c.g;
-    cols[i * 3 + 2] = c.b;
+    const py = pos.getY(i);
+    const ny = norm.getY(i);
+    const heightAo = 0.76 + 0.24 * Math.max(0, Math.min(1, py / maxH));
+    const skyAo = 0.88 + 0.12 * Math.max(0, Math.min(1, ny * 0.5 + 0.5));
+    const ao = heightAo * skyAo;
+    cols[i * 3] = c.r * ao;
+    cols[i * 3 + 1] = c.g * ao;
+    cols[i * 3 + 2] = c.b * ao;
+
+    partsAttr[i * 3] = limbTag;
+    partsAttr[i * 3 + 1] = teamMask;
+    partsAttr[i * 3 + 2] = horseMask;
   }
-  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  return g;
+
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.setAttribute('aLod1Part', new THREE.BufferAttribute(partsAttr, 3));
+  return geo;
 }
 
-function makeColoredCyl(
+function makeLod1Limb(
   rt: number,
   rb: number,
   h: number,
@@ -233,77 +253,366 @@ function makeColoredCyl(
   y: number,
   z: number,
   hex: number,
+  maxH: number,
+  limbTag = 0,
+  teamMask = 0,
+  horseMask = 0,
   rx = 0,
+  ry = 0,
   rz = 0,
 ): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(rt, rb, h, segs, 1);
-  if (rx !== 0) g.rotateX(rx);
-  if (rz !== 0) g.rotateZ(rz);
-  g.translate(x, y, z);
-  g.deleteAttribute('uv');
-  const count = g.attributes.position.count;
-  const cols = new Float32Array(count * 3);
-  const c = new THREE.Color(hex);
-  for (let i = 0; i < count; i++) {
-    cols[i * 3] = c.r;
-    cols[i * 3 + 1] = c.g;
-    cols[i * 3 + 2] = c.b;
+  const g = new THREE.CylinderGeometry(rt, rb, h, segs, 1, true);
+  return finalizeLod1Part(g, x, y, z, hex, maxH, limbTag, teamMask, horseMask, rx, ry, rz);
+}
+
+function makeLod1Torso(
+  topRx: number,
+  topRz: number,
+  botRx: number,
+  h: number,
+  segs: number,
+  x: number,
+  y: number,
+  z: number,
+  hex: number,
+  maxH: number,
+  teamMask = 1,
+): THREE.BufferGeometry {
+  const pts = [
+    new THREE.Vector2(botRx, 0),
+    new THREE.Vector2(topRx, h * 0.82),
+    new THREE.Vector2(0.001, h),
+  ];
+  const g = new THREE.LatheGeometry(pts, segs);
+  g.scale(1.0, 1.0, topRz / Math.max(0.01, topRx));
+  g.computeVertexNormals();
+  return finalizeLod1Part(g, x, y, z, hex, maxH, 0, teamMask, 0);
+}
+
+function makeLod1Blade(
+  widthTop: number,
+  widthBot: number,
+  len: number,
+  curveBack: number,
+  x: number,
+  y: number,
+  z: number,
+  hex: number,
+  maxH: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): THREE.BufferGeometry {
+  // 8-triangle double-sided sculpted curved blade (indexed)
+  const positions = new Float32Array([
+    0, 0, -widthBot * 0.5,
+    0, 0, widthBot * 0.5,
+    0.012, len * 0.55, curveBack * 0.4,
+    -0.012, len * 0.55, curveBack * 0.4,
+    0, len * 0.65, widthTop + curveBack * 0.6,
+    0, len, curveBack,
+  ]);
+  const indices = [
+    0, 1, 2, 1, 4, 2, 2, 4, 5, 0, 2, 5,
+    1, 0, 3, 4, 1, 3, 4, 3, 5, 3, 0, 5,
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return finalizeLod1Part(g, x, y, z, hex, maxH, 0, 0, 0, rx, ry, rz);
+}
+
+function makeLod1HorseBarrel(maxH: number): THREE.BufferGeometry {
+  // 5-sided 3-segment sculpted rounded warhorse barrel (NO horse armor)
+  const pts = [
+    new THREE.Vector2(0.001, -0.82),
+    new THREE.Vector2(0.32, -0.46),
+    new THREE.Vector2(0.35, 0.44),
+    new THREE.Vector2(0.001, 0.84),
+  ];
+  const g = new THREE.LatheGeometry(pts, 5);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i); // -0.82 .. +0.84 (becomes Z after rotateX)
+    let pz = pos.getZ(i);
+    const t = (py + 0.82) / 1.66;
+    const saddleDip = Math.exp(-Math.pow((t - 0.5) / 0.18, 2)) * 0.055;
+    if (pz > 0) pz = Math.max(0.02, pz - saddleDip);
+    pos.setXYZ(i, px * 0.86, py, pz * 1.05);
   }
-  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  return g;
+  g.rotateX(Math.PI / 2);
+  g.computeVertexNormals();
+  return finalizeLod1Part(g, 0, 1.13, 0, 0x8c6d52, maxH, 0, 0, 1);
 }
 
 function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
   const isCav = isCavalryUnit(unitType);
   const isMing = unitType.startsWith('ming_');
+  const maxH = isCav ? 2.45 : 1.78;
   const parts: THREE.BufferGeometry[] = [];
 
+  const skinCol = 0xc29270;
+  const woodCol = 0x85603d;
+  const steelCol = 0xcfd6de;
+  const darkIronCol = 0x626a73;
+  const brassCol = 0xba914e;
+  const crimsonCol = 0xa82e23;
+  const furCol = 0x8d7b5c;
+
   if (isCav) {
-    const horseCol = isMing ? 0x6f4b32 : 0x4f3a2c;
-    const coatCol = isMing ? 0x9c2e24 : 0x2f4b6e;
-    const trimCol = isMing ? 0x707780 : 0xc29346;
-    // 无马铠战马身躯 + 颈头 + 四腿（严禁任何马铠）
-    parts.push(makeColoredBox(0.56, 0.56, 1.56, 0, 1.08, 0, horseCol));
-    parts.push(makeColoredBox(0.28, 0.58, 0.42, 0, 1.5, 0.78, horseCol, 0.42));
-    parts.push(makeColoredBox(0.22, 0.24, 0.46, 0, 1.72, 1.02, horseCol, 0.3));
-    parts.push(makeColoredBox(0.14, 0.85, 0.14, -0.18, 0.44, 0.56, horseCol));
-    parts.push(makeColoredBox(0.14, 0.85, 0.14, 0.18, 0.44, 0.56, horseCol));
-    parts.push(makeColoredBox(0.14, 0.85, 0.14, -0.18, 0.44, -0.56, horseCol));
-    parts.push(makeColoredBox(0.14, 0.85, 0.14, 0.18, 0.44, -0.56, horseCol));
-    parts.push(makeColoredBox(0.46, 0.68, 0.3, 0, 1.68, -0.05, coatCol));
-    parts.push(makeColoredCyl(0.14, 0.17, 0.28, 6, 0, 2.16, -0.04, trimCol));
+    const coatCol = isMing ? 0x9d2f24 : 0x345173;
+    const legsCol = isMing ? 0x4b3f35 : 0x3b352f;
+    const helmCol = isMing ? 0x6c747e : 0x565f69;
+    const horseBaseCol = 0x8c6d52;
+    const maneCol = 0x25201d;
+    const leatherCol = 0x4c3828;
+
+    // 雕塑感北方实战战马（躯干 + 弓颈 + 雕塑马首/双耳 + 鬃尾 + 鞍鞯 + 四腿）
+    parts.push(makeLod1HorseBarrel(maxH));
+    // Arched muscular neck (4-sided 2-segment tapered frustum)
+    const neckPts = [
+      new THREE.Vector2(0.18, 0.0),
+      new THREE.Vector2(0.145, 0.34),
+      new THREE.Vector2(0.105, 0.66),
+    ];
+    const neckGeo = new THREE.LatheGeometry(neckPts, 4);
+    neckGeo.scale(0.76, 1.0, 1.1);
+    neckGeo.computeVertexNormals();
+    parts.push(finalizeLod1Part(neckGeo, 0, 1.24, 0.62, horseBaseCol, maxH, 0, 0, 1, 0.44));
+
+    // Sculpted horse head + ears (tapered open frustum + nose cap)
+    const headGeo = new THREE.CylinderGeometry(0.062, 0.118, 0.5, 4, 1, true);
+    headGeo.scale(0.82, 1.0, 1.12);
+    headGeo.computeVertexNormals();
+    parts.push(finalizeLod1Part(headGeo, 0, 1.73, 1.01, horseBaseCol, maxH, 0, 0, 1, Math.PI * 0.64));
+    parts.push(
+      finalizeLod1Part(new THREE.ConeGeometry(0.032, 0.11, 3, 1, true), 0.06, 1.94, 0.89, horseBaseCol, maxH, 0, 0, 1, 0.2, 0, -0.18),
+    );
+    parts.push(
+      finalizeLod1Part(new THREE.ConeGeometry(0.032, 0.11, 3, 1, true), -0.06, 1.94, 0.89, horseBaseCol, maxH, 0, 0, 1, 0.2, 0, 0.18),
+    );
+
+    // Mane crest & flowing tail (horseMask = 0 so dark hair stays dark)
+    parts.push(makeLod1Limb(0.045, 0.065, 0.62, 3, 0, 1.56, 0.69, maneCol, maxH, 0, 0, 0, 0.44));
+    parts.push(
+      finalizeLod1Part(new THREE.ConeGeometry(0.072, 0.72, 3, 1, true), 0, 0.92, -0.84, maneCol, maxH, 0, 0, 0, Math.PI + 0.24),
+    );
+
+    // Saddle blanket (teamMask=1) + dark leather saddle
+    const blanketGeo = new THREE.CylinderGeometry(0.36, 0.39, 0.56, 3, 1, true, -1.05, 2.1);
+    blanketGeo.rotateZ(Math.PI / 2);
+    blanketGeo.rotateY(Math.PI / 2);
+    blanketGeo.scale(0.95, 0.82, 1.0);
+    blanketGeo.computeVertexNormals();
+    parts.push(finalizeLod1Part(blanketGeo, 0, 1.35, -0.02, coatCol, maxH, 0, 1, 0));
+    parts.push(makeLod1Limb(0.18, 0.21, 0.34, 3, 0, 1.44, -0.02, leatherCol, maxH, 0, 0, 0, Math.PI * 0.5));
+
+    // Four articulated horse legs (diagonal gallop phase tags +1 / -1)
+    parts.push(makeLod1Limb(0.072, 0.042, 0.98, 4, 0.2, 0.52, 0.54, horseBaseCol, maxH, 1, 0, 1));
+    parts.push(makeLod1Limb(0.072, 0.042, 0.98, 4, -0.2, 0.52, 0.54, horseBaseCol, maxH, -1, 0, 1));
+    parts.push(makeLod1Limb(0.078, 0.044, 0.98, 4, 0.21, 0.52, -0.54, horseBaseCol, maxH, -1, 0, 1));
+    parts.push(makeLod1Limb(0.078, 0.044, 0.98, 4, -0.21, 0.52, -0.54, horseBaseCol, maxH, 1, 0, 1));
+
+    // Seated Rider
+    parts.push(makeLod1Limb(0.085, 0.055, 0.62, 3, 0.24, 1.24, 0.02, legsCol, maxH, 0, 0, 0, -0.28, 0, 0.26));
+    parts.push(makeLod1Limb(0.085, 0.055, 0.62, 3, -0.24, 1.24, 0.02, legsCol, maxH, 0, 0, 0, -0.28, 0, -0.26));
+    parts.push(makeLod1Torso(0.24, 0.16, 0.17, 0.56, 4, 0, 1.48, -0.02, coatCol, maxH, 1));
+    parts.push(makeLod1Limb(0.058, 0.044, 0.44, 3, 0.24, 1.78, 0.12, coatCol, maxH, 0, 1, 0, -0.72, 0, 0.12));
+    parts.push(makeLod1Limb(0.058, 0.044, 0.44, 3, -0.24, 1.78, 0.12, coatCol, maxH, 0, 1, 0, -0.68, 0, -0.12));
+    parts.push(makeLod1Limb(0.082, 0.072, 0.18, 4, 0, 2.09, -0.02, skinCol, maxH));
+
+    // Rider Helmet (faction-distinct silhouette)
+    const helmPts = isMing
+      ? [new THREE.Vector2(0.001, 0.2), new THREE.Vector2(0.115, 0.05), new THREE.Vector2(0.16, 0.0)]
+      : [new THREE.Vector2(0.001, 0.22), new THREE.Vector2(0.11, 0.08), new THREE.Vector2(0.138, -0.02)];
+    parts.push(finalizeLod1Part(new THREE.LatheGeometry(helmPts, 4), 0, 2.13, -0.02, helmCol, maxH));
+
     if (isMing) {
-      parts.push(makeColoredCyl(0.025, 0.03, 2.75, 5, 0.34, 2.15, 0.3, 0x7c5a38, 0.35));
+      // Ming Cavalry: long lance + steel diamond spearhead + crimson pennant
+      parts.push(makeLod1Limb(0.018, 0.024, 2.75, 4, -0.32, 2.18, 0.34, woodCol, maxH, 0, 0, 0, 0.34));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.032, 0.34, 4, 1, true), -0.32, 3.55, 0.82, steelCol, maxH, 0, 0, 0, 0.34),
+      );
+      const penPos = new Float32Array([0, 0.2, 0, 0, -0.14, 0, 0, 0.02, -0.34]);
+      const penGeo = new THREE.BufferGeometry();
+      penGeo.setAttribute('position', new THREE.BufferAttribute(penPos, 3));
+      penGeo.setIndex([0, 1, 2, 0, 2, 1]);
+      penGeo.computeVertexNormals();
+      parts.push(finalizeLod1Part(penGeo, -0.32, 3.1, 0.66, crimsonCol, maxH, 0, 1, 0, 0.34));
     } else {
-      parts.push(makeColoredBox(0.08, 0.72, 0.22, -0.34, 1.72, 0.15, 0x8f6b3e, 0.2));
+      // Later Jin Cavalry: recurve horn bow + white-fletched quiver
+      const bowCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.52, -0.08),
+        new THREE.Vector3(0, -0.32, 0.04),
+        new THREE.Vector3(0, 0.0, 0.08),
+        new THREE.Vector3(0, 0.32, 0.04),
+        new THREE.Vector3(0, 0.52, -0.08),
+      ]);
+      parts.push(
+        finalizeLod1Part(new THREE.TubeGeometry(bowCurve, 3, 0.018, 3, false), 0.3, 1.84, 0.28, 0x8c653a, maxH, 0, 0, 0, 0.16),
+      );
+      parts.push(makeLod1Limb(0.06, 0.042, 0.42, 3, -0.22, 1.56, -0.12, 0x865d3b, maxH, 0, 0, 0, -0.52, 0, -0.25));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.052, 0.11, 3, 1, true), -0.27, 1.76, -0.22, 0xd8d0c0, maxH, 0, 0, 0, Math.PI - 0.52, 0, -0.25),
+      );
     }
   } else {
-    const legsCol = isMing ? 0x3b3530 : 0x2d333b;
-    const coatCol =
-      unitType === 'laterjin_heavy_melee'
-        ? 0x454e59
-        : isMing
-          ? 0x9b2d22
-          : 0x2e4c70;
-    const helmCol =
-      unitType === 'laterjin_heavy_melee' ? 0xc29346 : isMing ? 0x767e87 : 0x525a64;
+    const isHeavy = unitType === 'laterjin_heavy_melee';
+    const isMatchlock = unitType === 'ming_matchlock';
+    const isShield = unitType === 'ming_shield_guard';
+    const legsCol = isMing ? (isMatchlock ? 0x404750 : 0x5c4f3e) : 0x3b3833;
+    const coatCol = isHeavy ? 0x546270 : isMing ? (isMatchlock ? 0xa43429 : 0x9b2e23) : 0x345173;
+    const helmCol = isHeavy ? 0x6b7580 : isMing ? 0x6f7780 : 0x565f69;
 
-    parts.push(makeColoredBox(0.4, 0.74, 0.24, 0, 0.37, 0, legsCol));
-    parts.push(makeColoredBox(0.48, 0.66, 0.3, 0, 1.06, 0, coatCol));
-    parts.push(makeColoredCyl(0.13, 0.17, 0.28, 6, 0, 1.54, 0, helmCol));
+    // Separate articulated left & right legs (swing in opposite phases in LOD1 vertex shader!)
+    parts.push(makeLod1Limb(0.086, 0.056, 0.84, 4, 0.11, 0.42, 0, legsCol, maxH, 1));
+    parts.push(makeLod1Limb(0.086, 0.056, 0.84, 4, -0.11, 0.42, 0, legsCol, maxH, -1));
 
-    if (unitType === 'ming_spearman') {
-      parts.push(makeColoredCyl(0.024, 0.028, 2.95, 5, 0.28, 1.55, 0.22, 0x7d5d3b, 0.26));
-    } else if (unitType === 'ming_shield_guard') {
-      parts.push(makeColoredCyl(0.42, 0.42, 0.08, 8, -0.28, 1.04, 0.28, 0xc39c58, Math.PI * 0.5));
-      parts.push(makeColoredBox(0.06, 0.65, 0.12, 0.34, 1.15, 0.25, 0xadb5bd, 0.45));
-    } else if (unitType === 'ming_matchlock') {
-      parts.push(makeColoredBox(0.08, 0.08, 1.18, 0.18, 1.24, 0.45, 0x58402b, -0.14));
-    } else if (unitType === 'laterjin_archer') {
-      parts.push(makeColoredBox(0.07, 0.82, 0.16, -0.28, 1.2, 0.22, 0x8f6b3e, 0.15));
+    // Flared armor skirt / robe tasset (5-sided open frustum)
+    parts.push(makeLod1Limb(0.185, 0.24, 0.4, 5, 0, 0.78, 0, coatCol, maxH, 0, 1));
+
+    // Broad anatomical warrior torso (tapered shoulders to waist)
+    parts.push(
+      makeLod1Torso(
+        isHeavy ? 0.275 : isMatchlock ? 0.22 : 0.25,
+        isHeavy ? 0.185 : 0.16,
+        0.175,
+        0.54,
+        5,
+        0,
+        0.92,
+        0,
+        coatCol,
+        maxH,
+        1,
+      ),
+    );
+
+    // Pauldrons on armored infantry
+    if (!isMatchlock && !isShield) {
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.11, 0.14, 4, 1, true), 0.26, 1.36, 0, coatCol, maxH, 0, 1, 0, 0, 0, -0.45),
+      );
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.11, 0.14, 4, 1, true), -0.26, 1.36, 0, coatCol, maxH, 0, 1, 0, 0, 0, 0.45),
+      );
+    }
+
+    // Articulated arms posed per weapon role
+    if (isShield) {
+      parts.push(makeLod1Limb(0.06, 0.044, 0.46, 4, 0.26, 1.14, 0.16, coatCol, maxH, 0, 1, 0, -0.78, 0, 0.15));
+      parts.push(makeLod1Limb(0.06, 0.044, 0.46, 4, -0.26, 1.18, 0.14, coatCol, maxH, 0.6, 1, 0, -0.64, 0, -0.2));
+    } else if (isMatchlock) {
+      parts.push(makeLod1Limb(0.056, 0.042, 0.46, 4, 0.2, 1.18, 0.22, coatCol, maxH, 0, 1, 0, -1.05, -0.25));
+      parts.push(makeLod1Limb(0.056, 0.042, 0.46, 4, -0.2, 1.18, 0.18, coatCol, maxH, 0, 1, 0, -0.92, 0.2));
     } else {
-      parts.push(makeColoredCyl(0.03, 0.035, 2.25, 5, 0.32, 1.38, 0.24, 0x62472d, 0.22));
-      parts.push(makeColoredBox(0.08, 0.52, 0.16, 0.32, 2.55, 0.48, 0xbec5cc, 0.22));
+      parts.push(makeLod1Limb(0.06, 0.044, 0.46, 4, 0.26, 1.16, 0.14, coatCol, maxH, -0.5, 1, 0, -0.52, 0, 0.14));
+      parts.push(makeLod1Limb(0.06, 0.044, 0.46, 4, -0.26, 1.16, 0.16, coatCol, maxH, 0.5, 1, 0, -0.68, 0, -0.14));
+    }
+
+    // Head
+    parts.push(makeLod1Limb(0.088, 0.072, 0.19, 5, 0, 1.54, 0, skinCol, maxH));
+
+    // Faction-authentic 3D helmet
+    if (isMatchlock) {
+      const hatPts = [
+        new THREE.Vector2(0.001, 0.19),
+        new THREE.Vector2(0.125, 0.058),
+        new THREE.Vector2(0.23, -0.01),
+      ];
+      parts.push(finalizeLod1Part(new THREE.LatheGeometry(hatPts, 7), 0, 1.58, 0, helmCol, maxH));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.032, 0.15, 3, 1, true), 0, 1.74, -0.05, crimsonCol, maxH, 0, 1, 0, -0.65),
+      );
+    } else if (isMing) {
+      const helmPts = [
+        new THREE.Vector2(0.001, 0.2),
+        new THREE.Vector2(0.118, 0.05),
+        new THREE.Vector2(0.16, 0.0),
+      ];
+      parts.push(finalizeLod1Part(new THREE.LatheGeometry(helmPts, 6), 0, 1.58, 0, helmCol, maxH));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.03, 0.14, 3, 1, true), 0, 1.76, -0.04, crimsonCol, maxH, 0, 1, 0, -0.55),
+      );
+    } else {
+      // Later Jin conical helmet + fur-trimmed ear/neck guard + plume
+      const jinPts = [
+        new THREE.Vector2(0.001, 0.22),
+        new THREE.Vector2(0.112, 0.075),
+        new THREE.Vector2(0.132, 0.015),
+      ];
+      parts.push(finalizeLod1Part(new THREE.LatheGeometry(jinPts, 5), 0, 1.58, 0, helmCol, maxH));
+      parts.push(makeLod1Limb(0.12, 0.148, 0.16, 4, 0, 1.52, -0.02, furCol, maxH));
+      parts.push(
+        finalizeLod1Part(
+          new THREE.ConeGeometry(0.028, 0.14, 3, 1, true),
+          0,
+          1.78,
+          -0.04,
+          isHeavy ? crimsonCol : 0x262220,
+          maxH,
+          0,
+          0,
+          0,
+          -0.55,
+        ),
+      );
+    }
+
+    // Distinct 3D Weapon / Shield silhouette
+    if (unitType === 'ming_spearman') {
+      parts.push(makeLod1Limb(0.017, 0.022, 3.1, 4, -0.28, 1.62, 0.24, woodCol, maxH, 0, 0, 0, 0.26));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.03, 0.34, 4, 1, true), -0.28, 3.22, 0.66, steelCol, maxH, 0, 0, 0, 0.26),
+      );
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.056, 0.16, 4, 1, true), -0.28, 2.98, 0.6, crimsonCol, maxH, 0, 1, 0, 0.26),
+      );
+    } else if (unitType === 'ming_shield_guard') {
+      // Convex round rattan shield tilted slightly upward for clear tactical readability + iron boss
+      const shPts = [
+        new THREE.Vector2(0.001, 0.095),
+        new THREE.Vector2(0.24, 0.054),
+        new THREE.Vector2(0.4, 0.0),
+      ];
+      const shGeo = new THREE.LatheGeometry(shPts, 6);
+      shGeo.rotateX(Math.PI * 0.5);
+      shGeo.computeVertexNormals();
+      parts.push(finalizeLod1Part(shGeo, 0.28, 1.06, 0.32, 0xb89658, maxH, 0, 0, 0, -0.18, 0.28));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.088, 0.06, 4, 1, true), 0.3, 1.08, 0.4, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.18, 0.28),
+      );
+      // Curved waist saber in right hand
+      parts.push(makeLod1Blade(0.065, 0.036, 0.72, 0.08, -0.34, 1.08, 0.26, steelCol, maxH, 0.55));
+    } else if (unitType === 'ming_matchlock') {
+      // Curved walnut stock + long dark-iron barrel
+      parts.push(makeLod1Limb(0.026, 0.042, 0.96, 4, -0.1, 1.24, 0.22, 0x6f4a2b, maxH, 0, 0, 0, Math.PI * 0.5 - 0.12));
+      parts.push(makeLod1Limb(0.016, 0.02, 1.18, 4, -0.1, 1.27, 0.5, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.12));
+    } else if (unitType === 'laterjin_archer') {
+      // Recurve composite bow + hip quiver with white fletching
+      const bowCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.58, -0.09),
+        new THREE.Vector3(0, -0.34, 0.04),
+        new THREE.Vector3(0, 0.0, 0.08),
+        new THREE.Vector3(0, 0.34, 0.04),
+        new THREE.Vector3(0, 0.58, -0.09),
+      ]);
+      parts.push(
+        finalizeLod1Part(new THREE.TubeGeometry(bowCurve, 3, 0.018, 3, false), 0.3, 1.24, 0.3, 0x8c653a, maxH, 0, 0, 0, 0.14),
+      );
+      parts.push(makeLod1Limb(0.062, 0.042, 0.44, 3, -0.22, 0.92, -0.1, 0x865d3b, maxH, 0, 0, 0, -0.5, 0, -0.24));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.052, 0.11, 3, 1, true), -0.27, 1.13, -0.2, 0xd8d0c0, maxH, 0, 0, 0, Math.PI - 0.5, 0, -0.24),
+      );
+    } else {
+      // Later Jin Bayara heavy melee: chest mirror + long-handled broad heavy glaive (斩马大刀)
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.085, 0.03, 5, 1, true), 0, 1.21, 0.17, brassCol, maxH, 0, 0, 0, Math.PI * 0.5),
+      );
+      parts.push(makeLod1Limb(0.022, 0.026, 1.65, 4, -0.3, 1.4, 0.24, 0x62472d, maxH, 0, 0, 0, 0.22));
+      parts.push(makeLod1Blade(0.115, 0.045, 0.76, 0.09, -0.3, 2.18, 0.42, steelCol, maxH, 0.22));
     }
   }
 
@@ -598,8 +907,14 @@ function settleRigPose(rig: SoldierRig, snap: SoldierSnapshot): void {
   }
 }
 
+interface BakedMeshRecord {
+  mesh: THREE.Mesh;
+  localPos: Float32Array;
+  isThinSheet: boolean;
+}
+
 /**
- * 烘焙当前骨骼姿态为合并几何，严格保留原始平滑法线，并写入：
+ * 烘焙当前骨骼姿态为合并几何，并记录有序可见网格清单，供后续 19 帧零分配直接矩阵变换写入 VAT：
  *  - color（贴图均色 + 高度 AO + 顶底微腔体）
  *  - aRoughMetal（粗糙度、金属度）
  *  - aPartMask（队色掩码、战马毛皮掩码、微晃权重、上身扭转区）
@@ -607,9 +922,10 @@ function settleRigPose(rig: SoldierRig, snap: SoldierSnapshot): void {
 function bakeRigToMergedGeometry(
   root: THREE.Object3D,
   maxHeight: number,
-): THREE.BufferGeometry {
+): { merged: THREE.BufferGeometry; records: BakedMeshRecord[] } {
   root.updateMatrixWorld(true);
   const parts: THREE.BufferGeometry[] = [];
+  const records: BakedMeshRecord[] = [];
   const meshColor = new THREE.Color();
   const posVec = new THREE.Vector3();
   const normVec = new THREE.Vector3();
@@ -654,6 +970,10 @@ function bakeRigToMergedGeometry(
     const nonIdx = workingSrc.index ? workingSrc.toNonIndexed() : workingSrc.clone();
     if (clonedForNormal) workingSrc.dispose();
 
+    const localPos = new Float32Array((nonIdx.attributes.position as THREE.BufferAttribute).array as Float32Array);
+    const isThinSheet = srcGeo.userData?.isThinSheet === true;
+    records.push({ mesh: obj, localPos, isThinSheet });
+
     nonIdx.applyMatrix4(obj.matrixWorld);
 
     const attrNames = Object.keys(nonIdx.attributes);
@@ -663,7 +983,6 @@ function bakeRigToMergedGeometry(
       }
     }
 
-    const isThinSheet = srcGeo.userData?.isThinSheet === true;
     let workingGeo = nonIdx;
     if (isThinSheet) {
       const pSrc = nonIdx.attributes.position as THREE.BufferAttribute;
@@ -748,7 +1067,7 @@ function bakeRigToMergedGeometry(
     throw new Error('Failed to merge baked soldier pose geometry.');
   }
   merged.computeBoundingSphere();
-  return merged;
+  return { merged, records };
 }
 
 /**
@@ -907,7 +1226,7 @@ function bakeVatUnitMesh(
   const frames = buildVat20Frames(unitType, weaponState);
   settleRigPose(rig, frames[0]);
   stabilizeRigVisibilityForVat(rig, weaponState);
-  const baseGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
+  const { merged: baseGeo, records } = bakeRigToMergedGeometry(rig.root, maxHeight);
   const vCount = baseGeo.attributes.position.count;
 
   const vIds = new Float32Array(vCount);
@@ -918,7 +1237,7 @@ function bakeVatUnitMesh(
   const totalHeight = rowsPerFrame * VAT_FRAME_COUNT;
   const texData = new Float32Array(VAT_ROW_WIDTH * totalHeight * 4);
 
-  const writeFrameToData = (frameIdx: number, posArr: Float32Array) => {
+  const writeBasePosToData = (frameIdx: number, posArr: Float32Array) => {
     const rowBase = frameIdx * rowsPerFrame;
     for (let v = 0; v < vCount; v++) {
       const ty = rowBase + (v >> 10);
@@ -932,20 +1251,70 @@ function bakeVatUnitMesh(
     }
   };
 
+  // 零几何拷贝快速逐帧矩阵变换：严格保持 20 帧顶点数与顺序 100% 一致，启动烘焙提速 ~8x
+  const writePoseRecordsToData = (frameIdx: number) => {
+    rig.root.updateMatrixWorld(true);
+    const rowBase = frameIdx * rowsPerFrame;
+    let vCursor = 0;
+
+    for (let r = 0; r < records.length; r++) {
+      const rec = records[r];
+      const m = rec.mesh.matrixWorld.elements;
+      const m0 = m[0], m1 = m[1], m2 = m[2];
+      const m4 = m[4], m5 = m[5], m6 = m[6];
+      const m8 = m[8], m9 = m[9], m10 = m[10];
+      const m12 = m[12], m13 = m[13], m14 = m[14];
+      const lp = rec.localPos;
+      const origVerts = lp.length / 3;
+
+      for (let i = 0; i < origVerts; i++) {
+        const p = i * 3;
+        const lx = lp[p];
+        const ly = lp[p + 1];
+        const lz = lp[p + 2];
+        const ty = rowBase + (vCursor >> 10);
+        const tx = vCursor & (VAT_ROW_WIDTH - 1);
+        const outIdx = (ty * VAT_ROW_WIDTH + tx) * 4;
+        texData[outIdx] = m0 * lx + m4 * ly + m8 * lz + m12;
+        texData[outIdx + 1] = m1 * lx + m5 * ly + m9 * lz + m13;
+        texData[outIdx + 2] = m2 * lx + m6 * ly + m10 * lz + m14;
+        texData[outIdx + 3] = 1;
+        vCursor++;
+      }
+
+      if (rec.isThinSheet) {
+        for (let tri = 0; tri < origVerts; tri += 3) {
+          // 背面三角形顶点顺序：(tri, tri + 2, tri + 1)
+          const idxOrder0 = tri * 3;
+          const idxOrder1 = (tri + 2) * 3;
+          const idxOrder2 = (tri + 1) * 3;
+
+          for (let k = 0; k < 3; k++) {
+            const p = k === 0 ? idxOrder0 : k === 1 ? idxOrder1 : idxOrder2;
+            const lx = lp[p];
+            const ly = lp[p + 1];
+            const lz = lp[p + 2];
+            const ty = rowBase + (vCursor >> 10);
+            const tx = vCursor & (VAT_ROW_WIDTH - 1);
+            const outIdx = (ty * VAT_ROW_WIDTH + tx) * 4;
+            texData[outIdx] = m0 * lx + m4 * ly + m8 * lz + m12;
+            texData[outIdx + 1] = m1 * lx + m5 * ly + m9 * lz + m13;
+            texData[outIdx + 2] = m2 * lx + m6 * ly + m10 * lz + m14;
+            texData[outIdx + 3] = 1;
+            vCursor++;
+          }
+        }
+      }
+    }
+  };
+
   const basePosArr = (baseGeo.attributes.position as THREE.BufferAttribute).array as Float32Array;
-  writeFrameToData(0, basePosArr);
+  writeBasePosToData(0, basePosArr);
 
   for (let f = 1; f < VAT_FRAME_COUNT; f++) {
     settleRigPose(rig, frames[f]);
     stabilizeRigVisibilityForVat(rig, weaponState);
-    const fGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
-    if (fGeo.attributes.position.count === vCount) {
-      const arr = (fGeo.attributes.position as THREE.BufferAttribute).array as Float32Array;
-      writeFrameToData(f, arr);
-    } else {
-      writeFrameToData(f, basePosArr);
-    }
-    fGeo.dispose();
+    writePoseRecordsToData(f);
   }
 
   const vatTexture = new THREE.DataTexture(
@@ -1006,13 +1375,13 @@ export class InstancedArmyRenderer {
   private shadowMesh: THREE.InstancedMesh;
   private shadowCapacity = INITIAL_SHADOW_CAPACITY;
 
-  // LOD 距离阈值与实例预算
-  private lod0DistSq = 46 * 46;
-  private lod1DistSq = 125 * 125;
-  private maxLod0 = 480;
-  private maxLod1 = 2200;
-  private maxContactShadows = 900;
-  private contactShadowDistSq = 85 * 85;
+  // LOD 距离阈值与实例预算（高空战术视角全程保持真 3D 实例化模型，彻底消除 2D 缩略图）
+  private lod0DistSq = 74 * 74;
+  private lod1DistSq = 560 * 560;
+  private maxLod0 = 680;
+  private maxLod1 = 8000;
+  private maxContactShadows = 1200;
+  private contactShadowDistSq = 110 * 110;
 
   // 视锥剔除缓存
   private readonly frustum = new THREE.Frustum();
@@ -1136,41 +1505,94 @@ export class InstancedArmyRenderer {
       this.group.add(instMesh);
     }
 
-    // 初始化 LOD1（7 兵种各 1 个低模 InstancedMesh，零 Morph、MeshLambertMaterial）
+    // 初始化 LOD1（7 兵种真 3D 雕刻低模 InstancedMesh，零 Morph、MeshLambertMaterial + 步态/奔马/拼杀顶点动画 + 4 马毛色 + 队色微变）
     this.lod1Material = new THREE.MeshLambertMaterial({
       vertexColors: true,
       side: THREE.FrontSide,
     });
-    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v1';
+    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v2';
     this.lod1Material.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.lod1TimeUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <color_pars_vertex>',
           `#include <color_pars_vertex>
-attribute vec3 aLod1Params;
+attribute vec4 aLod1Params;
+attribute vec3 aLod1Part;
 uniform float uTime;
-varying float vLod1Tint;`,
+varying vec4 vLod1Params;
+varying vec3 vLod1Part;
+varying vec3 vLod1ViewPos;`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-vLod1Tint = aLod1Params.z;
-if (aLod1Params.y > 0.5) {
-  float bob = abs(sin(uTime * 7.2 + aLod1Params.x * 6.2831853)) * 0.09;
-  transformed.y += bob;
+vLod1Params = aLod1Params;
+vLod1Part = aLod1Part;
+float lod1Mode = aLod1Params.y;
+if (lod1Mode > 0.5) {
+  float isFast = step(1.5, lod1Mode) * (1.0 - step(2.5, lod1Mode));
+  float isMelee = step(2.5, lod1Mode);
+  float freq = mix(6.8, 10.6, isFast);
+  float phase = uTime * mix(freq, 6.2, isMelee) + aLod1Params.x * 6.2831853;
+  float sP = sin(phase);
+  if (isMelee > 0.5) {
+    float upperW = smoothstep(0.85, 1.6, transformed.y);
+    transformed.z += sP * 0.11 * upperW;
+    transformed.x += cos(phase) * 0.05 * upperW * aLod1Part.x;
+  } else {
+    float bobAmp = mix(0.055, 0.095, isFast);
+    transformed.y += abs(sP) * bobAmp;
+    if (isFast > 0.5 && transformed.y > 0.92) {
+      transformed.z += (transformed.y - 0.92) * 0.13;
+    }
+    if (abs(aLod1Part.x) > 0.05) {
+      float pivotY = aLod1Part.z > 0.5 ? 1.02 : 0.86;
+      if (transformed.y < pivotY) {
+        float swingAmp = mix(0.32, 0.56, isFast);
+        transformed.z += (pivotY - transformed.y) * sP * swingAmp * aLod1Part.x;
+      } else {
+        transformed.z += sP * 0.14 * aLod1Part.x;
+      }
+    }
+  }
 }`,
+        )
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+vLod1ViewPos = -mvPosition.xyz;`,
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <color_pars_fragment>',
           `#include <color_pars_fragment>
-varying float vLod1Tint;`,
+varying vec4 vLod1Params;
+varying vec3 vLod1Part;
+varying vec3 vLod1ViewPos;`,
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-diffuseColor.rgb *= vLod1Tint;`,
+if (vLod1Part.z > 0.5) {
+  int hv = int(floor(vLod1Params.w));
+  vec3 horseTint = vec3(0.76, 0.58, 0.44);
+  if (hv == 1) horseTint = vec3(0.38, 0.32, 0.28);
+  else if (hv == 2) horseTint = vec3(0.96, 0.66, 0.43);
+  else if (hv >= 3) horseTint = vec3(0.92, 0.90, 0.88);
+  vec3 baseH = hv >= 3 ? vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 1.18) : diffuseColor.rgb;
+  diffuseColor.rgb = baseH * horseTint;
+} else if (vLod1Part.y > 0.5) {
+  float hueShift = (fract(vLod1Params.w) - 0.5) * 0.16;
+  diffuseColor.rgb *= vec3(1.0 + hueShift, 1.0 - abs(hueShift) * 0.25, 1.0 - hueShift);
+}
+diffuseColor.rgb *= vLod1Params.z;`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `float lod1Fresnel = pow(1.0 - saturate(dot(normal, normalize(vLod1ViewPos))), 3.0);
+outgoingLight += vec3(0.76, 0.72, 0.65) * lod1Fresnel * 0.14;
+#include <opaque_fragment>`,
         );
     };
 
@@ -1178,8 +1600,8 @@ diffuseColor.rgb *= vLod1Tint;`,
       const unitType = UNIT_TYPES[u];
       const geo = buildLod1UnitGeometry(unitType);
       const animAttr = new THREE.InstancedBufferAttribute(
-        new Float32Array(INITIAL_LOD1_CAPACITY * 3),
-        3,
+        new Float32Array(INITIAL_LOD1_CAPACITY * 4),
+        4,
       );
       animAttr.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('aLod1Params', animAttr);
@@ -1453,19 +1875,19 @@ if (vInstParams2.y > 0.05) {
 
   public setLodProfile(profile: 'default' | 'grand7000'): void {
     if (profile === 'grand7000') {
-      this.lod0DistSq = 38 * 38;
-      this.lod1DistSq = 108 * 108;
-      this.maxLod0 = 360;
-      this.maxLod1 = 1800;
-      this.maxContactShadows = 480;
-      this.contactShadowDistSq = 65 * 65;
+      this.lod0DistSq = 56 * 56;
+      this.lod1DistSq = 500 * 500;
+      this.maxLod0 = 540;
+      this.maxLod1 = 8000;
+      this.maxContactShadows = 750;
+      this.contactShadowDistSq = 88 * 88;
     } else {
-      this.lod0DistSq = 46 * 46;
-      this.lod1DistSq = 125 * 125;
-      this.maxLod0 = 480;
-      this.maxLod1 = 2200;
-      this.maxContactShadows = 900;
-      this.contactShadowDistSq = 85 * 85;
+      this.lod0DistSq = 74 * 74;
+      this.lod1DistSq = 560 * 560;
+      this.maxLod0 = 680;
+      this.maxLod1 = 8000;
+      this.maxContactShadows = 1200;
+      this.contactShadowDistSq = 110 * 110;
     }
   }
 
@@ -1536,11 +1958,11 @@ if (vInstParams2.y > 0.05) {
     const nextCap = Math.max(curCap * 2, minCapacity + 128);
     const copyCount = Math.min(this.lod1Counts[uIdx], curCap);
 
-    const nextArr = new Float32Array(nextCap * 3);
+    const nextArr = new Float32Array(nextCap * 4);
     if (copyCount > 0) {
-      nextArr.set((oldAttr.array as Float32Array).subarray(0, copyCount * 3));
+      nextArr.set((oldAttr.array as Float32Array).subarray(0, copyCount * 4));
     }
-    const nextAttr = new THREE.InstancedBufferAttribute(nextArr, 3);
+    const nextAttr = new THREE.InstancedBufferAttribute(nextArr, 4);
     nextAttr.setUsage(THREE.DynamicDrawUsage);
     oldMesh.geometry.setAttribute('aLod1Params', nextAttr);
 
@@ -1878,11 +2300,19 @@ if (vInstParams2.y > 0.05) {
       }
 
       const pArr1 = this.lod1AnimAttrs[uIdx].array as Float32Array;
-      const b3 = write * 3;
-      const moving = !isDead && (animIdx === 1 || animIdx === 7 || animIdx === 8) ? 1.0 : 0.0;
-      pArr1[b3] = phaseSeed;
-      pArr1[b3 + 1] = moving;
-      pArr1[b3 + 2] = isDead ? 0.68 : 0.92 + ((hash2 >>> 14) % 101) * 0.002;
+      const b4 = write * 4;
+      let animMode = 0.0;
+      if (!isDead) {
+        if (animIdx === 3) animMode = 3.0; // melee
+        else if (animIdx === 7 || animIdx === 8) animMode = 2.0; // charge / rout gallop
+        else if (animIdx === 1) animMode = 1.0; // march / trot
+      }
+      const horseVar1 = (hash >>> 3) & 3;
+      const hueFrac1 = 0.05 + ((hash >>> 16) % 90) * 0.01; // strictly inside (0.05..0.94) so floor() preserves horseVar1
+      pArr1[b4] = phaseSeed;
+      pArr1[b4 + 1] = animMode;
+      pArr1[b4 + 2] = isDead ? 0.68 : 0.9 + ((hash2 >>> 14) % 101) * 0.002;
+      pArr1[b4 + 3] = horseVar1 + hueFrac1;
       this.lod1Counts[uIdx] = write + 1;
 
       if (
@@ -2071,7 +2501,7 @@ if (vInstParams2.y > 0.05) {
         m1.instanceMatrix.needsUpdate = true;
         const a1 = this.lod1AnimAttrs[u];
         a1.clearUpdateRanges();
-        a1.addUpdateRange(0, c1 * 3);
+        a1.addUpdateRange(0, c1 * 4);
         a1.needsUpdate = true;
       }
     }
