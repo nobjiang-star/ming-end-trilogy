@@ -31,17 +31,19 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   {
     id: 'disp-000-flashpoint1',
     timeSec: 0,
-    tag: '爆发点一·浑河渡口',
-    title: '【强渡浮冰河口】重炮车营陷岸滞留，杜松催率先锋东仰界藩！',
-    body: '万历四十七年三月初一上午，杜松自正西抚顺关东进抵浑河—苏子河浮冰交汇口。春潮暴涨无桥，偏厢重车、大将军炮与大型佛郎机炮全部滞留交汇口西岸泥滩！杜松留一部驻西南萨尔浒山，亲率精锐越过苏子河浅滩，直指正东半岛高地「界藩山·吉林崖」！',
+    tag: '爆发点一·先行军推进',
+    title: '【玩法改编】先行军已过苏子河口，后继沿进军轴展开',
+    body: '你部九营均在苏子河交汇浅滩至东半岛台地的进军轴上：前列四营抵近接触位，后继五营拉开纵深。后金前哨在东坡林缘可见，但尚未压上。吉林崖仍在东北远方，此处不是崖下战场，部队也并未传送。',
+    theater: 'player',
   },
   {
     id: 'disp-020-flashpoint2',
     timeSec: 330,
     tag: '爆发点二·吉林崖惊变',
     title: '【中伏反转】正东后金二旗援军驰上吉林崖，先锋由攻转守！',
-    body: '我军仰攻破敌前哨之际，正东山口骤现镶蓝旗、正蓝旗二旗精锐援军（含重甲「巴牙喇」护军）驰援吉林崖！速以 H 守阵拒骑、Z 切换阵型，刀盾掩护火铳与长枪协同迎敌！',
+    body: '【远方吉林崖战报】东山口骤现镶蓝旗、正蓝旗二旗精锐援军（含重甲「巴牙喇」护军）驰援吉林崖。这是远方战报，不是把你部传送到崖下。速以 H 守阵拒骑、Z 切换阵型，刀盾掩护火铳与长枪协同迎敌！',
     urgent: true,
+    theater: 'distant-jilin',
   },
   {
     id: 'disp-045-flashpoint3-wind',
@@ -69,6 +71,18 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   },
 ];
 
+export function makeVanguardAmbushDispatch(timeSec: number): DispatchReport {
+  return {
+    id: 'disp-dyn-vanguard-ambush',
+    timeSec,
+    tag: '先行军遇袭',
+    title: '【玩法改编】东坡林缘八旗前哨杀出，先行军遭遇突袭！',
+    body: '你部仍在苏子河口至东半岛进军轴上列阵，并未瞬移至吉林崖。前列立即展开接敌，后继跟进。吉林崖方向若有军情，将另标为远方战报。',
+    urgent: true,
+    theater: 'player',
+  };
+}
+
 export function makeHalfCrossingRescuedDispatch(timeSec: number, squadName: string): DispatchReport {
   return {
     id: `disp-dyn-half-rescued-${squadName}`,
@@ -77,6 +91,7 @@ export function makeHalfCrossingRescuedDispatch(timeSec: number, squadName: stri
     title: `【渡口会师】${squadName} 涉过苏子河安全登岸，归入先锋指挥！（全军士气 +6）`,
     body: '在先锋前军掩护下，半渡后继友军成功脱离浅滩杀入东半岛阵线！你现在可以直接点选并调度该营协同作战。',
     urgent: false,
+    theater: 'player',
   };
 }
 

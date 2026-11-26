@@ -111,18 +111,27 @@ interface JinSquadMemory {
 /**
  * 开局部署的后金八旗初始 7 支大军（ADR-044 方案 A：100+120+140+120+160+120+80 = 840 @ 1.0x | 420 @ 0.5x）
  * 吉林崖正面 5 队 = 640 (0.5x: 320)，萨尔浒南岸 2 队 = 200 (0.5x: 100)，开局即含 3 支铁骑 420 骑
+ * 东半岛五队开局可见、待「先行军遇袭」才压上；南岸两队仍走原延迟。
  */
+export const OPENING_AMBUSH_JIN_IDS: readonly string[] = [
+  'jin-arch-1',
+  'jin-heavy-1',
+  'jin-cav-1',
+  'jin-heavy-2',
+  'jin-cav-1b',
+];
+
 export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   {
     id: 'jin-arch-1',
     name: '正白旗 · 吉林崖西坡弓营',
     unitType: 'laterjin_archer',
     count: 100,
-    spawnX: 96,
-    spawnZ: -24,
+    spawnX: 104,
+    spawnZ: -28,
     facing: -1.45,
     role: 'front_harass',
-    activationDelaySec: 0,
+    activationDelaySec: 40,
     waveIndex: 1,
   },
   {
@@ -130,11 +139,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶白旗 · 吉林崖守军巴牙喇',
     unitType: 'laterjin_heavy_melee',
     count: 120,
-    spawnX: 88,
-    spawnZ: -12,
+    spawnX: 98,
+    spawnZ: -14,
     facing: -1.55,
     role: 'north_pressure',
-    activationDelaySec: 15,
+    activationDelaySec: 40,
     waveIndex: 1,
   },
   {
@@ -142,11 +151,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶黄旗 · 浑河渡口铁骑',
     unitType: 'laterjin_cavalry',
     count: 140,
-    spawnX: 88,
-    spawnZ: -28,
+    spawnX: 100,
+    spawnZ: -34,
     facing: -1.8,
     role: 'flank_envelop',
-    activationDelaySec: 20,
+    activationDelaySec: 40,
     waveIndex: 1,
   },
   {
@@ -154,8 +163,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '正黄旗 · 吉林崖南翼重步',
     unitType: 'laterjin_heavy_melee',
     count: 120,
-    spawnX: 90,
-    spawnZ: 10,
+    spawnX: 102,
+    spawnZ: 22,
     facing: -1.65,
     role: 'east_flank',
     activationDelaySec: 40,
@@ -166,11 +175,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '正蓝旗 · 吉林崖南翼驰射铁骑',
     unitType: 'laterjin_cavalry',
     count: 160,
-    spawnX: 94,
-    spawnZ: 24,
+    spawnX: 106,
+    spawnZ: 36,
     facing: -1.75,
     role: 'flank_envelop',
-    activationDelaySec: 30,
+    activationDelaySec: 40,
     waveIndex: 1,
   },
   {
@@ -354,6 +363,21 @@ export class LaterJinAIController {
     this.currentWaveIndex = 1;
     for (const spec of INITIAL_JIN_SQUADS) {
       this.registerSquad(spec, 0);
+    }
+  }
+
+  public triggerOpeningAmbush(nowSec: number): void {
+    const stagger: Record<string, number> = {
+      'jin-arch-1': 0,
+      'jin-heavy-1': 2,
+      'jin-cav-1': 4,
+      'jin-heavy-2': 6,
+      'jin-cav-1b': 8,
+    };
+    for (const id of OPENING_AMBUSH_JIN_IDS) {
+      const mem = this.memories.get(id);
+      if (!mem) continue;
+      mem.activationTimeSec = Math.min(mem.activationTimeSec, nowSec + (stagger[id] ?? 0));
     }
   }
 

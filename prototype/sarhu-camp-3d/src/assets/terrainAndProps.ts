@@ -23,6 +23,7 @@ import {
   isInForestZone,
   isInRiverFord,
   isOnJilinCliff,
+  isOnVanguardApproach,
   sampleHunRiverCenterZ,
   sampleHunRiverHalfWidth,
   sampleRiverSignedDist,
@@ -858,6 +859,12 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     const x = (rng() - 0.5) * (WORLD.size - 16);
     const z = (rng() - 0.5) * (WORLD.size - 16);
     if (sampleRiverSignedDist(x, z) < 7.5) continue;
+    if (isOnVanguardApproach(x, z)) continue;
+    if (
+      Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z) < 56
+    ) {
+      continue;
+    }
     if (!isInForestZone(x, z) && rng() > 0.1) continue;
     if (sampleTerrainSlope(x, z) > 0.52) continue;
     treeTransforms.push({
@@ -950,6 +957,13 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     const x = (rng() - 0.5) * (WORLD.size - 14);
     const z = (rng() - 0.5) * (WORLD.size - 14);
     if (inTraining && Math.abs(x) < 78 && Math.abs(z) < 56) continue;
+    if (!inTraining && isOnVanguardApproach(x, z)) continue;
+    if (
+      !inTraining &&
+      Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z) < 56
+    ) {
+      continue;
+    }
     if (isInCampZone(x, z) && rng() > 0.15) continue;
     if (sampleTerrainSignedDistCheck(x, z) < 1.5 && !isInRiverFord(x, z)) continue;
     const slope = sampleTerrainSlope(x, z);

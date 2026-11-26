@@ -14,6 +14,7 @@ import {
   getMapRegion,
   getSouthSuziFordCenter,
   isCavalryUnit,
+  isOnVanguardApproach,
   isDeepWater,
   isInCampZone,
   isInForestZone,
@@ -544,6 +545,7 @@ export function isInFordApproachCorridor(x: number, z: number): boolean {
   }
   const c1 = getConfluenceFordCenter();
   if (hypot(x - c1.x, z - c1.z) <= WORLD.suziConfluenceFord.radius + 10) return true;
+  if (isOnVanguardApproach(x, z)) return true;
   const c2 = getSouthSuziFordCenter();
   if (hypot(x - c2.x, z - c2.z) <= WORLD.suziSouthFord.radius + 10) return true;
   const c3 = getHunNorthFordCenter();

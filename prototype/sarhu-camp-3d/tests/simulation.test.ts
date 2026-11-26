@@ -14,20 +14,24 @@ import {
 } from '../src/engine/renderBuffer';
 import { SyncSimulationClient } from '../src/engine/simClient';
 import {
+  SARHU_OPENING,
   TACTICAL_FLAG,
   type BattleEvent,
   isDeepWater,
   isInWagonCover,
+  sarhuOpeningT,
   setActiveScenario,
 } from '../src/shared/contracts';
 import {
   INITIAL_JIN_SQUADS,
+  OPENING_AMBUSH_JIN_IDS,
   REINFORCEMENT_WAVES,
 } from '../src/sim/aiController';
 import {
   computeLineFormationTargets,
   computePreserveFormationTargets,
   invalidateTerrainCache,
+  isTraversableTarget,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
 
@@ -304,21 +308,48 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   assert.ok(cavZs[0] < Math.min(layered[0].z, layered[1].z) - 4.0);
   assert.ok(cavZs[1] > Math.max(layered[0].z, layered[1].z) + 4.0);
 
-  // 1b. ADR-042 萨尔浒与演武校场开局四层纵深不变量：盾 > 枪 > 铳 且 骑营永不超前前排刀盾（先测 training 再切回 sarhu，保持后续重车掩体判定场景为 sarhu）
-  for (const scId of ['training', 'sarhu'] as const) {
-    const sc = new SyncSimulationClient(0.5, scId, 0.05);
+  // 1b. ADR-042 开局纵深：演武校场仍为四层；萨尔浒改为先行+后继，前列盾仍在枪前，骑/铳不得超前刀盾
+  {
+    const sc = new SyncSimulationClient(0.5, 'training', 0.05);
     const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
-    const fwdX = scId === 'sarhu' ? Math.sin(1.92) : 1;
-    const fwdZ = scId === 'sarhu' ? Math.cos(1.92) : 0;
-    const proj = (ut: string) =>
-      van.filter((s) => s.unitType === ut).map((s) => s.centerX * fwdX + s.centerZ * fwdZ);
+    const proj = (ut: string) => van.filter((s) => s.unitType === ut).map((s) => s.centerX);
     const minShield = Math.min(...proj('ming_shield_guard'));
     const maxSpear = Math.max(...proj('ming_spearman'));
     const maxFire = Math.max(...proj('ming_matchlock'));
     const maxCav = Math.max(...proj('ming_cavalry'));
-    assert.ok(minShield > maxSpear + 2.5, `${scId}: expected shield ahead of spear (${minShield} vs ${maxSpear})`);
-    assert.ok(maxSpear > maxFire + 4.0, `${scId}: expected spear ahead of matchlock (${maxSpear} vs ${maxFire})`);
-    assert.ok(maxCav < minShield - 3.0, `${scId}: expected cavalry never ahead of shield (${maxCav} vs ${minShield})`);
+    assert.ok(minShield > maxSpear + 2.5, `training: expected shield ahead of spear (${minShield} vs ${maxSpear})`);
+    assert.ok(maxSpear > maxFire + 4.0, `training: expected spear ahead of matchlock (${maxSpear} vs ${maxFire})`);
+    assert.ok(maxCav < minShield - 3.0, `training: expected cavalry never ahead of shield (${maxCav} vs ${minShield})`);
+  }
+  {
+    const sc = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+    const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+    const frontIds = new Set(['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2']);
+    const rearIds = new Set(['ming-spear-3', 'ming-fire-1', 'ming-fire-2', 'ming-cav-1', 'ming-cav-2']);
+    const tOf = (s: { centerX: number; centerZ: number }) => sarhuOpeningT(s.centerX, s.centerZ);
+    const front = van.filter((s) => frontIds.has(s.id));
+    const rear = van.filter((s) => rearIds.has(s.id));
+    assert.equal(front.length, 4);
+    assert.equal(rear.length, 5);
+    const shieldT = Math.min(
+      ...front.filter((s) => s.unitType === 'ming_shield_guard').map(tOf),
+    );
+    const frontSpearT = Math.max(...front.filter((s) => s.unitType === 'ming_spearman').map(tOf));
+    assert.ok(
+      shieldT > frontSpearT + 2.5,
+      `sarhu front: expected shield ahead of spear (${shieldT} vs ${frontSpearT})`,
+    );
+    for (const r of rear) {
+      const gap = shieldT - tOf(r);
+      assert.ok(
+        gap >= 34 && gap <= 72,
+        `sarhu rear ${r.id} expected 35–70m behind front shields, got ${gap.toFixed(1)}`,
+      );
+    }
+    const maxCavT = Math.max(...van.filter((s) => s.unitType === 'ming_cavalry').map(tOf));
+    const maxFireT = Math.max(...van.filter((s) => s.unitType === 'ming_matchlock').map(tOf));
+    assert.ok(maxCavT < shieldT - 3.0, `sarhu: cavalry must not lead shields (${maxCavT} vs ${shieldT})`);
+    assert.ok(maxFireT < shieldT - 3.0, `sarhu: matchlocks must not lead shields (${maxFireT} vs ${shieldT})`);
   }
 
   // 2. 锁阵整体平移保持相对偏移
@@ -378,4 +409,86 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   if (halfNorth.aliveCount >= 10 && halfNorth.centerX >= 30 && !halfNorth.inFord) {
     assert.equal(halfNorth.isVanguardPlayer, true);
   }
+});
+
+test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spawn freeze', () => {
+  setActiveScenario('training');
+  invalidateTerrainCache();
+  const train = new SyncSimulationClient(0.5, 'training', 0.05);
+  const trainSq = train.getMetaState().squads;
+  const trainShield = trainSq.find((s) => s.id === 'train-shield')!;
+  assert.ok(Math.abs(trainShield.centerX + 20) < 1.5 && Math.abs(trainShield.centerZ) < 1.5);
+  assert.equal(train.getMetaState().openingAmbushTriggered, false);
+
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+  const client = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  const meta0 = client.getMetaState();
+
+  const expected = [
+    ['ming-shield-1', 'ming_shield_guard'],
+    ['ming-shield-2', 'ming_shield_guard'],
+    ['ming-spear-1', 'ming_spearman'],
+    ['ming-spear-2', 'ming_spearman'],
+    ['ming-spear-3', 'ming_spearman'],
+    ['ming-fire-1', 'ming_matchlock'],
+    ['ming-fire-2', 'ming_matchlock'],
+    ['ming-cav-1', 'ming_cavalry'],
+    ['ming-cav-2', 'ming_cavalry'],
+  ] as const;
+  const vanguard = meta0.squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+  assert.equal(vanguard.length, 9);
+  for (const [id, unitType] of expected) {
+    const sq = vanguard.find((s) => s.id === id);
+    assert.ok(sq, `missing ${id}`);
+    assert.equal(sq!.unitType, unitType);
+    assert.equal(sq!.isVanguardPlayer, true);
+    assert.equal(isDeepWater(sq!.centerX, sq!.centerZ), false);
+    assert.equal(isTraversableTarget(sq!.centerX, sq!.centerZ), true);
+  }
+
+  const front = vanguard.filter((s) =>
+    ['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2'].includes(s.id),
+  );
+  const peninsulaJin = meta0.squads.filter((s) => OPENING_AMBUSH_JIN_IDS.includes(s.id));
+  let minGap = Infinity;
+  for (const f of front) {
+    for (const j of peninsulaJin) {
+      minGap = Math.min(minGap, Math.hypot(f.centerX - j.centerX, f.centerZ - j.centerZ));
+    }
+  }
+  assert.ok(minGap >= 25, `t=0 front-to-Jin center gap ${minGap.toFixed(1)}m, expected >= 25`);
+
+  assert.equal(meta0.openingAmbushTriggered, false);
+  assert.equal(
+    meta0.reports.some((r) => r.id === 'disp-dyn-vanguard-ambush'),
+    false,
+  );
+
+  client.setPaused(false);
+  for (let i = 0; i < Math.ceil(2 / 0.05); i++) client.tick(0.05, 1);
+  const meta2 = client.getMetaState();
+  assert.equal(meta2.openingAmbushTriggered, false);
+  assert.ok(meta2.timeSec < SARHU_OPENING.ambushTimeSec);
+  const earlySoldiers = client.getFullState().soldiers;
+  const meleeCount = earlySoldiers.filter((s) => s.alive && s.inMelee).length;
+  assert.equal(meleeCount, 0, `expected no melee at t≈2s, got ${meleeCount}`);
+
+  for (let i = 0; i < Math.ceil(26 / 0.05); i++) {
+    client.tick(0.05, 1);
+    if (client.getMetaState().openingAmbushTriggered) break;
+  }
+  const metaAmbush = client.getMetaState();
+  assert.equal(metaAmbush.openingAmbushTriggered, true);
+  assert.ok(metaAmbush.timeSec >= 15 && metaAmbush.timeSec <= 40);
+  const ambushReport = metaAmbush.reports.find((r) => r.id === 'disp-dyn-vanguard-ambush');
+  assert.ok(ambushReport, 'expected 先行军遇袭 dispatch');
+  assert.ok(ambushReport!.title.includes('【玩法改编】'));
+  assert.equal(ambushReport!.theater, 'player');
+  const jilinReport = metaAmbush.reports.find((r) => r.id === 'disp-020-flashpoint2');
+  assert.equal(jilinReport, undefined, 'Jilin cliff dispatch must not fire at opening ambush');
+  assert.ok(
+    metaAmbush.reports.some((r) => r.theater === 'player'),
+    'player-locale reports should exist at ambush',
+  );
 });
