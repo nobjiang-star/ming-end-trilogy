@@ -1,5 +1,5 @@
 /**
- * 模块：aiController（ADR-021 / ADR-044 八旗铁骑主导协同战术 AI 与四波次合围演进）
+ * 模块：aiController（ADR-021 / ADR-044 八旗精骑主导协同战术 AI 与四波次合围演进）
  * 支持自适应 scaleRatio（0.5 流畅/千人档 420→920 人 / 1.0 大战档 840→1,840 人），
  * 依据 docs/design/明末1619军阵排布与战法设计方案.md 第 2.3 节：八旗骑兵占 52.2%，巴牙喇重步 27.2%，弓步 20.6%。
  */
@@ -110,7 +110,7 @@ interface JinSquadMemory {
 
 /**
  * 开局部署的后金八旗初始 7 支大军（ADR-044 方案 A：100+120+140+120+160+120+80 = 840 @ 1.0x | 420 @ 0.5x）
- * 吉林崖正面 5 队 = 640 (0.5x: 320)，萨尔浒南岸 2 队 = 200 (0.5x: 100)，开局即含 3 支铁骑 420 骑
+ * 吉林崖正面 5 队 = 640 (0.5x: 320)，萨尔浒南岸 2 队 = 200 (0.5x: 100)，开局即含 3 支旗骑 420 骑
  * 东半岛五队开局可见、待「先行军遇袭」才压上；南岸两队仍走原延迟。
  */
 export const OPENING_AMBUSH_JIN_IDS: readonly string[] = [
@@ -148,7 +148,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-cav-1',
-    name: '镶黄旗 · 浑河渡口铁骑',
+    name: '镶黄旗 · 浑河渡口旗骑',
     unitType: 'laterjin_cavalry',
     count: 140,
     spawnX: 72,
@@ -172,7 +172,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-cav-1b',
-    name: '正蓝旗 · 东坡南翼驰射铁骑',
+    name: '正蓝旗 · 东坡南翼驰射旗骑',
     unitType: 'laterjin_cavalry',
     count: 160,
     spawnX: 92,
@@ -184,7 +184,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-cav-2',
-    name: '正红旗 · 苏子河截渡铁骑',
+    name: '正红旗 · 苏子河截渡旗骑',
     unitType: 'laterjin_cavalry',
     count: 120,
     spawnX: -70,
@@ -215,7 +215,7 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
 export const GRAND7000_EXTRA_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   {
     id: 'jin-g7-cav-east',
-    name: '正黄旗 · 界藩东麓铁骑',
+    name: '正黄旗 · 界藩东麓精骑',
     unitType: 'laterjin_cavalry',
     count: 260,
     spawnX: 168,
@@ -278,7 +278,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 2,
     spec: {
       id: 'jin-cav-2b',
-      name: '正白旗 · 界藩东麓驰援铁骑',
+      name: '正白旗 · 界藩东麓驰援旗骑',
       unitType: 'laterjin_cavalry',
       count: 160,
       spawnX: 338,
@@ -328,7 +328,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
-      name: '正黄旗 · 渡口截杀铁骑',
+      name: '正黄旗 · 渡口截杀旗骑',
       unitType: 'laterjin_cavalry',
       count: 160,
       spawnX: -120,
@@ -344,7 +344,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3b',
-      name: '正红旗 · 浑河突袭铁骑',
+      name: '正红旗 · 浑河突袭精骑',
       unitType: 'laterjin_cavalry',
       count: 100,
       spawnX: 10,
@@ -376,7 +376,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 4,
     spec: {
       id: 'jin-cav-4',
-      name: '镶蓝旗 · 河口合围铁骑',
+      name: '镶蓝旗 · 河口合围精骑',
       unitType: 'laterjin_cavalry',
       count: 120,
       spawnX: -195,
@@ -622,16 +622,21 @@ export class LaterJinAIController {
   ): AiSquadDirective {
     const target = this.selectTargetForHeavy(jin, mem, mingActive, timeSec);
     mem.targetSquadId = target.id;
-    mem.mode = 'MELEE_CHARGE';
 
     const dx = target.centerX - jin.centerX;
     const dz = target.centerZ - jin.centerZ;
+    const dist = hypot(dx, dz);
     const facing = safeAtan2(dx, dz, jin.facing);
     const safe = nudgeToSafeTerrain(target.centerX, target.centerZ, 0.9);
 
+    // 巴牙喇重步节奏压迫：距 >14m 且目标尚稳固时稳阵压近以省体力，抵近 <=14m 或目标动摇再拔刀冲锋爆发
+    const steadyAdvance = dist > 14.0 && target.orderState === 'STEADY';
+    const mode: JinAiMode = steadyAdvance ? 'ADVANCE_SKIRMISH' : 'MELEE_CHARGE';
+    mem.mode = mode;
+
     return {
       squadId: jin.id,
-      mode: 'MELEE_CHARGE',
+      mode,
       command: 'MOVE',
       targetX: safe.x,
       targetZ: safe.z,
@@ -1249,6 +1254,7 @@ export class LaterJinAIController {
     target: AiSquadView,
     dist: number,
   ): boolean {
+    if ((jin.quiverRatio ?? 1) <= 0.05) return true;
     if (jin.meleeRatio >= 0.25) return true;
     if (mem.chargeCommitTimer > 0 && dist < 26) return true;
     if (jin.orderState === 'WAVERING' && dist > 11.5) return false;

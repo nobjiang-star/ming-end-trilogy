@@ -31,11 +31,13 @@ import {
 } from '../src/audio/voiceDirector';
 import { SyncSimulationClient } from '../src/engine/simClient';
 import {
+  computeMultiSquadTargets,
   getMaxTraversableSlope,
   resolvePalisadeCollision,
   resolvePalisadeCollisionInto,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
+import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 import {
   isCavalryUnit,
   isDeepWater,
@@ -419,4 +421,115 @@ test('grand7000 spawns 3000 Ming + 3000 Jin + 1000 ambient/allies = 7000 units w
       assert.equal(sq.isVanguardPlayer, false);
     }
   }
+});
+
+test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findSquadAt, and 1619 doctrine fixes', () => {
+  // 1. Two friendly squads crossing head-on pass each other smoothly without deadlocking
+  setActiveScenario('training');
+  const trainSim = new BattleSimulation(undefined, 0.5, 'training');
+  trainSim.setPaused(false);
+  // train-shield starts at (-20, 0), train-spear starts at (-26, 0)
+  trainSim.selectSquads(['train-shield'], false);
+  trainSim.issueMove(-38, 0);
+  trainSim.selectSquads(['train-spear'], false);
+  trainSim.issueMove(-8, 0);
+
+  for (let i = 0; i < Math.ceil(22 / 0.05); i++) {
+    trainSim.stepOnly(0.05);
+  }
+  const afterCross = trainSim.getMetaStateWithoutSoldiers();
+  const shieldCross = afterCross.squads.find((s) => s.id === 'train-shield')!;
+  const spearCross = afterCross.squads.find((s) => s.id === 'train-spear')!;
+  assert.ok(
+    spearCross.centerX > shieldCross.centerX + 12,
+    `Expected crossing squads to swap cleanly without deadlock: spear.x=${spearCross.centerX.toFixed(1)} vs shield.x=${shieldCross.centerX.toFixed(1)}`,
+  );
+  assert.ok(
+    Math.hypot(shieldCross.centerX - -38, shieldCross.centerZ) < 5.5,
+    `train-shield stalled before destination: (${shieldCross.centerX.toFixed(1)}, ${shieldCross.centerZ.toFixed(1)})`,
+  );
+  assert.ok(
+    Math.hypot(spearCross.centerX - -8, spearCross.centerZ) < 5.5,
+    `train-spear stalled before destination: (${spearCross.centerX.toFixed(1)}, ${spearCross.centerZ.toFixed(1)})`,
+  );
+
+  // 2. Dynamic multi-squad spacing scales cleanly for 390-man grand7000 squads & keeps mixed-arms depth
+  setActiveScenario('sarhu');
+  const mixedCenters = [
+    { x: -30, z: -15 },
+    { x: -30, z: 15 },
+    { x: -50, z: 0 },
+    { x: -55, z: -28 },
+    { x: -55, z: 28 },
+  ];
+  const mixedTypes = [
+    'ming_shield_guard',
+    'ming_spearman',
+    'ming_matchlock',
+    'ming_cavalry',
+    'ming_cavalry',
+  ] as const;
+  const grandCounts = [360, 390, 315, 240, 240];
+  const grandTargets = computeMultiSquadTargets(
+    mixedCenters,
+    10,
+    0,
+    Math.PI * 0.5,
+    mixedTypes,
+    grandCounts,
+  );
+  assert.equal(grandTargets.length, 5);
+  // Shield & spear in front, matchlock behind (>= 8m), cavalry behind & on wings
+  const frontAvgX = (grandTargets[0].x + grandTargets[1].x) * 0.5;
+  assert.ok(
+    grandTargets[2].x < frontAvgX - 7.5,
+    `Expected matchlock behind front melee: ${grandTargets[2].x.toFixed(1)} vs ${frontAvgX.toFixed(1)}`,
+  );
+  assert.ok(
+    grandTargets[3].x < frontAvgX - 5.5 && grandTargets[4].x < frontAvgX - 5.5,
+    'Expected wing cavalry behind front line',
+  );
+  // No two 390-man targets should collapse on top of each other
+  for (let i = 0; i < grandTargets.length; i++) {
+    for (let j = i + 1; j < grandTargets.length; j++) {
+      const d = Math.hypot(grandTargets[i].x - grandTargets[j].x, grandTargets[i].z - grandTargets[j].z);
+      assert.ok(d >= 12.0, `Grand7000 squad targets ${i} and ${j} too close: ${d.toFixed(1)}m`);
+    }
+  }
+
+  // 3. Large 390-man enemy squad targeting via findSquadAt hits reliably across the full body
+  const grandSim = new BattleSimulation(undefined, 3.0, 'sarhu');
+  const grandMeta = grandSim.getMetaStateWithoutSoldiers();
+  const bigJin = grandMeta.squads.find((s) => s.faction === 'laterjin' && s.aliveCount >= 300)!;
+  assert.ok(bigJin, 'Expected a >=300 soldier Later Jin squad in grand7000');
+  const edgeHit = grandSim.findSquadAt(bigJin.centerX + 19.0, bigJin.centerZ + 6.0, 'laterjin');
+  assert.ok(edgeHit !== null, 'Expected findSquadAt to hit large enemy squad 20m off center');
+
+  // 4. 1619 doctrine profile & mechanics checks
+  assert.equal(UNIT_PROFILES.ming_spearman.shieldBlockProb, 0);
+  assert.equal(UNIT_PROFILES.laterjin_archer.shieldBlockProb, 0);
+  assert.equal(UNIT_PROFILES.laterjin_cavalry.shieldBlockProb, 0);
+  assert.equal(UNIT_PROFILES.laterjin_heavy_melee.armor, 34);
+  assert.equal(UNIT_PROFILES.laterjin_archer.rangedRange, 38.0);
+
+  // Matchlock CHARGE automatically downgrades to ATTACK
+  setActiveScenario('training');
+  const docSim = new BattleSimulation(undefined, 0.5, 'training');
+  docSim.setPaused(false);
+  docSim.selectSquads(['train-fire'], false);
+  docSim.issueCommand('CHARGE');
+  const fireAfterCharge = docSim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-fire')!;
+  assert.equal(fireAfterCharge.command, 'ATTACK', 'ming_matchlock CHARGE must downgrade to ATTACK');
+
+  // Later Jin foot archers consume quiver arrows when firing
+  docSim.selectSquads(['train-shield'], false);
+  docSim.issueMove(0, -5);
+  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+    docSim.stepOnly(0.05);
+  }
+  const jinArchAfter = docSim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-jin-arch')!;
+  assert.ok(
+    jinArchAfter.quiverRatio < 1.0,
+    `Expected Later Jin foot archer quiverRatio to drop after volleys, got ${jinArchAfter.quiverRatio}`,
+  );
 });

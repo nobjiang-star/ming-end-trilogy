@@ -79,7 +79,6 @@ import {
   computeLineFormationTargets,
   computeMultiSquadTargets,
   computePreserveFormationTargets,
-  computeSquadCohesion,
   computeTerrainSpeedFactor,
   computeUnstuckNudgeInto,
   fastIsInForest,
@@ -92,7 +91,6 @@ import {
   resolvePalisadeCollisionInto,
   safeAtan2,
   steerAroundTerrain,
-  type CohesionSample,
   type FormationSlot,
   type SeparationBody,
   type SquadMoveTarget,
@@ -217,6 +215,7 @@ interface InternalSquad {
   volleyRankIndex: number;
   tacticalFlags: number;
   shieldScreenedCached: boolean;
+  spearSupportedCached: boolean;
   hadFlankPressure: boolean;
   slotUpdateTick: number;
   isAmbient: boolean;
@@ -238,7 +237,7 @@ interface PendingVolleyImpact {
 }
 
 const MATCHLOCK_RELOAD_SEC = 11.5;
-const JIN_ARCHER_COOLDOWN_SEC = 5.8;
+const JIN_ARCHER_COOLDOWN_SEC = 4.8;
 const ROUT_RALLY_THRESHOLD = 34;
 const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
 const CAV_CHARGE_EVENT_CD = 10.0;
@@ -291,7 +290,6 @@ export class BattleSimulation {
   private readonly clusterDistScratch: number[] = [];
   private readonly formationSlotsScratch: FormationSlot[] = [];
   private readonly separationBodiesBuffer: SeparationBody[] = [];
-  private readonly cohesionSamplesScratch: CohesionSample[] = [];
   private readonly squadsOutCache: SquadSnapshot[] = [];
   private readonly soldiersOutCache: SoldierSnapshot[] = [];
   private readonly aiViewsCache: AiSquadView[] = [];
@@ -451,12 +449,13 @@ export class BattleSimulation {
         continue;
       }
       const centerDist = hypot(sq.centerX - worldX, sq.centerZ - worldZ);
-      let effectiveDist = centerDist <= 14.5 ? centerDist : Infinity;
+      const centerRadius = Math.max(14.5, Math.sqrt(sq.aliveCount) * (sq.isCavalry ? 1.75 : 1.35));
+      let effectiveDist = centerDist <= centerRadius ? centerDist : Infinity;
 
       for (const s of sq.members) {
         if (!s.alive) continue;
         const d = hypot(s.x - worldX, s.z - worldZ);
-        if (d <= 3.5 && d < effectiveDist) effectiveDist = d;
+        if (d <= 4.0 && d < effectiveDist) effectiveDist = d;
       }
 
       if (effectiveDist < bestDist) {
@@ -526,12 +525,13 @@ export class BattleSimulation {
       if (factionFilter && sq.faction !== factionFilter) continue;
 
       const centerDist = hypot(sq.centerX - worldX, sq.centerZ - worldZ);
-      let effectiveDist = centerDist <= 15.5 ? centerDist : Infinity;
+      const centerRadius = Math.max(15.5, Math.sqrt(sq.aliveCount) * (sq.isCavalry ? 1.85 : 1.45));
+      let effectiveDist = centerDist <= centerRadius ? centerDist : Infinity;
 
       for (const s of sq.members) {
         if (!s.alive) continue;
         const d = hypot(s.x - worldX, s.z - worldZ);
-        if (d <= 4.0 && d < effectiveDist) effectiveDist = d;
+        if (d <= 4.5 && d < effectiveDist) effectiveDist = d;
       }
 
       if (effectiveDist < bestDist) {
@@ -560,9 +560,10 @@ export class BattleSimulation {
 
     const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
     const unitTypes = obeying.map((sq) => sq.unitType);
+    const squadCounts = obeying.map((sq) => sq.aliveCount);
     const targets = options?.preserveFormation
-      ? computePreserveFormationTargets(centers, worldX, worldZ, facing, unitTypes)
-      : computeMultiSquadTargets(centers, worldX, worldZ, facing, unitTypes);
+      ? computePreserveFormationTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts)
+      : computeMultiSquadTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts);
 
     if (options?.appendWaypoint) {
       const count = Math.min(obeying.length, targets.length);
@@ -629,12 +630,14 @@ export class BattleSimulation {
     const singleSpacing = obeying.length === 1 && obeying[0].isCavalry ? 2.2 : 1.38;
     const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
     const unitTypes = obeying.map((sq) => sq.unitType);
+    const squadCounts = obeying.map((sq) => sq.aliveCount);
     const targets = computeLineFormationTargets(
       centers,
       startWorld,
       endWorld,
       singleSpacing,
       unitTypes,
+      squadCounts,
     );
     this.applyMoveTargets(obeying, targets);
   }
@@ -691,7 +694,13 @@ export class BattleSimulation {
       sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
       sq.resumeWithdrawAfterRally = false;
       sq.slotUpdateTick = 0;
-      sq.command = forceCharge || sq.isCavalry ? 'CHARGE' : 'ATTACK';
+      // 鸟铳严禁肉搏冲锋：收到 CHARGE 自动降级为 ATTACK（推进至有效射程停步轮射）
+      sq.command =
+        sq.unitType === 'ming_matchlock'
+          ? 'ATTACK'
+          : forceCharge || sq.isCavalry
+            ? 'CHARGE'
+            : 'ATTACK';
       if (sq.command === 'CHARGE') {
         sq.chargeSurgeTimer = 5.5;
       }
@@ -780,6 +789,8 @@ export class BattleSimulation {
         sq.attackTargetSquadId = null;
         sq.command = 'MOVE';
       } else if (cmd === 'ATTACK' || cmd === 'CHARGE') {
+        const effectiveCmd: SquadCommand =
+          cmd === 'CHARGE' && sq.unitType === 'ming_matchlock' ? 'ATTACK' : cmd;
         const curTgt = sq.attackTargetSquadId ? this.squadMap.get(sq.attackTargetSquadId) : null;
         const threat =
           curTgt && !curTgt.evacuated && curTgt.aliveCount > 0
@@ -787,8 +798,8 @@ export class BattleSimulation {
             : this.findNearestEnemySquad(sq, 150);
         if (threat) {
           sq.attackTargetSquadId = threat.id;
-          sq.command = cmd;
-          if (cmd === 'CHARGE') sq.chargeSurgeTimer = 5.5;
+          sq.command = effectiveCmd;
+          if (effectiveCmd === 'CHARGE') sq.chargeSurgeTimer = 5.5;
           sq.facing = safeAtan2(threat.centerX - sq.centerX, threat.centerZ - sq.centerZ, sq.facing);
           if (sq.unitType === 'ming_matchlock' && hypot(threat.centerX - sq.centerX, threat.centerZ - sq.centerZ) <= 39) {
             sq.targetX = sq.centerX;
@@ -1399,9 +1410,9 @@ export class BattleSimulation {
     const cavR = p(SARHU_OPENING.rearCavT, 28 * latMul);
     this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), spRear.x, spRear.z, face, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), fireL.x, fireL.z, face - 0.02, 'HOLD_FORMATION', 0.9, true);
-    this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), fireR.x, fireR.z, face + 0.04, 'HOLD_FORMATION', 0.9, true);
-    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavL.x, cavL.z, face - 0.08, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavR.x, cavR.z, face + 0.08, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-fire-2', '车营·下车鸟铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), fireR.x, fireR.z, face + 0.04, 'HOLD_FORMATION', 0.9, true);
+    this.createSquad('ming-cav-1', '骑营·王宣保定精骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavL.x, cavL.z, face - 0.08, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-cav-2', '骑营·赵梦麟宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavR.x, cavR.z, face + 0.08, 'HOLD_FORMATION', 0, true);
 
     // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（grand7000 为 480 + 520 散兵/溃兵/外围友军 = 1,000）
     const fordC = WORLD.suziConfluenceFord;
@@ -1663,6 +1674,7 @@ export class BattleSimulation {
       volleyRankIndex: 0,
       tacticalFlags: 0,
       shieldScreenedCached: false,
+      spearSupportedCached: false,
       hadFlankPressure: false,
       slotUpdateTick: this.squads.length & 3,
       isAmbient,
@@ -2172,7 +2184,9 @@ export class BattleSimulation {
           }
 
           const distToDest = hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ);
-          if (sq.waypoints.length > 0 && distToDest <= 3.5) {
+          const arrivalRadius = clamp(1.6 + Math.sqrt(sq.aliveCount) * 0.14, 1.8, 4.6);
+          const waypointRadius = Math.max(3.8, arrivalRadius + 1.8);
+          if (sq.waypoints.length > 0 && distToDest <= waypointRadius) {
             const nextWp = sq.waypoints.shift()!;
             sq.targetX = nextWp.x;
             sq.targetZ = nextWp.z;
@@ -2180,7 +2194,7 @@ export class BattleSimulation {
               sq.attackMoveResumePt = { x: nextWp.x, z: nextWp.z };
             }
             sq.facing = safeAtan2(nextWp.x - sq.centerX, nextWp.z - sq.centerZ, sq.facing);
-          } else if (distToDest <= 1.45) {
+          } else if (distToDest <= arrivalRadius) {
             sq.waypoints.length = 0;
             sq.attackMove = false;
             sq.attackMoveResumePt = null;
@@ -2345,25 +2359,38 @@ export class BattleSimulation {
           aliveList.length > 0
         ) {
           const cnt = aliveList.length;
-          this.clusterIdxScratch.length = cnt;
-          this.clusterDistScratch.length = cnt;
-          for (let j = 0; j < cnt; j++) {
-            this.clusterIdxScratch[j] = j;
+          const stride = cnt > 48 ? (cnt >> 5) : 1;
+          let sampleCnt = 0;
+          for (let j = 0; j < cnt; j += stride) {
+            this.clusterIdxScratch[sampleCnt] = j;
             this.clusterDistScratch[j] = hypot(
               aliveList[j].x - sq.targetX,
               aliveList[j].z - sq.targetZ,
             );
+            sampleCnt++;
           }
+          this.clusterIdxScratch.length = sampleCnt;
           const dArr = this.clusterDistScratch;
-          this.clusterIdxScratch.sort((a, b) => dArr[a] - dArr[b]);
-          const pivotIdx = this.clusterIdxScratch[Math.min(cnt - 1, Math.floor(cnt * 0.25))];
+          for (let a = 1; a < sampleCnt; a++) {
+            const key = this.clusterIdxScratch[a];
+            const keyD = dArr[key];
+            let b = a - 1;
+            while (b >= 0 && dArr[this.clusterIdxScratch[b]] > keyD) {
+              this.clusterIdxScratch[b + 1] = this.clusterIdxScratch[b];
+              b--;
+            }
+            this.clusterIdxScratch[b + 1] = key;
+          }
+          const pivotIdx = this.clusterIdxScratch[Math.min(sampleCnt - 1, Math.floor(sampleCnt * 0.25))];
           const pivot = aliveList[pivotIdx];
           let sumX = 0;
           let sumZ = 0;
           let cCnt = 0;
-          for (let j = 0; j < cnt; j++) {
+          for (let j = 0; j < cnt; j += stride) {
             const m = aliveList[j];
-            if (hypot(m.x - pivot.x, m.z - pivot.z) <= 20) {
+            const pdx = m.x - pivot.x;
+            const pdz = m.z - pivot.z;
+            if (pdx * pdx + pdz * pdz <= 400) {
               sumX += m.x;
               sumZ += m.z;
               cCnt++;
@@ -2442,6 +2469,7 @@ export class BattleSimulation {
           faction: s.faction,
           inMelee: s.inMelee,
           isCavalry: s.isCavalry,
+          squadIndex: s.squadRef.squadIndex,
           mass: prof.mass,
           vx: s.vx,
           vz: s.vz,
@@ -2456,6 +2484,7 @@ export class BattleSimulation {
         body.faction = s.faction;
         body.inMelee = s.inMelee;
         body.isCavalry = s.isCavalry;
+        body.squadIndex = s.squadRef.squadIndex;
         body.mass = prof.mass;
         body.vx = s.vx;
         body.vz = s.vz;
@@ -2542,7 +2571,7 @@ export class BattleSimulation {
           }
         }
       } else if (s.unitType === 'laterjin_archer') {
-        s.weaponState = s.inMelee || s.meleeWindupTimer > 0 ? 1 : 0;
+        s.weaponState = s.inMelee || s.meleeWindupTimer > 0 || s.arrowsLeft <= 0 ? 1 : 0;
       }
 
       let goalX = s.slotX;
@@ -2563,7 +2592,7 @@ export class BattleSimulation {
       let toGoalX = goalX - s.x;
       let toGoalZ = goalZ - s.z;
       let goalDist = hypot(toGoalX, toGoalZ);
-      if (goalDist > 16 && s.stuckTimer > 1.2 && !s.inMelee) {
+      if (goalDist > 12.0 && s.stuckTimer > 1.1 && !s.inMelee && ((i + this.simTick) & 7) === 0) {
         const indGoal = steerAroundTerrain(s.x, s.z, goalX, goalZ, s.isCavalry);
         goalX = indGoal.x;
         goalZ = indGoal.z;
@@ -2585,7 +2614,7 @@ export class BattleSimulation {
       }
 
       const needSepNow = isGrandCrowd
-        ? s.inMelee || ((i + this.simTick) & 1) === 0
+        ? s.inMelee || (isTierA ? ((i + this.simTick) & 1) === 0 : (i + this.simTick) % 3 === 0)
         : isTierA || ((i + this.simTick) & 1) === 0;
       if (needSepNow) {
         this.separationGrid.computeSeparationForceInto(
@@ -2602,11 +2631,13 @@ export class BattleSimulation {
       const sepWeight = s.isCavalry ? 0.65 : 0.6;
       computeUnstuckNudgeInto(dirX, dirZ, s.stuckTimer, goalDist, i, this.unstuckScratch);
 
-      // 阵列深排前顶抗压感（line / dense 推进时沿阵面法向提供稳重顶推）
+      // 阵列深排前顶抗压感（line / dense 接敌或远距推进时沿阵面法向提供稳重顶推；临近落点时取消以防越位挤成一团）
       let rankPushX = 0;
       let rankPushZ = 0;
       if (
-        (sq.command === 'MOVE' || sq.command === 'ATTACK' || sq.command === 'CHARGE') &&
+        (sq.command === 'ATTACK' ||
+          sq.command === 'CHARGE' ||
+          (sq.command === 'MOVE' && goalDist > 5.0)) &&
         (sq.formationShape === 'line' || sq.formationShape === 'dense') &&
         sq.orderState !== 'ROUTED'
       ) {
@@ -2768,7 +2799,7 @@ export class BattleSimulation {
         }
       }
 
-      if (goalDist > 2.2 && !s.inMelee && actualSpeed < 0.14) {
+      if (goalDist > 2.2 && !s.inMelee && actualSpeed < 0.26) {
         s.stuckTimer += dt;
       } else {
         s.stuckTimer = Math.max(0, s.stuckTimer - dt * 2.0);
@@ -3022,10 +3053,18 @@ export class BattleSimulation {
     const windReloadPenalty = 1 - this.windSandIntensity * 0.32;
     // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md M4）：前排盾墙庇护下三段击装填更稳定
     const shieldSteadyMul = sq.shieldScreenedCached ? 1.08 : 1.0;
+    // 1619 审校 §3.1 B：密阵/圆阵装填略慢，涉渡冰河火绳受潮大幅降低装填效率
+    const shapeReloadMul =
+      sq.formationShape === 'dense' ? 0.82 : sq.formationShape === 'special' ? 0.85 : 1.0;
+    const fordReloadMul = sq.inFord ? 0.4 : 1.0;
     // 明军火绳鸟铳三段击轮射：每 ~3.83s 一排开火，持续保持火力压制与硝烟节奏
     const rankCycleSec = MATCHLOCK_RELOAD_SEC / 3;
     const reloadRate =
-      (isMoving ? 0.2 / rankCycleSec : 1.0 / rankCycleSec) * windReloadPenalty * shieldSteadyMul;
+      (isMoving ? 0.2 / rankCycleSec : 1.0 / rankCycleSec) *
+      windReloadPenalty *
+      shieldSteadyMul *
+      shapeReloadMul *
+      fordReloadMul;
     sq.volleyReady = clamp(sq.volleyReady + reloadRate * dt, 0, 1);
 
     if (isMoving) return;
@@ -3050,12 +3089,14 @@ export class BattleSimulation {
     sq.facing = lerpAngle(sq.facing, aimFacing, 2.8 * dt);
 
     const aliveList = this.collectAliveFromSquad(sq);
+    const aliveLen = aliveList.length;
     const activeRank = sq.volleyRankIndex % 3;
-    const useThreeRank = aliveList.length >= 6;
+    const useThreeRank = aliveLen >= 6;
     if (sq.volleyReady >= 0.8 && sq.volleyReady < 1.0) {
-      for (let i = 0; i < aliveList.length; i++) {
+      for (let i = 0; i < aliveLen; i++) {
         const s = aliveList[i];
-        if (!s.inMelee && (!useThreeRank || i % 3 === activeRank)) {
+        const rankBand = Math.min(2, Math.floor((i * 3) / aliveLen));
+        if (!s.inMelee && (!useThreeRank || rankBand === activeRank)) {
           s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.35);
         }
       }
@@ -3063,16 +3104,17 @@ export class BattleSimulation {
 
     if (sq.volleyReady >= 1.0) {
       let shooters = 0;
-      for (let i = 0; i < aliveList.length; i++) {
+      for (let i = 0; i < aliveLen; i++) {
         const s = aliveList[i];
-        if (!s.inMelee && (!useThreeRank || i % 3 === activeRank)) {
+        const rankBand = Math.min(2, Math.floor((i * 3) / aliveLen));
+        if (!s.inMelee && (!useThreeRank || rankBand === activeRank)) {
           shooters++;
           s.fireAnimTimer = 0.58;
           s.facing = aimFacing;
         }
       }
       if (shooters === 0) {
-        for (let i = 0; i < aliveList.length; i++) {
+        for (let i = 0; i < aliveLen; i++) {
           const s = aliveList[i];
           if (!s.inMelee) {
             shooters++;
@@ -3108,6 +3150,7 @@ export class BattleSimulation {
         attackerZ: sq.centerZ,
         targetSquadId: target.id,
         shooterCount: shooters,
+        accuracyMul: sq.inFord ? 0.65 : 1.0,
       });
     }
   }
@@ -3128,15 +3171,16 @@ export class BattleSimulation {
 
     if (sq.volleyCooldown <= 0.72 && sq.volleyCooldown > 0) {
       for (const s of aliveList) {
-        if (!s.inMelee) s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.3);
+        if (!s.inMelee && s.arrowsLeft > 0) s.aimAnimTimer = Math.max(s.aimAnimTimer, 0.3);
       }
     }
 
     if (sq.volleyCooldown <= 0) {
       let shooters = 0;
       for (const s of aliveList) {
-        if (!s.inMelee) {
+        if (!s.inMelee && s.arrowsLeft > 0) {
           shooters++;
+          s.arrowsLeft = Math.max(0, s.arrowsLeft - 1);
           s.fireAnimTimer = 0.48;
           if (!sq.isCavalry) s.facing = aimFacing;
         }
@@ -3223,8 +3267,13 @@ export class BattleSimulation {
       const aEff = Math.max(0, defProf.armor * (1 - penEff));
       const rArmor = aEff / (aEff + 36);
       const baseHitChance = clamp(
-        (0.46 + elevationBonus) * forestCover * cliffCover * shapeArrowCover * windHitPenalty,
-        0.16,
+        (0.46 + elevationBonus) *
+          forestCover *
+          cliffCover *
+          shapeArrowCover *
+          windHitPenalty *
+          (imp.accuracyMul ?? 1.0),
+        0.12,
         0.68,
       );
       let hits = 0;
@@ -3274,7 +3323,20 @@ export class BattleSimulation {
       const atkProf = UNIT_PROFILES[atkUnit];
       const aEff = Math.max(0, defProf.armor * (1 - atkProf.armorPen));
       const rArmor = aEff / (aEff + 36);
-      const heavyArrowMit = defProf.armor >= 24 ? 0.62 : 1.0;
+      // 1619 审校 §3.1 B：巴牙喇双层铁叶重甲(>=30)显著抗普通弓矢，凸显火绳鸟铳破甲定位
+      const heavyArrowMit = defProf.armor >= 30 ? 0.55 : defProf.armor >= 24 ? 0.62 : 1.0;
+
+      // 藤牌叠盾抗箭：密阵或守阵正面受箭免除密阵 1.22 易命中惩罚（改为 0.90），并提升格挡概率
+      const shieldOverlapBrace =
+        targetSq.unitType === 'ming_shield_guard' &&
+        (targetSq.formationShape === 'dense' || targetSq.command === 'HOLD_FORMATION') &&
+        (!isFlankOrRear || infCircle);
+      const effArrowShapeCover = shieldOverlapBrace
+        ? Math.min(shapeArrowCover, 0.9)
+        : shapeArrowCover;
+      const effShieldBlockProb = shieldOverlapBrace
+        ? Math.min(0.85, defProf.shieldBlockProb * 1.15)
+        : defProf.shieldBlockProb;
 
       const holdCover = targetSq.command === 'HOLD_FORMATION' ? 0.78 : 1.0;
       const wagonCoverMul = isInWagonCover(targetSq.centerX, targetSq.centerZ) ? 0.75 : 1.0;
@@ -3282,21 +3344,20 @@ export class BattleSimulation {
       const shieldScreenMul =
         imp.attackerFaction === 'laterjin' &&
         targetSq.faction === 'ming' &&
-        targetSq.unitType !== 'ming_shield_guard' &&
-        this.hasMingShieldScreenBetween(
-          imp.attackerX,
-          imp.attackerZ,
-          targetSq.centerX,
-          targetSq.centerZ,
-        )
-          ? 0.65
+        targetSq.unitType !== 'ming_shield_guard'
+          ? this.computeMingShieldScreenMul(
+              imp.attackerX,
+              imp.attackerZ,
+              targetSq.centerX,
+              targetSq.centerZ,
+            )
           : 1.0;
 
       const baseHitChance = clamp(
         (0.36 + elevationBonus) *
           forestCover *
           cliffCover *
-          shapeArrowCover *
+          effArrowShapeCover *
           holdCover *
           wagonCoverMul *
           shieldScreenMul *
@@ -3319,7 +3380,7 @@ export class BattleSimulation {
           (isFlankOrRear ? 1.25 : 1.0) *
           nightTorchBonus *
           (0.85 + this.nextRand() * 0.3);
-        if ((!isFlankOrRear || infCircle) && this.nextRand() < defProf.shieldBlockProb) {
+        if ((!isFlankOrRear || infCircle) && this.nextRand() < effShieldBlockProb) {
           dmg *= 1 - defProf.shieldBlockRed;
         }
         this.applySoldierDamage(victim, targetSq, dmg);
@@ -3467,7 +3528,12 @@ export class BattleSimulation {
 
       const cosAlpha = clamp(-facingDot, 0.2, 1.0);
       const eRel = 0.5 * profile.mass * vCav * vCav * cosAlpha;
-      const braceShape = defSq.formationShape === 'dense' ? 1.35 : 1.0;
+      const braceShape =
+        defSq.formationShape === 'dense'
+          ? 1.35
+          : defSq.formationShape === 'loose'
+            ? 0.65
+            : 1.0;
       // ADR-042（M5 盾枪互掩·鸳鸯拒马）：身处友军藤牌盾屏掩护内的长枪获得 +15% 拒马协同稳固度
       const shieldSynergy = defSq.shieldScreenedCached ? 1.15 : 1.0;
       const kBrace =
@@ -3511,6 +3577,8 @@ export class BattleSimulation {
     if (bracedSpearCounter) dmg *= 0.38;
 
     if (attacker.unitType === 'ming_spearman' && atkSq.command === 'HOLD_FORMATION') dmg *= 1.15;
+    // 1619 审校 §3.1 B（短长相卫双向协同）：藤牌营 14m 内有友军长枪支撑时近战伤 ×1.12
+    if (attacker.unitType === 'ming_shield_guard' && atkSq.spearSupportedCached) dmg *= 1.12;
     if (!attacker.isCavalry && atkSq.chargeSurgeTimer > 0) dmg *= 1.22;
     if (atkSq.orderState === 'SHAKEN') dmg *= 0.92;
     else if (atkSq.orderState === 'WAVERING') dmg *= 0.82;
@@ -3533,9 +3601,14 @@ export class BattleSimulation {
         momentumScale *
         (flankIntercept ? 1.25 : 1.0) *
         steepUphillCavMul;
-      // 后金骑兵拔刀高速冲锋破甲加成（ADR-038 V2.1b）
+      // 后金旗骑拔刀高速冲锋破甲加成（1619 审校 §3.1 B：侧背/非守阵/动摇 +12.0，正面硬撞稳固守阵步兵仅 +5.0）
       if (attacker.unitType === 'laterjin_cavalry' && attacker.weaponState === 1 && vCav >= 4.55) {
-        dmg += 15.0;
+        const frontalSolidHold =
+          !defSq.isCavalry &&
+          defSq.command === 'HOLD_FORMATION' &&
+          defSq.orderState === 'STEADY' &&
+          (defInfCircle || dot > 0.5736);
+        dmg += frontalSolidHold ? 5.0 : 12.0;
       }
 
       defender.hitRecoil = 1.0;
@@ -3586,6 +3659,11 @@ export class BattleSimulation {
     if (attacker.unitType === 'ming_spearman' && defender.isCavalry) {
       dmg *= atkSq.command === 'HOLD_FORMATION' ? 1.55 : 1.35;
     }
+    // 1619 审校 §3.1 B：明军边骑马枪反截击八旗旗骑（乘 antiCavMultiplier 1.18，打弓射态再 ×1.15）
+    if (attacker.unitType === 'ming_cavalry' && defender.unitType === 'laterjin_cavalry') {
+      dmg *= profile.antiCavMultiplier;
+      if (defender.weaponState === 0) dmg *= 1.15;
+    }
 
     let mDir = 1.0;
     let blockScale = 1.0;
@@ -3607,19 +3685,23 @@ export class BattleSimulation {
 
     const cliffDefCover = isOnJilinCliff(defSq.centerX, defSq.centerZ) ? 0.86 : 1.0;
     const denseBlockBonus = defSq.formationShape === 'dense' ? 1.14 : 1.0;
+    // 巴牙喇双手重刀劈砍藤牌：使对方近战格挡概率 ×0.72
+    const heavyAntiShieldMul = attacker.unitType === 'laterjin_heavy_melee' ? 0.72 : 1.0;
     let shieldMul = 1.0;
     if (
       !bracedSpearCounter &&
       blockScale > 0 &&
       (defInfCircle || dot >= defProfile.shieldHalfAngleCos) &&
-      this.nextRand() < defProfile.shieldBlockProb * blockScale * denseBlockBonus
+      this.nextRand() < defProfile.shieldBlockProb * blockScale * denseBlockBonus * heavyAntiShieldMul
     ) {
       shieldMul = 1 - defProfile.shieldBlockRed;
     }
 
     const aEff = Math.max(0, defProfile.armor * (1 - profile.armorPen));
     const rArmor = aEff / (aEff + 36);
-    dmg = dmg * mDir * (1 - rArmor) * shieldMul * cliffDefCover;
+    // 散阵（loose）承受近战与骑兵冲锋伤害 ×1.18（与抗箭 -32% 构成战术代价闭环）
+    const looseMeleePenalty = defSq.formationShape === 'loose' ? 1.18 : 1.0;
+    dmg = dmg * mDir * (1 - rArmor) * shieldMul * cliffDefCover * looseMeleePenalty;
     if (defSq.orderState === 'ROUTED') dmg *= 1.35;
 
     this.applySoldierDamage(defender, defSq, dmg);
@@ -3641,6 +3723,9 @@ export class BattleSimulation {
         meleeMoraleHit *= 0.55;
       }
       if (defender.unitType === 'ming_spearman' && defSq.shieldScreenedCached) {
+        meleeMoraleHit *= 0.85;
+      }
+      if (defender.unitType === 'ming_shield_guard' && defSq.spearSupportedCached) {
         meleeMoraleHit *= 0.85;
       }
       if (defender.unitType === 'ming_matchlock') meleeMoraleHit *= 1.75;
@@ -3961,7 +4046,7 @@ export class BattleSimulation {
       let fordCnt = 0;
       let chargeReadyCnt = 0;
       let arrowsSum = 0;
-      this.cohesionSamplesScratch.length = 0;
+      let slotDistSum = 0;
 
       for (let i = 0; i < sq.members.length; i++) {
         const s = sq.members[i];
@@ -3973,13 +4058,9 @@ export class BattleSimulation {
         if (s.inMelee) meleeCnt++;
         if (s.inFord) fordCnt++;
         if (s.chargeImpactReady) chargeReadyCnt++;
-        this.cohesionSamplesScratch.push({
-          x: s.x,
-          z: s.z,
-          slotX: s.slotX,
-          slotZ: s.slotZ,
-          alive: true,
-        });
+        const sdx = s.x - s.slotX;
+        const sdz = s.z - s.slotZ;
+        slotDistSum += Math.sqrt(sdx * sdx + sdz * sdz);
       }
 
       sq.aliveCount = alive;
@@ -3992,7 +4073,7 @@ export class BattleSimulation {
         sq.inForest = fastIsInForest(sq.centerX, sq.centerZ);
         sq.inFord = isInRiverFord(sq.centerX, sq.centerZ) || fordCnt * 3 >= alive;
         sq.onWithdrawalPath = isOnWithdrawalPath(sq.centerX, sq.centerZ);
-        sq.cohesion = computeSquadCohesion(this.cohesionSamplesScratch);
+        sq.cohesion = clamp(1 - slotDistSum / (alive * 9.5), 0.08, 1.0);
         sq.meleeRatio = meleeCnt / alive;
         sq.chargeReadyRatio = sq.isCavalry ? chargeReadyCnt / alive : 0;
         sq.quiverRatio =
@@ -4036,9 +4117,34 @@ export class BattleSimulation {
             }
           }
           sq.shieldScreenedCached = screened;
+          sq.spearSupportedCached = false;
           if (screened) flags |= TACTICAL_FLAG.SHIELD_SCREEN;
+        } else if (sq.faction === 'ming' && sq.unitType === 'ming_shield_guard') {
+          sq.shieldScreenedCached = false;
+          // 1619 审校 §3.1 B（短长相卫：枪护盾）：14m 内有未溃散友军长枪支撑
+          let spearSup = false;
+          for (let j = 0; j < this.squads.length; j++) {
+            const ally = this.squads[j];
+            if (
+              ally.faction !== 'ming' ||
+              ally.unitType !== 'ming_spearman' ||
+              ally.evacuated ||
+              ally.aliveCount <= 0 ||
+              ally.orderState === 'ROUTED'
+            ) {
+              continue;
+            }
+            const adx = ally.centerX - sq.centerX;
+            const adz = ally.centerZ - sq.centerZ;
+            if (adx * adx + adz * adz <= 196) {
+              spearSup = true;
+              break;
+            }
+          }
+          sq.spearSupportedCached = spearSup;
         } else {
           sq.shieldScreenedCached = false;
+          sq.spearSupportedCached = false;
         }
         const highGroundY = this.scenario === 'training' ? 6.8 : 12.0;
         if (isOnJilinCliff(sq.centerX, sq.centerZ) || sq.centerY >= highGroundY) {
@@ -4078,6 +4184,7 @@ export class BattleSimulation {
         sq.inFord = false;
         sq.tacticalFlags = 0;
         sq.shieldScreenedCached = false;
+        sq.spearSupportedCached = false;
       }
     }
   }
@@ -4201,16 +4308,21 @@ export class BattleSimulation {
     return best;
   }
 
-  private hasMingShieldScreenBetween(
+  /**
+   * 1619 审校 §3.1 B 动态盾屏护排：前排藤牌结阵(HOLD_FORMATION)或密阵(dense)时后排受箭命中 ×0.58（-42%）；
+   * 移动或散阵(loose)时仅 ×0.78（-22%）；无遮挡返回 1.0。
+   */
+  private computeMingShieldScreenMul(
     ax: number,
     az: number,
     bx: number,
     bz: number,
-  ): boolean {
+  ): number {
     const abx = bx - ax;
     const abz = bz - az;
     const abLenSq = abx * abx + abz * abz;
-    if (abLenSq < 4.0) return false;
+    if (abLenSq < 4.0) return 1.0;
+    let bestMul = 1.0;
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i];
       if (
@@ -4228,12 +4340,17 @@ export class BattleSimulation {
       const pz = az + abz * t;
       const dx = sq.centerX - px;
       const dz = sq.centerZ - pz;
-      // ADR-042（M4）：抗箭盾屏走廊横向半宽扩至 11.5m（132.25），覆盖双盾墙后方整条枪铳防线
+      // ADR-042（M4）：抗箭盾屏走廊横向半宽 11.5m（132.25），覆盖双盾墙后方整条枪铳防线
       if (dx * dx + dz * dz <= 132.25) {
-        return true;
+        const isTightScreen =
+          sq.formationShape !== 'loose' &&
+          (sq.command === 'HOLD_FORMATION' || sq.formationShape === 'dense');
+        const mul = isTightScreen ? 0.58 : 0.78;
+        if (mul < bestMul) bestMul = mul;
+        if (bestMul <= 0.58) break;
       }
     }
-    return false;
+    return bestMul;
   }
 
   /**

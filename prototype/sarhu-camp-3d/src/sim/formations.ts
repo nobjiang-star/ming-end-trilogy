@@ -72,6 +72,7 @@ export interface SeparationBody {
   faction: Faction;
   inMelee: boolean;
   isCavalry: boolean;
+  squadIndex?: number;
   mass?: number;
   vx?: number;
   vz?: number;
@@ -331,14 +332,27 @@ export class SpatialSeparationGrid {
 
     const baseCx = this.coordToCell(self.x);
     const baseCz = this.coordToCell(self.z);
-    const minCx = baseCx > 0 ? baseCx - 1 : 0;
-    const maxCx = baseCx < SpatialSeparationGrid.GRID_DIM - 1 ? baseCx + 1 : SpatialSeparationGrid.GRID_DIM - 1;
-    const minCz = baseCz > 0 ? baseCz - 1 : 0;
-    const maxCz = baseCz < SpatialSeparationGrid.GRID_DIM - 1 ? baseCz + 1 : SpatialSeparationGrid.GRID_DIM - 1;
+    // 精确裁剪邻域格子：只有当距格边界小于最大交互半径 maxReach 时才扫相邻列/行（数学精确，9 格降至 ~3.3 格）
+    const maxReach = self.isCavalry
+      ? Math.max(cavalryAllyRadius, cavalryEnemyRadius)
+      : Math.max(infantryAllyRadius, (cavalryAllyRadius + infantryAllyRadius) * 0.5);
+    const localX = self.x + SpatialSeparationGrid.ORIGIN_OFFSET - baseCx * SpatialSeparationGrid.CELL_SIZE;
+    const localZ = self.z + SpatialSeparationGrid.ORIGIN_OFFSET - baseCz * SpatialSeparationGrid.CELL_SIZE;
+    const minCx = localX < maxReach && baseCx > 0 ? baseCx - 1 : baseCx;
+    const maxCx =
+      SpatialSeparationGrid.CELL_SIZE - localX < maxReach && baseCx < SpatialSeparationGrid.GRID_DIM - 1
+        ? baseCx + 1
+        : baseCx;
+    const minCz = localZ < maxReach && baseCz > 0 ? baseCz - 1 : baseCz;
+    const maxCz =
+      SpatialSeparationGrid.CELL_SIZE - localZ < maxReach && baseCz < SpatialSeparationGrid.GRID_DIM - 1
+        ? baseCz + 1
+        : baseCz;
 
     const selfMass = self.mass ?? (self.isCavalry ? 355 : 78);
     const selfVx = self.vx ?? 0;
     const selfVz = self.vz ?? 0;
+    const selfSq = self.squadIndex;
 
     let fx = 0;
     let fz = 0;
@@ -357,15 +371,24 @@ export class SpatialSeparationGrid {
           if (!other.alive || isSelf) continue;
 
           const sameFaction = other.faction === self.faction;
+          const diffFriendlySquad =
+            sameFaction &&
+            selfSq !== undefined &&
+            other.squadIndex !== undefined &&
+            selfSq !== other.squadIndex;
+
           let minDist: number;
           if (self.isCavalry && other.isCavalry) {
             minDist = sameFaction ? cavalryAllyRadius : cavalryEnemyRadius;
+            if (diffFriendlySquad) minDist *= 0.72;
           } else if (self.isCavalry || other.isCavalry) {
             minDist = sameFaction
               ? (cavalryAllyRadius + infantryAllyRadius) * 0.5
               : (cavalryEnemyRadius + infantryEnemyRadius) * 0.5;
+            if (diffFriendlySquad) minDist *= 0.68;
           } else {
             minDist = sameFaction ? infantryAllyRadius : infantryEnemyRadius;
+            if (diffFriendlySquad) minDist *= 0.68;
           }
 
           const dx = self.x - other.x;
@@ -380,8 +403,9 @@ export class SpatialSeparationGrid {
 
           if (distSq < 0.0004) {
             const hash = selfBeforeOther ? 1 : -1;
-            fx += hash * 1.45;
-            fz += -hash * 0.85;
+            const scale = diffFriendlySquad ? 0.85 : 1.0;
+            fx += hash * 1.45 * scale;
+            fz += -hash * 0.85 * scale;
             if (++checkedNeighbors >= MAX_NEIGHBORS) break;
             continue;
           }
@@ -395,28 +419,60 @@ export class SpatialSeparationGrid {
           const otherMass = other.mass ?? (other.isCavalry ? 355 : 78);
           const massShare = clamp((2 * otherMass) / Math.max(1, selfMass + otherMass), 0.34, 1.82);
 
-          let weight = (sameFaction ? 2.65 : self.inMelee ? 1.55 : 2.15) * massShare;
-          if (self.isCavalry && !other.isCavalry && !sameFaction) {
-            weight *= 0.85;
-          }
-
-          fx += nx * overlap * weight;
-          fz += nz * overlap * weight;
-
-          // 法向相对逼近速度阻尼（防止重步/骑兵高速穿模重叠）
           const otherVx = other.vx ?? 0;
           const otherVz = other.vz ?? 0;
-          const relDot = (selfVx - otherVx) * nx + (selfVz - otherVz) * nz;
-          if (relDot < -0.05) {
-            const dampImpulse = Math.min(1.45, -relDot * 0.24 * clamp(massShare, 0.5, 1.45));
-            fx += nx * dampImpulse;
-            fz += nz * dampImpulse;
-          }
+          const rvx = selfVx - otherVx;
+          const rvz = selfVz - otherVz;
+          const relDot = rvx * nx + rvz * nz;
 
-          if (overlap > 0.35 && (sameFaction || otherMass > selfMass * 1.12)) {
-            const sign = selfBeforeOther ? 1 : -1;
-            fx += -nz * overlap * 0.42 * sign;
-            fz += nx * overlap * 0.42 * sign;
+          if (diffFriendlySquad) {
+            // 不同友军方阵交错/穿插：降低迎面硬堵法向推力，施加大角度对称切向流过力，防止军团卡死
+            const normalWeight = (self.inMelee ? 0.85 : 1.05) * massShare;
+            fx += nx * overlap * normalWeight;
+            fz += nz * overlap * normalWeight;
+
+            if (relDot < -0.08) {
+              const dampImpulse = Math.min(0.42, -relDot * 0.08 * clamp(massShare, 0.5, 1.35));
+              fx += nx * dampImpulse;
+              fz += nz * dampImpulse;
+            }
+
+            if (overlap > 0.04) {
+              const tx = -nz;
+              const tz = nx;
+              // 对称切向判定：n_B = -n_A 且 rv_B = -rv_A，故 t_B·rv_B === t_A·rv_A，
+              // 双方取相同 slipSign 即可确保彼此向精确相反的切向方向错身让道
+              const relTan = tx * rvx + tz * rvz;
+              const slipSign = relTan >= -0.04 ? 1 : -1;
+              const approachBoost = relDot < 0 ? Math.min(0.72, -relDot * 0.3) : 0;
+              const slipMag = (0.78 + approachBoost) * overlap;
+              fx += tx * slipMag * slipSign;
+              fz += tz * slipMag * slipSign;
+            }
+          } else {
+            let weight = (sameFaction ? 2.65 : self.inMelee ? 1.55 : 2.15) * massShare;
+            if (self.isCavalry && !other.isCavalry && !sameFaction) {
+              weight *= 0.85;
+            }
+
+            fx += nx * overlap * weight;
+            fz += nz * overlap * weight;
+
+            // 法向相对逼近速度阻尼（防止重步/骑兵高速穿模重叠）
+            if (relDot < -0.05) {
+              const dampImpulse = Math.min(1.45, -relDot * 0.24 * clamp(massShare, 0.5, 1.45));
+              fx += nx * dampImpulse;
+              fz += nz * dampImpulse;
+            }
+
+            if (overlap > 0.35 && (sameFaction || otherMass > selfMass * 1.12)) {
+              const tx = -nz;
+              const tz = nx;
+              const relTan = tx * rvx + tz * rvz;
+              const sign = relTan >= -0.04 ? 1 : -1;
+              fx += tx * overlap * 0.48 * sign;
+              fz += tz * overlap * 0.48 * sign;
+            }
           }
 
           if (++checkedNeighbors >= MAX_NEIGHBORS) break;
@@ -426,10 +482,10 @@ export class SpatialSeparationGrid {
       if (checkedNeighbors >= MAX_NEIGHBORS) break;
     }
 
-    const mag = hypot(fx, fz);
     const MAX_FORCE = 4.4;
-    if (mag > MAX_FORCE && mag > 1e-4) {
-      const s = MAX_FORCE / mag;
+    const magSq = fx * fx + fz * fz;
+    if (magSq > MAX_FORCE * MAX_FORCE) {
+      const s = MAX_FORCE / Math.sqrt(magSq);
       fx *= s;
       fz *= s;
     }
@@ -708,7 +764,9 @@ export function resolvePalisadeCollisionInto(
   // 3. 步骑双坡度硬红线：步兵 > 24° (0.445)、骑兵 > 20° (0.364) 严禁翻越；
   //    推挤只允许沿等高或下坡方向滑出，严禁借推挤翻越硬不可通行崖壁。
   const nextSlope = fastSampleSlope(out.x, out.z);
+  let slopeAdjusted = false;
   if (nextSlope > maxSlope) {
+    slopeAdjusted = true;
     clampToWorldInto(prevX, prevZ, _collisionPrevSafe);
     const prevSlope = fastSampleSlope(_collisionPrevSafe.x, _collisionPrevSafe.z);
     const prevH = sampleTerrainHeight(_collisionPrevSafe.x, _collisionPrevSafe.z);
@@ -780,8 +838,8 @@ export function resolvePalisadeCollisionInto(
     }
   }
 
-  // 4. 终检防落水：优先回退上一安全坐标
-  if (isDeepWater(out.x, out.z)) {
+  // 4. 终检防落水：仅在坡度修正改动过坐标时复检（避免每步 7,000 次冗余河道采样）
+  if (slopeAdjusted && isDeepWater(out.x, out.z)) {
     if (!isDeepWater(prevX, prevZ)) {
       clampToWorldInto(prevX, prevZ, out);
     } else {
@@ -1519,6 +1577,14 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
   if (p.customCols != null && p.command !== 'WITHDRAW') {
     maxCols = clamp(Math.round(p.customCols), 4, Math.min(p.count, 40));
     crescentCurve = 0;
+  } else if (
+    p.count > 60 &&
+    (p.command === 'MOVE' || p.command === 'ATTACK') &&
+    isInRiverFord(p.centerX, p.centerZ)
+  ) {
+    // 大军涉渡浅滩时自动束阵过河，防止超宽方阵边缘卡在深水河岸
+    maxCols = Math.min(maxCols, isCavalryUnit(p.unitType) ? 8 : 12);
+    crescentCurve = 0;
   }
 
   maxCols = Math.max(1, maxCols | 0);
@@ -1595,12 +1661,158 @@ function sortSquadIndicesByAxis(
   return indices;
 }
 
+interface SquadFootprint {
+  width: number;
+  depth: number;
+}
+
+export function estimateSquadFootprint(unitType: UnitType | undefined, count?: number): SquadFootprint {
+  const isCav = unitType ? isCavalryUnit(unitType) : false;
+  const effCount = Math.max(1, count ?? (isCav ? 40 : 60));
+  const isGrand = effCount > 180;
+
+  if (isCav) {
+    const baseCol = effCount > 30 ? 2.15 : 2.45;
+    const baseRow = effCount > 30 ? 2.55 : 2.95;
+    const cols =
+      effCount > 30
+        ? clamp(Math.round(Math.sqrt(effCount * 2.4)), 10, isGrand ? 20 : 15)
+        : effCount >= 14
+          ? 8
+          : Math.min(7, effCount);
+    const rows = Math.ceil(effCount / Math.max(1, cols));
+    return {
+      width: Math.max(8.5, (cols - 1) * baseCol + 2.2),
+      depth: Math.max(6.5, (rows - 1) * baseRow + 2.4),
+    };
+  }
+
+  const isRanged = unitType === 'ming_matchlock' || unitType === 'laterjin_archer';
+  const baseCol = isRanged ? (effCount > 35 ? 1.43 : 1.84) : effCount > 35 ? 1.26 : 1.48;
+  const baseRow = isRanged ? (effCount > 35 ? 1.45 : 1.72) : effCount > 35 ? 1.3 : 1.48;
+  const cols =
+    effCount > 35
+      ? clamp(Math.round(Math.sqrt(effCount * 3.2)), 14, isGrand ? 30 : 22)
+      : Math.min(9, effCount);
+  const rows = Math.ceil(effCount / Math.max(1, cols));
+  return {
+    width: Math.max(8.0, (cols - 1) * baseCol + 1.6),
+    depth: Math.max(5.5, (rows - 1) * baseRow + 1.6),
+  };
+}
+
+/**
+ * 落点去重叠求解器：保证多营目标点在经过地形吸附（nudgeToSafeTerrain）后仍保持安全间距，不发生目标点叠合。
+ */
+function deoverlapSquadTargets(
+  targets: SquadMoveTarget[],
+  unitTypes: readonly UnitType[] | undefined,
+  squadCounts: readonly number[] | undefined,
+  rightX: number,
+  rightZ: number,
+  fwdX: number,
+  fwdZ: number,
+  fwdMargin = 2.0,
+): void {
+  const n = targets.length;
+  if (n <= 1) return;
+
+  const footprints: SquadFootprint[] = new Array(n);
+  const isCavs: boolean[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const ut = unitTypes?.[i];
+    isCavs[i] = ut ? isCavalryUnit(ut) : false;
+    footprints[i] = estimateSquadFootprint(ut, squadCounts?.[i]);
+  }
+
+  const latMargin = 2.4;
+  for (let iter = 0; iter < 6; iter++) {
+    let anyMoved = false;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const ti = targets[i];
+        const tj = targets[j];
+        const dx = tj.x - ti.x;
+        const dz = tj.z - ti.z;
+
+        const minLat = Math.min(44, (footprints[i].width + footprints[j].width) * 0.5 + latMargin);
+        const minFwd = Math.min(28, (footprints[i].depth + footprints[j].depth) * 0.5 + fwdMargin);
+
+        const latProj = dx * rightX + dz * rightZ;
+        const fwdProj = dx * fwdX + dz * fwdZ;
+        const normLat = latProj / minLat;
+        const normFwd = fwdProj / minFwd;
+        const ellipSq = normLat * normLat + normFwd * normFwd;
+        if (ellipSq >= 0.98) continue;
+
+        let pushX: number;
+        let pushZ: number;
+        if (ellipSq < 1e-4) {
+          // 完全重合时沿阵面横向（或轻微纵深错开）推开
+          const side = ((i + j) & 1) === 0 ? 1 : -1;
+          pushX = rightX * minLat * 0.52 * side;
+          pushZ = rightZ * minLat * 0.52 * side;
+        } else {
+          const ellipDist = Math.sqrt(ellipSq);
+          const scale = (1.02 - ellipDist) / ellipDist;
+          const dLat = latProj * scale * 0.52;
+          const dFwd = fwdProj * scale * 0.52;
+          pushX = rightX * dLat + fwdX * dFwd;
+          pushZ = rightZ * dLat + fwdZ * dFwd;
+        }
+
+        const candIx = ti.x - pushX;
+        const candIz = ti.z - pushZ;
+        const candJx = tj.x + pushX;
+        const candJz = tj.z + pushZ;
+
+        const validI = isTraversableTarget(candIx, candIz, isCavs[i]) && !isBlockedByPalisade(candIx, candIz, 0.8);
+        const validJ = isTraversableTarget(candJx, candJz, isCavs[j]) && !isBlockedByPalisade(candJx, candJz, 0.8);
+
+        if (validI && validJ) {
+          ti.x = candIx;
+          ti.z = candIz;
+          tj.x = candJx;
+          tj.z = candJz;
+          anyMoved = true;
+        } else if (validI) {
+          ti.x = candIx - pushX * 0.5;
+          ti.z = candIz - pushZ * 0.5;
+          if (!isTraversableTarget(ti.x, ti.z, isCavs[i]) || isBlockedByPalisade(ti.x, ti.z, 0.8)) {
+            ti.x = candIx;
+            ti.z = candIz;
+          }
+          anyMoved = true;
+        } else if (validJ) {
+          tj.x = candJx + pushX * 0.5;
+          tj.z = candJz + pushZ * 0.5;
+          if (!isTraversableTarget(tj.x, tj.z, isCavs[j]) || isBlockedByPalisade(tj.x, tj.z, 0.8)) {
+            tj.x = candJx;
+            tj.z = candJz;
+          }
+          anyMoved = true;
+        } else {
+          // 两侧直接外推受地形限制时，尝试沿切向或安全邻域散开以摆脱叠合
+          const safeJ = nudgeToSafeTerrain(tj.x + pushX * 1.4, tj.z + pushZ * 1.4, 1.0, isCavs[j]);
+          if (hypot(safeJ.x - ti.x, safeJ.z - ti.z) > hypot(dx, dz) + 0.6) {
+            tj.x = safeJ.x;
+            tj.z = safeJ.z;
+            anyMoved = true;
+          }
+        }
+      }
+    }
+    if (!anyMoved) break;
+  }
+}
+
 export function computeMultiSquadTargets(
   squadCenters: readonly Vec2[],
   destX: number,
   destZ: number,
   explicitFacing?: number,
   unitTypes?: readonly UnitType[],
+  squadCounts?: readonly number[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1632,24 +1844,163 @@ export function computeMultiSquadTargets(
     return [{ x: singleSafe.x, z: singleSafe.z, facing }];
   }
 
+  const fwdX = Math.sin(facing);
+  const fwdZ = Math.cos(facing);
   const rightX = Math.cos(facing);
   const rightZ = -Math.sin(facing);
-  const orderIndices = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);
-  const lateralStep = isOnWithdrawalPath(safeDest.x, safeDest.z) ? 10.5 : 15.0;
+  const gapMargin = isOnWithdrawalPath(safeDest.x, safeDest.z) ? 2.6 : 4.2;
+
+  const footprints: SquadFootprint[] = new Array(n);
+  let totalSingleRowWidth = 0;
+  for (let i = 0; i < n; i++) {
+    footprints[i] = estimateSquadFootprint(unitTypes?.[i], squadCounts?.[i]);
+    totalSingleRowWidth += footprints[i].width + (i > 0 ? gapMargin : 0);
+  }
 
   const results = new Array<SquadMoveTarget>(n);
-  for (let slot = 0; slot < n; slot++) {
-    const origIdx = orderIndices[slot];
-    const isCav = unitTypes ? isCavalryUnit(unitTypes[origIdx]) : false;
-    const offset = (slot - (n - 1) * 0.5) * lateralStep;
-    const safe = nudgeToSafeTerrain(
-      safeDest.x + rightX * offset,
-      safeDest.z + rightZ * offset,
-      1.0,
-      isCav,
-    );
-    results[origIdx] = { x: safe.x, z: safe.z, facing };
+  const placeRow = (rowIndices: number[], fwdOffset: number): number => {
+    const subCenters = rowIndices.map((idx) => squadCenters[idx]);
+    const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
+    const ordered = localOrder.map((li) => rowIndices[li]);
+    const cnt = ordered.length;
+    const offsets = new Array<number>(cnt);
+    offsets[0] = 0;
+    for (let s = 1; s < cnt; s++) {
+      const prevFp = footprints[ordered[s - 1]];
+      const curFp = footprints[ordered[s]];
+      const step = Math.max(
+        isOnWithdrawalPath(safeDest.x, safeDest.z) ? 10.5 : 14.0,
+        (prevFp.width + curFp.width) * 0.5 + gapMargin,
+      );
+      offsets[s] = offsets[s - 1] + step;
+    }
+    const midOff = cnt > 0 ? offsets[cnt - 1] * 0.5 : 0;
+    for (let s = 0; s < cnt; s++) {
+      const origIdx = ordered[s];
+      const isCav = unitTypes ? isCavalryUnit(unitTypes[origIdx]) : false;
+      const lat = offsets[s] - midOff;
+      const safe = nudgeToSafeTerrain(
+        safeDest.x + rightX * lat + fwdX * fwdOffset,
+        safeDest.z + rightZ * lat + fwdZ * fwdOffset,
+        1.0,
+        isCav,
+      );
+      results[origIdx] = { x: safe.x, z: safe.z, facing };
+    }
+    if (cnt === 0) return 0;
+    const edgeHalf = Math.max(footprints[ordered[0]].width, footprints[ordered[cnt - 1]].width) * 0.5;
+    return midOff + edgeHalf;
+  };
+
+  // 混编单点行军维持轻度纵深（依据 1619 审校 §3.1 D：火铳相对前排退后 >=8m、骑兵居外翼偏后 >=6m，不压成一字平排）
+  let usedMixedDepth = false;
+  if (unitTypes && unitTypes.length === n) {
+    const meleeRow: number[] = [];
+    const rangedRow: number[] = [];
+    const cavIndices: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const ut = unitTypes[i];
+      if (isCavalryUnit(ut)) cavIndices.push(i);
+      else if (ut === 'ming_matchlock' || ut === 'laterjin_archer') rangedRow.push(i);
+      else meleeRow.push(i);
+    }
+    const roleGroups =
+      (meleeRow.length > 0 ? 1 : 0) +
+      (rangedRow.length > 0 ? 1 : 0) +
+      (cavIndices.length > 0 ? 1 : 0);
+
+    if (roleGroups >= 2) {
+      usedMixedDepth = true;
+      let frontMaxDepth = 6.5;
+      let rangedMaxDepth = 6.5;
+      for (const idx of meleeRow) frontMaxDepth = Math.max(frontMaxDepth, footprints[idx].depth);
+      for (const idx of rangedRow) rangedMaxDepth = Math.max(rangedMaxDepth, footprints[idx].depth);
+
+      let infHalfSpan = 9.0;
+      if (meleeRow.length > 0) {
+        infHalfSpan = Math.max(infHalfSpan, placeRow(meleeRow, 0));
+      }
+      if (rangedRow.length > 0) {
+        const rangedFwdOff =
+          meleeRow.length > 0 ? -Math.max(8.0, (frontMaxDepth + rangedMaxDepth) * 0.5 + 2.4) : 0;
+        infHalfSpan = Math.max(infHalfSpan, placeRow(rangedRow, rangedFwdOff));
+      }
+      if (cavIndices.length > 0) {
+        const subCenters = cavIndices.map((idx) => squadCenters[idx]);
+        const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
+        const orderedCav = localOrder.map((li) => cavIndices[li]);
+        const cCount = orderedCav.length;
+        const hasInf = meleeRow.length > 0 || rangedRow.length > 0;
+        const cavFwdOff = hasInf ? -Math.max(6.0, frontMaxDepth * 0.5 + 2.0) : 0;
+        let maxCavW = 10.0;
+        for (const ci of orderedCav) maxCavW = Math.max(maxCavW, footprints[ci].width);
+        const wingStart = infHalfSpan + maxCavW * 0.5 + gapMargin;
+        const wingStep = Math.max(12.0, maxCavW + gapMargin);
+        if (cCount === 1) {
+          const idx = orderedCav[0];
+          const sideDot =
+            (squadCenters[idx].x - avgX) * rightX + (squadCenters[idx].z - avgZ) * rightZ;
+          const lat = sideDot < 0 ? -wingStart : wingStart;
+          const safe = nudgeToSafeTerrain(
+            safeDest.x + rightX * lat + fwdX * cavFwdOff,
+            safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
+            1.0,
+            true,
+          );
+          results[idx] = { x: safe.x, z: safe.z, facing };
+        } else {
+          const leftCount = cCount >> 1;
+          for (let i = 0; i < leftCount; i++) {
+            const lat = -(wingStart + (leftCount - 1 - i) * wingStep);
+            const safe = nudgeToSafeTerrain(
+              safeDest.x + rightX * lat + fwdX * cavFwdOff,
+              safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
+              1.0,
+              true,
+            );
+            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+          }
+          for (let i = leftCount; i < cCount; i++) {
+            const lat = wingStart + (i - leftCount) * wingStep;
+            const safe = nudgeToSafeTerrain(
+              safeDest.x + rightX * lat + fwdX * cavFwdOff,
+              safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
+              1.0,
+              true,
+            );
+            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+          }
+        }
+      }
+    }
   }
+
+  // 大军团（>=5 营且单排展开超过 130m 的同兵种编组）自动分前后两梯队，避免两侧撞崖或被河岸挤回叠成一团
+  if (!usedMixedDepth && n >= 5 && totalSingleRowWidth > 130) {
+    const frontRow: number[] = [];
+    const rearRow: number[] = [];
+    const allOrd = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, fwdX, fwdZ);
+    const split = Math.ceil(n * 0.5);
+    for (let i = 0; i < n; i++) {
+      if (i < n - split) rearRow.push(allOrd[i]);
+      else frontRow.push(allOrd[i]);
+    }
+
+    let frontMaxDepth = 8;
+    let rearMaxDepth = 8;
+    for (const idx of frontRow) frontMaxDepth = Math.max(frontMaxDepth, footprints[idx].depth);
+    for (const idx of rearRow) rearMaxDepth = Math.max(rearMaxDepth, footprints[idx].depth);
+    const rowGap = (frontMaxDepth + rearMaxDepth) * 0.5 + 5.2;
+
+    placeRow(frontRow, rowGap * 0.45);
+    placeRow(rearRow, -rowGap * 0.55);
+  } else if (!usedMixedDepth) {
+    const allIndices = new Array<number>(n);
+    for (let i = 0; i < n; i++) allIndices[i] = i;
+    placeRow(allIndices, 0);
+  }
+
+  deoverlapSquadTargets(results, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.2);
   return results;
 }
 
@@ -1659,6 +2010,7 @@ export function computePreserveFormationTargets(
   destZ: number,
   explicitFacing?: number,
   unitTypes?: readonly UnitType[],
+  squadCounts?: readonly number[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1698,15 +2050,22 @@ export function computePreserveFormationTargets(
     const safe = nudgeToSafeTerrain(safeDest.x + offX, safeDest.z + offZ, 1.0, isCav);
     results[i] = { x: safe.x, z: safe.z, facing };
   }
+  const fwdX = Math.sin(facing);
+  const fwdZ = Math.cos(facing);
+  const rightX = Math.cos(facing);
+  const rightZ = -Math.sin(facing);
+  if (squadCounts && squadCounts.length === n) {
+    deoverlapSquadTargets(results, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 1.8);
+  }
   return results;
 }
 
 /**
  * 多营右键拖拽拉阵型线解算器（四层明末步骑协同自动分层，依据 ADR-042 & docs/design/明末1619军阵排布与战法设计方案.md）：
  * - 第 1 线：藤牌刀盾（0m 前沿抗箭盾墙）
- * - 第 2 线：步营长枪 / 后金重步（-6.0m 跨盾拒马/支撑）
- * - 第 3 线：火绳鸟铳 / 后金弓步（-14.0m 隔盾三段击 / 抛射）
- * - 第 4 线：左右外翼偏后骑兵（-15.0m 外翼护肩，单骑按点积就近分翼，严禁超前步阵）
+ * - 第 2 线：步营长枪 / 后金重步（动态纵深 ≥6.0m 跨盾拒马/支撑）
+ * - 第 3 线：火绳鸟铳 / 后金弓步（动态纵深 ≥14.0m 隔盾三段击 / 抛射）
+ * - 第 4 线：左右外翼偏后骑兵（动态纵深 ≥15.0m 外翼护肩，单骑按点积就近分翼，严禁超前步阵）
  */
 export function computeLineFormationTargets(
   squadCenters: readonly Vec2[],
@@ -1714,6 +2073,7 @@ export function computeLineFormationTargets(
   lineEnd: Vec2,
   singleUnitSpacing = 1.38,
   unitTypes?: readonly UnitType[],
+  squadCounts?: readonly number[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1727,7 +2087,14 @@ export function computeLineFormationTargets(
   const lz = endClamped.z - startClamped.z;
   const lineLen = hypot(lx, lz);
   if (lineLen < 2.5) {
-    return computeMultiSquadTargets(squadCenters, endClamped.x, endClamped.z, undefined, unitTypes);
+    return computeMultiSquadTargets(
+      squadCenters,
+      endClamped.x,
+      endClamped.z,
+      undefined,
+      unitTypes,
+      squadCounts,
+    );
   }
 
   let avgX = 0;
@@ -1768,6 +2135,17 @@ export function computeLineFormationTargets(
     return [{ x: safeMid.x, z: safeMid.z, facing, customCols: cols }];
   }
 
+  const hasDynamicCounts = Boolean(squadCounts && squadCounts.length === n);
+  const footprints: SquadFootprint[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    footprints[i] = estimateSquadFootprint(unitTypes?.[i], squadCounts?.[i]);
+  }
+  const maxDepthOf = (indices: readonly number[]): number => {
+    let m = 0;
+    for (const idx of indices) m = Math.max(m, footprints[idx].depth);
+    return m;
+  };
+
   if (unitTypes && unitTypes.length === n) {
     const shieldIndices: number[] = [];
     const spearMeleeIndices: number[] = [];
@@ -1795,13 +2173,33 @@ export function computeLineFormationTargets(
       };
 
       let infHalfSpan = 9.0;
-      const placeInfantryRow = (indices: number[], fwdOff: number, spanScale: number, minStep: number): void => {
+      const placeInfantryRow = (
+        indices: number[],
+        fwdOff: number,
+        spanScale: number,
+        minStep: number,
+      ): void => {
         const ordered = sortBucket(indices);
         const cnt = ordered.length;
-        const step = cnt > 1 ? Math.max(minStep, (lineLen * spanScale) / cnt) : 0;
-        infHalfSpan = Math.max(infHalfSpan, ((cnt - 1) * step) * 0.5 + 4.0);
+        const offsets = new Array<number>(cnt);
+        offsets[0] = 0;
+        const baseUniformStep = cnt > 1 ? Math.max(minStep, (lineLen * spanScale) / cnt) : 0;
+        for (let slot = 1; slot < cnt; slot++) {
+          const prevFp = footprints[ordered[slot - 1]];
+          const curFp = footprints[ordered[slot]];
+          const dynStep = hasDynamicCounts
+            ? Math.max(baseUniformStep, (prevFp.width + curFp.width) * 0.5 + 3.2)
+            : baseUniformStep;
+          offsets[slot] = offsets[slot - 1] + dynStep;
+        }
+        const halfTotal = cnt > 0 ? offsets[cnt - 1] * 0.5 : 0;
+        const edgeHalfW =
+          cnt > 0
+            ? Math.max(footprints[ordered[0]].width, footprints[ordered[cnt - 1]].width) * 0.5
+            : 4.0;
+        infHalfSpan = Math.max(infHalfSpan, halfTotal + (hasDynamicCounts ? edgeHalfW : 4.0));
         for (let slot = 0; slot < cnt; slot++) {
-          const offset = (slot - (cnt - 1) * 0.5) * step;
+          const offset = offsets[slot] - halfTotal;
           const safe = nudgeToSafeTerrain(
             midX + rightX * offset + fwdX * fwdOff,
             midZ + rightZ * offset + fwdZ * fwdOff,
@@ -1811,21 +2209,34 @@ export function computeLineFormationTargets(
         }
       };
 
+      const shieldDepth = maxDepthOf(shieldIndices);
+      const spearDepth = maxDepthOf(spearMeleeIndices);
+      const rangedDepth = maxDepthOf(rangedIndices);
+
       if (shieldIndices.length > 0) {
         placeInfantryRow(shieldIndices, 0, 0.85, 12.0);
       }
 
+      const sFwdOff =
+        shieldIndices.length > 0
+          ? hasDynamicCounts
+            ? -Math.max(6.0, (shieldDepth + spearDepth) * 0.5 + 2.8)
+            : -6.0
+          : 0;
       if (spearMeleeIndices.length > 0) {
-        const sFwdOff = shieldIndices.length > 0 ? -6.0 : 0;
         placeInfantryRow(spearMeleeIndices, sFwdOff, 0.9, 12.0);
       }
 
       if (rangedIndices.length > 0) {
         const rFwdOff =
           shieldIndices.length > 0 && spearMeleeIndices.length > 0
-            ? -14.0
+            ? hasDynamicCounts
+              ? sFwdOff - Math.max(8.0, (spearDepth + rangedDepth) * 0.5 + 3.2)
+              : -14.0
             : shieldIndices.length > 0 || spearMeleeIndices.length > 0
-              ? -11.0
+              ? hasDynamicCounts
+                ? -Math.max(11.0, (Math.max(shieldDepth, spearDepth) + rangedDepth) * 0.5 + 3.4)
+                : -11.0
               : 0;
         placeInfantryRow(rangedIndices, rFwdOff, 0.68, 11.5);
       }
@@ -1835,8 +2246,18 @@ export function computeLineFormationTargets(
         const cCount = orderedCav.length;
         const hasMelee = shieldIndices.length > 0 || spearMeleeIndices.length > 0;
         const hasInf = hasMelee || rangedIndices.length > 0;
-        const cFwdOff = hasMelee ? -15.0 : hasInf ? -9.0 : 0;
-        const wingStart = infHalfSpan + 9.5;
+        const cFwdOff = hasMelee
+          ? hasDynamicCounts
+            ? Math.min(-15.0, sFwdOff - 7.5)
+            : -15.0
+          : hasInf
+            ? -9.0
+            : 0;
+        let maxCavW = 10.0;
+        for (const ci of orderedCav) maxCavW = Math.max(maxCavW, footprints[ci].width);
+        const wingStart = infHalfSpan + (hasDynamicCounts ? maxCavW * 0.5 + 4.8 : 9.5);
+        const wingStep = hasDynamicCounts ? Math.max(11.0, maxCavW + 3.6) : 11.0;
+
         if (cCount === 1) {
           const idx = orderedCav[0];
           const sideDot =
@@ -1853,7 +2274,7 @@ export function computeLineFormationTargets(
           const leftCount = cCount >> 1;
           const rightStart = leftCount;
           for (let i = 0; i < leftCount; i++) {
-            const offset = -(wingStart + (leftCount - 1 - i) * 11.0);
+            const offset = -(wingStart + (leftCount - 1 - i) * wingStep);
             const safe = nudgeToSafeTerrain(
               midX + rightX * offset + fwdX * cFwdOff,
               midZ + rightZ * offset + fwdZ * cFwdOff,
@@ -1864,7 +2285,7 @@ export function computeLineFormationTargets(
           }
           for (let i = rightStart; i < cCount; i++) {
             const wingIdx = i - rightStart;
-            const offset = wingStart + wingIdx * 11.0;
+            const offset = wingStart + wingIdx * wingStep;
             const safe = nudgeToSafeTerrain(
               midX + rightX * offset + fwdX * cFwdOff,
               midZ + rightZ * offset + fwdZ * cFwdOff,
@@ -1876,23 +2297,36 @@ export function computeLineFormationTargets(
         }
       }
 
+      if (hasDynamicCounts) {
+        deoverlapSquadTargets(results, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.0);
+      }
       return results;
     }
   }
 
   const orderIndices = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, rightX, rightZ);
-  const minSpan = (n - 1) * 11.5;
-  const span = Math.max((lineLen * (n - 1)) / n, minSpan);
-  const step = span / (n - 1);
+  const offsets = new Array<number>(n);
+  offsets[0] = 0;
+  const uniformStep = Math.max(11.5, lineLen / n);
+  for (let slot = 1; slot < n; slot++) {
+    const prevFp = footprints[orderIndices[slot - 1]];
+    const curFp = footprints[orderIndices[slot]];
+    const step = hasDynamicCounts
+      ? Math.max(uniformStep, (prevFp.width + curFp.width) * 0.5 + 3.2)
+      : uniformStep;
+    offsets[slot] = offsets[slot - 1] + step;
+  }
+  const halfSpan = offsets[n - 1] * 0.5;
 
   const results = new Array<SquadMoveTarget>(n);
   for (let slot = 0; slot < n; slot++) {
     const origIdx = orderIndices[slot];
     const isCav = unitTypes ? isCavalryUnit(unitTypes[origIdx]) : false;
-    const offset = (slot - (n - 1) * 0.5) * step;
+    const offset = offsets[slot] - halfSpan;
     const safe = nudgeToSafeTerrain(midX + rightX * offset, midZ + rightZ * offset, 1.0, isCav);
     results[origIdx] = { x: safe.x, z: safe.z, facing };
   }
+  deoverlapSquadTargets(results, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.0);
   return results;
 }
 
@@ -1904,10 +2338,13 @@ export function computeUnstuckNudgeInto(
   soldierIndex: number,
   outVec: Vec2,
 ): void {
-  if (stuckTimer > 0.65 && goalDist > 1.8) {
-    const sign = (soldierIndex & 1) === 0 ? 1 : -1;
-    outVec.x = -dirZ * 0.85 * sign;
-    outVec.z = dirX * 0.85 * sign;
+  if (stuckTimer > 0.55 && goalDist > 1.8) {
+    // 每 ~1.5s 交替侧滑方向，避免士兵持续顶向同一侧崖壁或人群死角
+    const phase = (stuckTimer * 0.65) | 0;
+    const sign = ((soldierIndex + phase) & 1) === 0 ? 1 : -1;
+    const amp = clamp(0.82 + (stuckTimer - 0.55) * 0.35, 0.82, 1.32);
+    outVec.x = -dirZ * amp * sign;
+    outVec.z = dirX * amp * sign;
   } else {
     outVec.x = 0;
     outVec.z = 0;
