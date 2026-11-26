@@ -59,6 +59,7 @@ import {
   type SquadCommand,
   type UnitType,
 } from './shared/contracts';
+import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
 import {
   TutorialController,
@@ -282,13 +283,13 @@ class SarhuBattleApp {
     // 2. 场景、天光、IBL、高度雾与后期管线
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#b5c0ca');
-    this.scene.fog = new THREE.FogExp2(0xb5c0ca, 0.002);
+    this.scene.fog = new THREE.FogExp2(0xb5c0ca, 0.00085);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
       Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
-      0.4,
-      900,
+      0.6,
+      1450,
     );
 
     this.skyHandle = createEnhancedEarlySpringSky(MORNING_SUN_DIR);
@@ -315,12 +316,12 @@ class SarhuBattleApp {
     this.sunLight.castShadow = this.tier !== 'smooth';
     const initShadowRes = this.tier === 'ultra' ? 2048 : 1024;
     this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
-    this.sunLight.shadow.camera.left = -70;
-    this.sunLight.shadow.camera.right = 70;
-    this.sunLight.shadow.camera.top = 70;
-    this.sunLight.shadow.camera.bottom = -70;
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 420;
+    this.sunLight.shadow.camera.left = -120;
+    this.sunLight.shadow.camera.right = 120;
+    this.sunLight.shadow.camera.top = 120;
+    this.sunLight.shadow.camera.bottom = -120;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 920;
     this.sunLight.shadow.bias = -0.00035;
     this.sunLight.shadow.normalBias = 0.035;
     this.scene.add(this.sunLight);
@@ -544,13 +545,23 @@ class SarhuBattleApp {
         if (this.briefingOpen) return;
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
-        this.simClient.issueMove(wx, wz, undefined, {
+        const res = resolveOrderPoint(wx, wz, this.selectedHasCavalry());
+        this.simClient.issueMove(res.point.x, res.point.z, undefined, {
           appendWaypoint,
           preserveFormation: this.lockFormationMode,
         });
-        this.vfx.spawnCommandPulse(wx, wz, 'move');
+        if (res.truncated) {
+          this.vfx.spawnCommandPulse(res.rawPoint.x, res.rawPoint.z, 'blocked');
+          this.hud.showToast('目标点为峭壁或深水不可通行，已吸附至最近可通行区', 'warn');
+        }
+        this.vfx.spawnCommandPulse(res.point.x, res.point.z, 'move');
         if (hadSel) this.tutorial.notifyAction('move_order');
         this.refreshHudNow();
+      },
+      onMinimapLandmark: (wx, wz, dist) => {
+        this.exitInspectIfActive();
+        this.cameraCtrl.focusWorld(wx, wz, getScenarioConfig(this.scenario).cameraBounds, dist);
+        this.tutorial.notifyAction('camera_move');
       },
       onSkipFinale: () => {
         this.finaleCinematicTimer = 0;
@@ -644,7 +655,22 @@ class SarhuBattleApp {
         if (this.simClient.getMetaState().paused) this.renderDirty = true;
       },
       onFormationPreview: (active, start, end, facing, depthM) => {
-        this.vfx.setFormationPreview(active, start, end, facing, depthM);
+        if (!active) {
+          this.vfx.setFormationPreview(false, start, end, facing, depthM, null);
+          return;
+        }
+        const resolved = resolveOrderLine(start, end, this.selectedHasCavalry());
+        const blockedTail = resolved.truncated
+          ? { from: resolved.validEnd, to: resolved.rawEnd }
+          : null;
+        this.vfx.setFormationPreview(
+          true,
+          resolved.validStart,
+          resolved.validEnd,
+          facing,
+          depthM,
+          blockedTail,
+        );
       },
       onOrbitDrag: (dx, dy) => {
         const rot = this.cameraCtrl.applyOrbitDrag(dx, dy);
@@ -711,10 +737,15 @@ class SarhuBattleApp {
       onRightDragLine: (startWorld, endPt) => {
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
-        this.simClient.issueMoveLine(startWorld, endPt);
+        const resolved = resolveOrderLine(startWorld, endPt, this.selectedHasCavalry());
+        this.simClient.issueMoveLine(resolved.validStart, resolved.validEnd);
+        if (resolved.truncated) {
+          this.vfx.spawnCommandPulse(resolved.rawEnd.x, resolved.rawEnd.z, 'blocked');
+          this.hud.showToast('拉阵线触及不可通行区，已截断并吸附至可通行边界', 'warn');
+        }
         this.vfx.spawnCommandPulse(
-          (startWorld.x + endPt.x) * 0.5,
-          (startWorld.z + endPt.z) * 0.5,
+          (resolved.validStart.x + resolved.validEnd.x) * 0.5,
+          (resolved.validStart.z + resolved.validEnd.z) * 0.5,
           'move',
         );
         if (hadSel) this.tutorial.notifyAction('move_line');
@@ -731,11 +762,16 @@ class SarhuBattleApp {
       onRightClickMove: (pt, opts) => {
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
-        this.simClient.issueMove(pt.x, pt.z, undefined, {
+        const res = resolveOrderPoint(pt.x, pt.z, this.selectedHasCavalry());
+        this.simClient.issueMove(res.point.x, res.point.z, undefined, {
           appendWaypoint: opts.appendWaypoint,
           preserveFormation: opts.preserveFormation || this.lockFormationMode,
         });
-        this.vfx.spawnCommandPulse(pt.x, pt.z, 'move');
+        if (res.truncated) {
+          this.vfx.spawnCommandPulse(res.rawPoint.x, res.rawPoint.z, 'blocked');
+          this.hud.showToast('目标点为峭壁或深水不可通行，已吸附至最近可通行区', 'warn');
+        }
+        this.vfx.spawnCommandPulse(res.point.x, res.point.z, 'move');
         if (hadSel) this.tutorial.notifyAction('move_order');
         this.refreshHudNow();
       },
@@ -743,11 +779,15 @@ class SarhuBattleApp {
         this.setAttackMoveMode(false);
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
-        this.simClient.issueMove(pt.x, pt.z, undefined, {
+        const res = resolveOrderPoint(pt.x, pt.z, this.selectedHasCavalry());
+        this.simClient.issueMove(res.point.x, res.point.z, undefined, {
           attackMove: true,
           preserveFormation: this.lockFormationMode,
         });
-        this.vfx.spawnCommandPulse(pt.x, pt.z, 'attack');
+        if (res.truncated) {
+          this.vfx.spawnCommandPulse(res.rawPoint.x, res.rawPoint.z, 'blocked');
+        }
+        this.vfx.spawnCommandPulse(res.point.x, res.point.z, 'attack');
         if (hadSel) this.tutorial.notifyAction('move_order');
         this.refreshHudNow();
       },
@@ -930,6 +970,19 @@ class SarhuBattleApp {
       .getMetaState()
       .squads.some(
         (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
+      );
+  }
+
+  private selectedHasCavalry(): boolean {
+    return this.simClient
+      .getMetaState()
+      .squads.some(
+        (s) =>
+          s.selected &&
+          s.faction === 'ming' &&
+          s.isVanguardPlayer &&
+          s.aliveCount > 0 &&
+          s.isCavalry,
       );
   }
 

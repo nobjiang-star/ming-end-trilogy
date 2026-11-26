@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
+  CLIFF_ROCK_SLOPE,
+  SARHU_CORRIDOR_SEGMENTS,
   TACTICAL_FLAG,
   TRAINING_WORLD,
   WORLD,
@@ -10,6 +12,7 @@ import {
   sampleRiverSignedDist,
   sampleSnowMask,
   sampleTerrainHeight,
+  sampleTerrainSlope,
   type FormationShape,
   type OrderState,
   type PerformanceTier,
@@ -51,6 +54,7 @@ export interface HudCallbacks {
   onSetTier: (tier: PerformanceTier) => void;
   onMinimapNavigate: (worldX: number, worldZ: number) => void;
   onMinimapRightClick: (worldX: number, worldZ: number, appendWaypoint: boolean) => void;
+  onMinimapLandmark: (worldX: number, worldZ: number, dist: number) => void;
   onSkipFinale: () => void;
 }
 
@@ -301,6 +305,7 @@ export class HudController {
   private readonly elPlayerLocale: HTMLElement;
   private readonly elMinimapTitle: HTMLElement;
   private readonly elMinimapScale: HTMLElement;
+  private readonly elMinimapLandmarks: HTMLElement;
   private readonly elLegendMingLabel: HTMLElement;
   private readonly elLegendAlly: HTMLElement;
   private readonly elLegendJinLabel: HTMLElement;
@@ -519,12 +524,13 @@ export class HudController {
         <span class="corner-ornament br"></span>
         <div class="minimap-head">
           <span class="minimap-title" data-el="minimap-title">萨尔浒—界藩舆图</span>
-          <span data-el="minimap-scale">360m · 北↑</span>
+          <span data-el="minimap-scale">960m · 北↑</span>
         </div>
         <div class="minimap-canvas-wrap">
           <canvas class="minimap-canvas" width="220" height="220" data-el="minimap"></canvas>
           <span class="minimap-compass">北</span>
         </div>
+        <div class="minimap-landmarks" data-el="minimap-landmarks" aria-label="关键地标快捷切镜"></div>
         <div class="minimap-legend">
           <span class="legend-item"><span class="legend-swatch ming"></span><span data-el="legend-ming-label">先锋</span></span>
           <span class="legend-item" data-el="legend-ally"><span class="legend-swatch ally"></span>友军</span>
@@ -642,6 +648,7 @@ export class HudController {
     this.elPlayerLocale = this.q('[data-el="player-locale"]');
     this.elMinimapTitle = this.q('[data-el="minimap-title"]');
     this.elMinimapScale = this.q('[data-el="minimap-scale"]');
+    this.elMinimapLandmarks = this.q('[data-el="minimap-landmarks"]');
     this.elLegendMingLabel = this.q('[data-el="legend-ming-label"]');
     this.elLegendAlly = this.q('[data-el="legend-ally"]');
     this.elLegendJinLabel = this.q('[data-el="legend-jin-label"]');
@@ -730,37 +737,46 @@ export class HudController {
           }
         } else {
           const h = sampleTerrainHeight(wx, wz);
-          const hx = sampleTerrainHeight(wx + 2.4, wz) - sampleTerrainHeight(wx - 2.4, wz);
-          const hz = sampleTerrainHeight(wx, wz + 2.4) - sampleTerrainHeight(wx, wz - 2.4);
-          const shade = Math.max(-22, Math.min(22, (-hx - hz) * 2.1));
+          const slope = sampleTerrainSlope(wx, wz);
+          const dProbe = scenario === 'training' ? 2.4 : 4.5;
+          const hx = sampleTerrainHeight(wx + dProbe, wz) - sampleTerrainHeight(wx - dProbe, wz);
+          const hz = sampleTerrainHeight(wx, wz + dProbe) - sampleTerrainHeight(wx, wz - dProbe);
+          const shade = Math.max(-24, Math.min(24, (-hx - hz) * (scenario === 'training' ? 2.1 : 1.35)));
           const snow = sampleSnowMask(wx, wz);
-          const elevTone = Math.max(-12, Math.min(18, h * 0.45));
+          const elevTone = Math.max(-12, Math.min(18, h * (scenario === 'training' ? 0.45 : 0.25)));
 
-          r = 214 - snow * 18 + shade + elevTone;
-          g = 199 - snow * 6 + shade + elevTone;
-          b = 168 + snow * 44 + shade + elevTone * 0.7;
+          if (scenario === 'sarhu' && slope >= CLIFF_ROCK_SLOPE) {
+            r = 76 + shade * 0.7;
+            g = 82 + shade * 0.7;
+            b = 90 + shade * 0.7;
+          } else {
+            r = 214 - snow * 18 + shade + elevTone;
+            g = 199 - snow * 6 + shade + elevTone;
+            b = 168 + snow * 44 + shade + elevTone * 0.7;
 
-          const onRoad =
-            scenario === 'training'
-              ? distToPath(wx, wz, TRAINING_WORLD.drillRoad) < 5.5
-              : distToPath(wx, wz, WORLD.fushunNorthRoad) < 5.5 ||
-                distToPath(wx, wz, WORLD.fushunSouthRoad) < 5.5;
-          if (onRoad) {
-            r *= 0.9;
-            g *= 0.87;
-            b *= 0.82;
+            const roadPad = scenario === 'training' ? 5.5 : 10.5;
+            const onRoad =
+              scenario === 'training'
+                ? distToPath(wx, wz, TRAINING_WORLD.drillRoad) < roadPad
+                : distToPath(wx, wz, WORLD.fushunNorthRoad) < roadPad ||
+                  distToPath(wx, wz, WORLD.fushunSouthRoad) < roadPad;
+            if (onRoad) {
+              r *= 0.9;
+              g *= 0.87;
+              b *= 0.82;
+            }
+
+            if (scenario === 'training' && isInCampZone(wx, wz)) {
+              r *= 0.92;
+              g *= 0.88;
+              b *= 0.82;
+            }
+
+            const bankGlow = scenario === 'sarhu' && signedRiver < 3.2 ? 0.85 : 1.0;
+            r *= bankGlow;
+            g *= bankGlow;
+            b *= bankGlow;
           }
-
-          if (scenario === 'training' && isInCampZone(wx, wz)) {
-            r *= 0.92;
-            g *= 0.88;
-            b *= 0.82;
-          }
-
-          const bankGlow = scenario === 'sarhu' && signedRiver < 1.8 ? 0.85 : 1.0;
-          r *= bankGlow;
-          g *= bankGlow;
-          b *= bankGlow;
         }
 
         data[idx] = Math.max(0, Math.min(255, r));
@@ -892,28 +908,48 @@ export class HudController {
     ctx.fillStyle = '#5c3c28';
     ctx.fillRect(gateP.x - 3, gateP.y - 4, 6, 8);
 
-    // 5. 正东两河夹角半岛 · 吉林崖要塞轮廓 (108, -28)
+    // 5. 正东两河夹角半岛 · 吉林崖远方地标轮廓
     const jilinP = worldToMinimapPx(
       WORLD.jilinCliffCenter.x,
       WORLD.jilinCliffCenter.z,
       size,
     );
-    ctx.strokeStyle = 'rgba(42, 62, 88, 0.78)';
+    const jilinR = Math.max(10, (WORLD.jilinCliffRadius / WORLD.size) * size);
+    ctx.strokeStyle = 'rgba(42, 62, 88, 0.82)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(jilinP.x, jilinP.y, 13, 0, Math.PI * 2);
+    ctx.arc(jilinP.x, jilinP.y, jilinR, 0, Math.PI * 2);
     ctx.stroke();
+
+    // 5b. 阶段 1 五段走廊纵深白盒地标编号点（1–5）
+    for (const seg of SARHU_CORRIDOR_SEGMENTS) {
+      const sp = worldToMinimapPx(seg.center.x, seg.center.z, size);
+      ctx.fillStyle = 'rgba(250, 244, 232, 0.92)';
+      ctx.strokeStyle = '#7c2e22';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = 'bold 7.5px monospace';
+      ctx.fillStyle = '#5c2017';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${seg.index}`, sp.x, sp.y + 0.3);
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
 
     // 6. 单一清晰中文地标标注
     ctx.font = 'bold 9px "PingFang SC", "Noto Serif SC", serif';
-    ctx.fillStyle = 'rgba(44, 34, 24, 0.9)';
-    ctx.fillText('抚顺关', Math.max(3, gateP.x - 4), gateP.y - 8);
-    ctx.fillText('滞留重炮', Math.max(4, wagonP.x - 18), wagonP.y - 8);
-    ctx.fillText('萨尔浒营', Math.max(4, campP.x - 18), Math.min(size - 6, campP.y + campR + 9));
-    ctx.fillText('吉林崖', Math.min(size - 32, jilinP.x - 14), jilinP.y - 15);
+    ctx.fillStyle = 'rgba(38, 28, 18, 0.92)';
+    ctx.fillText('抚顺关', Math.max(3, gateP.x - 2), gateP.y - 8);
+    ctx.fillText('重炮', Math.max(4, wagonP.x - 10), wagonP.y - 7);
+    ctx.fillText('萨尔浒营', Math.max(4, campP.x - 18), Math.min(size - 5, campP.y + campR + 10));
+    ctx.fillText('吉林崖', Math.min(size - 32, jilinP.x - 14), Math.max(11, jilinP.y - jilinR - 3));
     const conP = worldToMinimapPx(WORLD.suziConfluenceFord.x, WORLD.suziConfluenceFord.z, size);
-    ctx.fillStyle = 'rgba(72, 56, 36, 0.9)';
-    ctx.fillText('交汇渡', conP.x - 12, conP.y + 11);
+    ctx.fillStyle = 'rgba(66, 50, 32, 0.92)';
+    ctx.fillText('交汇渡', Math.max(3, conP.x - 12), conP.y + 12);
     ctx.restore();
 
     return base;
@@ -1180,6 +1216,7 @@ export class HudController {
     this.elRailTitle.textContent = cfg.squadRailTitle;
     this.elMinimapTitle.textContent = isTraining ? '演武校场舆图' : '萨尔浒—界藩舆图';
     this.elMinimapScale.textContent = `${cfg.minimapHalfSpan * 2}m · 北↑`;
+    this.renderMinimapLandmarks(cfg.minimapLandmarks);
     this.elLegendMingLabel.textContent = isTraining ? '我军' : '先锋';
     this.elLegendAlly.classList.toggle('hidden', isTraining);
     this.elLegendJinLabel.textContent = isTraining ? '守军' : '八旗';
@@ -1188,6 +1225,24 @@ export class HudController {
     const withdrawSub = this.cmdButtons.WITHDRAW.querySelector('.cmd-subkey');
     if (withdrawSub) {
       withdrawSub.textContent = cfg.allowWithdraw ? '回抚顺关【改编】' : '正式战场可用';
+    }
+  }
+
+  private renderMinimapLandmarks(
+    landmarks: ReturnType<typeof getScenarioConfig>['minimapLandmarks'],
+  ): void {
+    this.elMinimapLandmarks.innerHTML = '';
+    for (const lm of landmarks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'minimap-landmark-btn';
+      btn.dataset.landmark = lm.id;
+      btn.textContent = lm.label;
+      btn.title = lm.title;
+      btn.addEventListener('click', () => {
+        this.callbacks.onMinimapLandmark(lm.x, lm.z, lm.dist);
+      });
+      this.elMinimapLandmarks.appendChild(btn);
     }
   }
 
@@ -2030,26 +2085,41 @@ export class HudController {
       [-1, -1],
     ];
     const pts: { x: number; y: number }[] = [];
+    const maxRayProj = Math.max(mapHalf * 1.4, camera.far * 0.65);
     for (const [nx, ny] of corners) {
       this.tmpNdc.set(nx, ny);
       this.tmpRay.setFromCamera(this.tmpNdc, camera);
       const hit = this.tmpRay.ray.intersectPlane(this.rayGroundPlane, this.tmpHit);
-      if (hit) {
-        const clampedX = Math.max(-mapHalf, Math.min(mapHalf, hit.x));
-        const clampedZ = Math.max(-mapHalf, Math.min(mapHalf, hit.z));
-        pts.push(worldToMinimapPx(clampedX, clampedZ, size, mapHalf));
+      let wx: number;
+      let wz: number;
+      if (hit && hit.distanceTo(camera.position) <= maxRayProj) {
+        wx = hit.x;
+        wz = hit.z;
+      } else {
+        const dir = this.tmpRay.ray.direction;
+        const hLen = Math.hypot(dir.x, dir.z) || 1;
+        wx = camera.position.x + (dir.x / hLen) * maxRayProj;
+        wz = camera.position.z + (dir.z / hLen) * maxRayProj;
       }
+      const clampedX = Math.max(-mapHalf, Math.min(mapHalf, wx));
+      const clampedZ = Math.max(-mapHalf, Math.min(mapHalf, wz));
+      pts.push(worldToMinimapPx(clampedX, clampedZ, size, mapHalf));
     }
     if (pts.length === 4) {
-      ctx.strokeStyle = 'rgba(42, 33, 24, 0.86)';
-      ctx.lineWidth = 1.25;
+      ctx.save();
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       ctx.lineTo(pts[1].x, pts[1].y);
       ctx.lineTo(pts[2].x, pts[2].y);
       ctx.lineTo(pts[3].x, pts[3].y);
       ctx.closePath();
+      ctx.strokeStyle = 'rgba(255, 250, 236, 0.72)';
+      ctx.lineWidth = 2.6;
       ctx.stroke();
+      ctx.strokeStyle = 'rgba(42, 33, 24, 0.92)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
     }
   }
 

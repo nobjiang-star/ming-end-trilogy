@@ -1,11 +1,63 @@
 /**
- * 1619 萨尔浒之战（西路杜松军）· 360x360 浑河—苏子河真实 Y 形交汇版共享契约（ADR-021 / ADR-022 / ADR-023）
- * 严格依据《第一关战术图：西路杜松军作战与爆发点》精校水系方位：
+ * 1619 萨尔浒之战（西路杜松军）· 960x960 浑河—苏子河真实 Y 形交汇版共享契约（阶段 1）
+ * 严格依据《第一关战术图：西路杜松军作战与爆发点》及《第一关大地图纵深与 30 分钟节奏重做方案》：
  *  - 浑河主干自东北（+X,-Z）流向正西/西南（-X），苏子河自东南（+X,+Z）流向西北汇入浑河；
- *  - 三大板块：西侧抚顺关来路与河滩滞留重车、西南萨尔浒山大营、正东浑南苏北两河夹角半岛「界藩山·吉林崖」；
+ *  - 第一关 sarhu 使用 512×512 同源烘焙高度图与步/骑双通行掩码（src/shared/sarhuTerrain.ts）；
+ *  - 训练场 training 维持原小图（TRAINING_WORLD）与原程序化地形，不随第一关放大；
  *  - 严格区分【史实】/【推论】/【合理复原】/【玩法改编】；
  *  - 辽东边军使用「车营、步营、骑营」，严禁京师三大营/乌真超哈/关宁铁骑/红夷大炮/清中后期辫发与马铠。
  */
+import {
+  CAVALRY_MAX_SLOPE_DEG,
+  CLIFF_ROCK_SLOPE,
+  CLIFF_ROCK_SLOPE_DEG,
+  COMBAT_MAIN_SLOPE,
+  COMBAT_MAIN_SLOPE_DEG,
+  INFANTRY_MAX_SLOPE_DEG,
+  MAX_CAVALRY_SLOPE,
+  MAX_INFANTRY_SLOPE,
+  PASS_MASK,
+  SARHU_CORRIDOR_SEGMENTS,
+  SARHU_OPENING_CONFIG,
+  SARHU_TERRAIN_GRID_SIZE,
+  SARHU_WORLD_CONFIG,
+  getMaxTraversableSlope,
+  getSarhuBakedTerrain,
+  isMidSlopeForUnit,
+  sarhuHunRiverCenterZ,
+  sarhuHunRiverHalfWidth,
+  sarhuHunSignedDist,
+  sarhuIsDeepWater,
+  sarhuIsInFord,
+  sarhuOpeningLateral960,
+  sarhuOpeningPoint960,
+  sarhuOpeningT960,
+  sarhuRiverSignedDist,
+  sarhuSuziRiverCenterX,
+  sarhuSuziRiverHalfWidth,
+  sarhuSuziSignedDist,
+  type SarhuCorridorSegment,
+  type SarhuCorridorSegmentId,
+} from './sarhuTerrain';
+
+export {
+  CAVALRY_MAX_SLOPE_DEG,
+  CLIFF_ROCK_SLOPE,
+  CLIFF_ROCK_SLOPE_DEG,
+  COMBAT_MAIN_SLOPE,
+  COMBAT_MAIN_SLOPE_DEG,
+  INFANTRY_MAX_SLOPE_DEG,
+  MAX_CAVALRY_SLOPE,
+  MAX_INFANTRY_SLOPE,
+  PASS_MASK,
+  SARHU_CORRIDOR_SEGMENTS,
+  SARHU_TERRAIN_GRID_SIZE,
+  getMaxTraversableSlope,
+  getSarhuBakedTerrain,
+  isMidSlopeForUnit,
+  type SarhuCorridorSegment,
+  type SarhuCorridorSegmentId,
+};
 
 export type Faction = 'ming' | 'laterjin';
 
@@ -247,147 +299,34 @@ export interface SimulationState {
 }
 
 /**
- * 1619 年三月初一西路杜松军真实两河半岛地理常量（ADR-023，对照《第一关战术图》）
- * -X 为西（抚顺关来向），+X 为东（吉林崖/赫图阿拉方向），-Z 为北（界藩山北麓），+Z 为南（萨尔浒山/苏子河上源）
+ * 1619 年三月初一西路杜松军真实两河半岛地理常量（960m×960m 阶段 1 统一配置）
+ * -X 为西（抚顺关来向），+X 为东（东半岛/吉林崖方向），-Z 为北（浑河北麓），+Z 为南（萨尔浒山/苏子河上源）
  */
-export const WORLD = {
-  size: 360,
-  half: 180,
-  waterLevel: -3.8,
-
-  // 0. 正中两河浮冰交汇口 & 西来抚顺关入口
-  confluenceCenter: { x: -4, z: -10 },
-  fushunGateCenter: { x: -154, z: 18 },
-
-  // 1. 西南板块：抚顺关至交汇口西岸滞留重型车营与大将军炮/大型佛郎机炮 (-50, 14)
-  strandedWagonsCenter: { x: -50, z: 14 },
-
-  // 2. 西南高地：萨尔浒山大营 (-34, 102)
-  campCenter: { x: -34, z: 102 },
-  campRadius: 28,
-
-  // 3. 正东两河夹角半岛：杜松千人先锋列阵台地 (44, -4) & 界藩山吉林崖要塞 (108, -28)
-  vanguardCenter: { x: 44, z: -4 },
-  outpostCenter: { x: 44, z: -4 },
-  jilinCliffCenter: { x: 108, z: -28 },
-  jilinCliffRadius: 36,
-  eastReinforcePass: { x: 156, z: -22 },
-  northPassCenter: { x: 36, z: -118 },
-
-  // 4. 三处跨河宽阔涉渡浅滩（均严格坐落于河道中心线）
-  suziConfluenceFord: { x: 14, z: 14, radius: 17.5 },
-  suziSouthFord: { x: 57, z: 66, radius: 17.5 },
-  hunNorthFord: { x: 36, z: -34, radius: 16.5 },
-
-  // 兼容旧代码读取点位
-  northFordZ: -34,
-  northFordHalfLen: 15.0,
-  southFordZ: 66,
-  southFordHalfLen: 15.0,
-  hunWestRiverZ: -11,
-
-  // 5. 西向退避通路 & 西南撤离域【玩法改编】
-  evacZone: { x: -144, z: 58, radius: 18 },
-  withdrawalWaypoints: [
-    { x: 26, z: 6 },
-    { x: 14, z: 14 },
-    { x: -24, z: 18 },
-    { x: -84, z: 32 },
-    { x: -136, z: 54 },
-  ] as Vec2[],
-
-  fushunNorthRoad: [
-    { x: -154, z: 18 },
-    { x: -102, z: 22 },
-    { x: -50, z: 14 },
-    { x: -12, z: 14 },
-    { x: 14, z: 14 },
-  ] as Vec2[],
-
-  fushunSouthRoad: [
-    { x: -102, z: 22 },
-    { x: -72, z: 56 },
-    { x: -46, z: 86 },
-  ] as Vec2[],
-
-  palisadeArcs: [
-    { startAngle: -2.45, endAngle: -1.18, radius: 27.2 },
-    { startAngle: -0.72, endAngle: 0.34, radius: 28.0 },
-    { startAngle: 0.78, endAngle: 1.82, radius: 27.0 },
-  ],
-};
+export const WORLD = SARHU_WORLD_CONFIG;
 
 /**
- * 【玩法改编】第一关开局进军轴：苏子河交汇浅滩 → 东半岛台地。
+ * 【玩法改编】第一关 960m 开局进军轴：苏子河交汇浅滩 → 东半岛中段溪谷方向。
  * 只服务先行军 + 后继纵深的开局可读性，不是 1619 年站位复原。
  */
-const SARHU_OPENING_AXIS_LEN = Math.hypot(
-  WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x,
-  WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z,
-);
-
-export const SARHU_OPENING = {
-  axisX: (WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x) / SARHU_OPENING_AXIS_LEN,
-  axisZ: (WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z) / SARHU_OPENING_AXIS_LEN,
-  perpX: -((WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z) / SARHU_OPENING_AXIS_LEN),
-  perpZ: (WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x) / SARHU_OPENING_AXIS_LEN,
-  facing: Math.atan2(
-    WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x,
-    WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z,
-  ),
-  ambushTimeSec: 22,
-  ambushLineT: 62,
-  jilinApproachT: 68,
-  approachHalfWidth: 22,
-  frontShieldT: 50,
-  frontSpearT: 44,
-  rearSpearT: 14,
-  rearFireT: 8,
-  rearCavT: 5,
-} as const;
+export const SARHU_OPENING = SARHU_OPENING_CONFIG;
 
 export function sarhuOpeningPoint(t: number, lateral = 0): Vec2 {
-  const ford = WORLD.suziConfluenceFord;
-  return {
-    x: ford.x + t * SARHU_OPENING.axisX + lateral * SARHU_OPENING.perpX,
-    z: ford.z + t * SARHU_OPENING.axisZ + lateral * SARHU_OPENING.perpZ,
-  };
+  return sarhuOpeningPoint960(t, lateral);
 }
 
 export function sarhuOpeningT(x: number, z: number): number {
-  return (
-    (x - WORLD.suziConfluenceFord.x) * SARHU_OPENING.axisX +
-    (z - WORLD.suziConfluenceFord.z) * SARHU_OPENING.axisZ
-  );
+  return sarhuOpeningT960(x, z);
 }
 
 export function sarhuOpeningLateral(x: number, z: number): number {
-  return (
-    (x - WORLD.suziConfluenceFord.x) * SARHU_OPENING.perpX +
-    (z - WORLD.suziConfluenceFord.z) * SARHU_OPENING.perpZ
-  );
+  return sarhuOpeningLateral960(x, z);
 }
 
 export function isOnVanguardApproach(x: number, z: number): boolean {
   if (activeScenario === 'training') return false;
   const t = sarhuOpeningT(x, z);
-  if (t < -6 || t > 70) return false;
-  return Math.abs(sarhuOpeningLateral(x, z)) <= SARHU_OPENING.approachHalfWidth + 6;
-}
-
-function vanguardApproachBlend(x: number, z: number): number {
-  if (activeScenario === 'training') return 0;
-  const t = sarhuOpeningT(x, z);
-  const lat = Math.abs(sarhuOpeningLateral(x, z));
-  const along = smoothStep(-4, 6, t) * (1 - smoothStep(64, 74, t));
-  const across =
-    1 -
-    smoothStep(
-      SARHU_OPENING.approachHalfWidth,
-      SARHU_OPENING.approachHalfWidth + 10,
-      lat,
-    );
-  return clamp01(along * across);
+  if (t < 18 || t > 188) return false;
+  return Math.abs(sarhuOpeningLateral(x, z)) <= SARHU_OPENING.approachHalfWidth + 14;
 }
 
 /**
@@ -426,7 +365,6 @@ export function getActiveScenario(): ScenarioId {
 export function setActiveScenario(scenario: ScenarioId): void {
   if (activeScenario !== scenario) {
     activeScenario = scenario;
-    lutReady = false;
   }
 }
 
@@ -458,10 +396,6 @@ function clamp01(v: number): number {
 
 function clampRange(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 export function smoothStep(a: number, b: number, x: number): number {
@@ -550,43 +484,36 @@ export function distToPath(x: number, z: number, pts: readonly Vec2[]): number {
 }
 
 // ============================================================================
-// 浑河（东北—西南主干）× 苏子河（东南—西北支流）真实 Y 形两河交汇水系
+// 浑河（东北—西南主干）× 苏子河（东南—西北支流）真实 Y 形两河交汇水系（960m 同源）
 // ============================================================================
 
 export function sampleHunRiverCenterZ(x: number): number {
-  const neRise = Math.max(0, x + 4) * -0.76;
-  return -11 + neRise + 6.5 * Math.sin(x * 0.024 + 0.4) + 3.2 * Math.cos(x * 0.048 - 0.5);
+  return sarhuHunRiverCenterZ(x);
 }
 
 export function sampleHunRiverHalfWidth(x: number): number {
-  return 12.5 + 2.0 * Math.sin(x * 0.026 + 0.8);
+  return sarhuHunRiverHalfWidth(x);
 }
 
 export function sampleHunSignedDist(x: number, z: number): number {
-  const centerZ = sampleHunRiverCenterZ(x);
-  const slopeCos = x > -4 ? 0.796 : 1.0;
-  return Math.abs(z - centerZ) * slopeCos - sampleHunRiverHalfWidth(x);
+  return sarhuHunSignedDist(x, z);
 }
 
 export function sampleSuziRiverCenterX(z: number): number {
-  return -4 + Math.max(0, z + 10) * 0.74 + 5.2 * Math.sin(z * 0.032 - 0.4);
+  return sarhuSuziRiverCenterX(z);
 }
 
 export function sampleSuziRiverHalfWidth(z: number): number {
-  return 10.5 + 1.5 * Math.cos(z * 0.03);
+  return sarhuSuziRiverHalfWidth(z);
 }
 
 export function sampleSuziSignedDist(x: number, z: number): number {
-  if (z < -18) return 999;
-  const centerX = sampleSuziRiverCenterX(z);
-  const rawDist = Math.abs(x - centerX) * 0.804 - sampleSuziRiverHalfWidth(z);
-  const joinFade = smoothStep(-18, -4, z);
-  return lerp(999, rawDist, joinFade);
+  return sarhuSuziSignedDist(x, z);
 }
 
 export function sampleRiverSignedDist(x: number, z: number): number {
   if (activeScenario === 'training') return 999;
-  return Math.min(sampleHunSignedDist(x, z), sampleSuziSignedDist(x, z));
+  return sarhuRiverSignedDist(x, z);
 }
 
 export function getMapRegion(x: number, z: number): MapRegion {
@@ -598,14 +525,14 @@ export function getMapRegion(x: number, z: number): MapRegion {
 
 export function getConfluenceFordCenter(): Vec2 {
   return {
-    x: sampleSuziRiverCenterX(WORLD.suziConfluenceFord.z),
+    x: WORLD.suziConfluenceFord.x,
     z: WORLD.suziConfluenceFord.z,
   };
 }
 
 export function getSouthSuziFordCenter(): Vec2 {
   return {
-    x: sampleSuziRiverCenterX(WORLD.suziSouthFord.z),
+    x: WORLD.suziSouthFord.x,
     z: WORLD.suziSouthFord.z,
   };
 }
@@ -613,26 +540,18 @@ export function getSouthSuziFordCenter(): Vec2 {
 export function getHunNorthFordCenter(): Vec2 {
   return {
     x: WORLD.hunNorthFord.x,
-    z: sampleHunRiverCenterZ(WORLD.hunNorthFord.x),
+    z: WORLD.hunNorthFord.z,
   };
 }
 
 export function isInRiverFord(x: number, z: number): boolean {
   if (activeScenario === 'training') return false;
-  if (sampleRiverSignedDist(x, z) > 6.5) return false;
-  const c1 = getConfluenceFordCenter();
-  if (Math.hypot(x - c1.x, z - c1.z) <= WORLD.suziConfluenceFord.radius) return true;
-  const c2 = getSouthSuziFordCenter();
-  if (Math.hypot(x - c2.x, z - c2.z) <= WORLD.suziSouthFord.radius) return true;
-  const c3 = getHunNorthFordCenter();
-  if (Math.hypot(x - c3.x, z - c3.z) <= WORLD.hunNorthFord.radius) return true;
-  return false;
+  return sarhuIsInFord(x, z);
 }
 
 export function isDeepWater(x: number, z: number): boolean {
   if (activeScenario === 'training') return false;
-  if (sampleRiverSignedDist(x, z) >= -0.25) return false;
-  return !isInRiverFord(x, z);
+  return sarhuIsDeepWater(x, z);
 }
 
 export function isOnJilinCliff(x: number, z: number): boolean {
@@ -663,168 +582,21 @@ export function getSouthFordCenter(): Vec2 {
 }
 
 // ============================================================================
-// 721x721 (0.5m 精度) 静态预计算高程/法线/坡度 LUT（零逐帧三角函数运算）
+// 训练场原小图 721x721 (0.5m 精度) 程序化地形 LUT（严禁放大或改动训练场地形）
+// 第一关 sarhu 直接委托给 512x512 烘焙高度图与步/骑双通行掩码（SarhuBakedTerrain）
 // ============================================================================
 
-const LUT_SIZE = 721;
-const LUT_MIN = -180;
-const LUT_STEP = 0.5;
-const LUT_INV_STEP = 2.0;
+const TRAINING_LUT_SIZE = 721;
+const TRAINING_LUT_MIN = -180;
+const TRAINING_LUT_STEP = 0.5;
+const TRAINING_LUT_INV_STEP = 2.0;
 
-const heightLut = new Float32Array(LUT_SIZE * LUT_SIZE);
-const normalXLut = new Float32Array(LUT_SIZE * LUT_SIZE);
-const normalYLut = new Float32Array(LUT_SIZE * LUT_SIZE);
-const normalZLut = new Float32Array(LUT_SIZE * LUT_SIZE);
-const slopeLut = new Float32Array(LUT_SIZE * LUT_SIZE);
-let lutReady = false;
-let lutScenario: ScenarioId | null = null;
-
-function fordPlateau(x: number, z: number, cx: number, cz: number, radius: number): number {
-  const d = Math.hypot(x - cx, z - cz);
-  return 1 - smoothStep(radius * 0.96, radius * 1.48, d);
-}
-
-function computeFordBlend(x: number, z: number): number {
-  const c1 = getConfluenceFordCenter();
-  const f1 = fordPlateau(x, z, c1.x, c1.z, WORLD.suziConfluenceFord.radius);
-  const c2 = getSouthSuziFordCenter();
-  const f2 = fordPlateau(x, z, c2.x, c2.z, WORLD.suziSouthFord.radius);
-  const c3 = getHunNorthFordCenter();
-  const f3 = fordPlateau(x, z, c3.x, c3.z, WORLD.hunNorthFord.radius);
-  return clamp01(Math.max(f1, f2, f3));
-}
-
-function sampleTerrainHeightProcedural(x: number, z: number): number {
-  // 板块 1：西南 · 萨尔浒山高地大营 (-34, 102)
-  const dxCamp = x - WORLD.campCenter.x;
-  const dzCamp = z - WORLD.campCenter.z;
-  const dCampSq = dxCamp * dxCamp + dzCamp * dzCamp;
-  const sarhuMtnPlateau = 13.8 * Math.exp(-dCampSq / (2 * 40 * 40));
-  const sarhuMtnFlat = Math.exp(-dCampSq / (2 * 23 * 23));
-  const sarhuSouthRidge = gaussianHill(x, z, -82, 146, 54, 34, 27);
-
-  // 板块 2：正西 · 抚顺关来路与河西滞留重车岸滩
-  const fushunWestBench = gaussianHill(x, z, -124, 24, 48, 42, 6.2);
-
-  // 板块 3：正东两河夹角半岛 · 杜松千人先锋列阵开阔台地 (44, -4)
-  // 加宽加平台地，使先行军能横排展开（不放大整张 360 世界）
-  const dxVan = x - WORLD.vanguardCenter.x;
-  const dzVan = z - WORLD.vanguardCenter.z;
-  const dVanSq = dxVan * dxVan + dzVan * dzVan;
-  const vanguardTerrace = 4.4 * Math.exp(-dVanSq / (2 * 68 * 56));
-  const vanguardFlat = Math.exp(-dVanSq / (2 * 52 * 44));
-
-  // 板块 4：正东夹角半岛东北 · 界藩山吉林崖险要高地 (108, -28) 与可仰攻西南缓坡脊
-  const jilinCliffMain = gaussianHill(
-    x,
-    z,
-    WORLD.jilinCliffCenter.x,
-    WORLD.jilinCliffCenter.z,
-    38,
-    34,
-    25.5,
-  );
-  // 突击脊略东移、略降，给台地与后金前哨之间留出开局空地
-  const jilinAssaultSpur = gaussianHill(x, z, 92, -22, 22, 18, 8.0);
-  const jilinRearRidge = gaussianHill(x, z, 150, -56, 36, 38, 32);
-
-  // 外围辽东群山环抱（浑河北山 / 西北 / 东南赫图阿拉方向）
-  const ridgeNW = gaussianHill(x, z, -138, -118, 52, 44, 33);
-  const ridgeN = gaussianHill(x, z, -36, -128, 50, 38, 30);
-  const ridgeNE = gaussianHill(x, z, 64, -138, 44, 36, 29);
-  const eastSouthRidge = gaussianHill(x, z, 144, 86, 42, 46, 29);
-  const southEastPass = gaussianHill(x, z, 114, 144, 44, 36, 28);
-
-  const mountainMass =
-    sarhuSouthRidge +
-    jilinCliffMain +
-    jilinAssaultSpur +
-    jilinRearRidge +
-    ridgeNW +
-    ridgeN +
-    ridgeNE +
-    eastSouthRidge +
-    southEastPass;
-
-  const ridgeGain = clamp01((mountainMass - 4) / 16);
-  const ridgeDetail = ridgedFbm(x * 0.025 + 1.4, z * 0.025 - 2.3) * (2.2 + mountainMass * 0.21);
-
-  // 正东援军与北口通道下切
-  const dEastPassSq =
-    (x - WORLD.eastReinforcePass.x) * (x - WORLD.eastReinforcePass.x) * 0.45 +
-    (z - WORLD.eastReinforcePass.z) * (z - WORLD.eastReinforcePass.z);
-  const eastPassClear = Math.exp(-dEastPassSq / (2 * 24 * 24));
-
-  const macroUndul =
-    fbm(x * 0.019 + 4.2, z * 0.019 - 3.1) *
-    2.6 *
-    (1 - 0.72 * vanguardFlat) *
-    (1 - 0.68 * sarhuMtnFlat);
-  const microDetail = fbm(x * 0.085 - 2.8, z * 0.085 + 5.7) * 0.42 * (1 - 0.75 * vanguardFlat);
-
-  let landY =
-    2.5 +
-    sarhuMtnPlateau +
-    fushunWestBench +
-    vanguardTerrace +
-    mountainMass * (1 - 0.45 * eastPassClear) +
-    ridgeDetail * ridgeGain +
-    macroUndul +
-    microDetail;
-
-  // 萨尔浒山西南大营顶部平台 (~14.2m)
-  landY = lerp(landY, 14.2, sarhuMtnFlat * 0.76);
-  // 杜松先锋半岛列阵台地 (~6.6m)，加宽加平以便横排展开
-  landY = lerp(landY, 6.6, vanguardFlat * 0.72);
-
-  const fordFactor = computeFordBlend(x, z);
-
-  // 1. 浑河（东北—西南主干）下切
-  const hunSigned = sampleHunSignedDist(x, z);
-  const hunBankPad = 16.0;
-  if (hunSigned < hunBankPad) {
-    const deepBedY = WORLD.waterLevel - 3.2;
-    const fordBedY = WORLD.waterLevel - 0.24 + smoothNoise(x * 0.55 + 3.1, z * 0.55 - 1.7) * 0.26;
-    const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
-    const bankEdgeY = lerp(WORLD.waterLevel - 0.35, WORLD.waterLevel + 0.34, fordFactor);
-
-    if (hunSigned <= 0) {
-      const chT = smoothStep(-4.0, 0, hunSigned);
-      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
-    } else {
-      const linT = clamp01(hunSigned / hunBankPad);
-      const slopeT = lerp(linT, smoothStep(0, 1, linT), 0.45);
-      landY = lerp(bankEdgeY, landY, slopeT);
-    }
-  }
-
-  // 2. 苏子河（东南—西北支流）下切
-  const suziSigned = sampleSuziSignedDist(x, z);
-  const suziBankPad = 16.0;
-  if (suziSigned < suziBankPad) {
-    const deepBedY = WORLD.waterLevel - 3.0;
-    const fordBedY = WORLD.waterLevel - 0.24 + smoothNoise(x * 0.52 - 1.4, z * 0.52 + 2.6) * 0.26;
-    const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
-    const bankEdgeY = lerp(WORLD.waterLevel - 0.32, WORLD.waterLevel + 0.34, fordFactor);
-
-    if (suziSigned <= 0) {
-      const chT = smoothStep(-3.8, 0, suziSigned);
-      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
-    } else {
-      const linT = clamp01(suziSigned / suziBankPad);
-      const slopeT = lerp(linT, smoothStep(0, 1, linT), 0.45);
-      landY = lerp(bankEdgeY, landY, slopeT);
-    }
-  }
-
-  // 浅滩 → 台地进军道局部整平（避开河道，不填河）
-  const approachBlend = vanguardApproachBlend(x, z);
-  if (approachBlend > 0.02 && sampleRiverSignedDist(x, z) > 2.0) {
-    landY = lerp(landY, 6.15, approachBlend * 0.8);
-  }
-
-  return landY;
-}
+const trainingHeightLut = new Float32Array(TRAINING_LUT_SIZE * TRAINING_LUT_SIZE);
+const trainingNormalXLut = new Float32Array(TRAINING_LUT_SIZE * TRAINING_LUT_SIZE);
+const trainingNormalYLut = new Float32Array(TRAINING_LUT_SIZE * TRAINING_LUT_SIZE);
+const trainingNormalZLut = new Float32Array(TRAINING_LUT_SIZE * TRAINING_LUT_SIZE);
+const trainingSlopeLut = new Float32Array(TRAINING_LUT_SIZE * TRAINING_LUT_SIZE);
+let trainingLutReady = false;
 
 function sampleTerrainHeightProceduralTraining(x: number, z: number): number {
   const baseFlat = 4.0;
@@ -858,65 +630,63 @@ function sampleTerrainHeightProceduralTraining(x: number, z: number): number {
   return baseFlat + westPlatform + eastCampPlateau + macroGround + rimHills;
 }
 
-function ensureTerrainLut(): void {
-  if (lutReady && lutScenario === activeScenario) return;
-  const sampler =
-    activeScenario === 'training'
-      ? sampleTerrainHeightProceduralTraining
-      : sampleTerrainHeightProcedural;
-  for (let iz = 0; iz < LUT_SIZE; iz++) {
-    const z = LUT_MIN + iz * LUT_STEP;
-    const rowOffset = iz * LUT_SIZE;
-    for (let ix = 0; ix < LUT_SIZE; ix++) {
-      const x = LUT_MIN + ix * LUT_STEP;
-      heightLut[rowOffset + ix] = sampler(x, z);
+function ensureTrainingTerrainLut(): void {
+  if (trainingLutReady) return;
+  for (let iz = 0; iz < TRAINING_LUT_SIZE; iz++) {
+    const z = TRAINING_LUT_MIN + iz * TRAINING_LUT_STEP;
+    const rowOffset = iz * TRAINING_LUT_SIZE;
+    for (let ix = 0; ix < TRAINING_LUT_SIZE; ix++) {
+      const x = TRAINING_LUT_MIN + ix * TRAINING_LUT_STEP;
+      trainingHeightLut[rowOffset + ix] = sampleTerrainHeightProceduralTraining(x, z);
     }
   }
-  for (let iz = 0; iz < LUT_SIZE; iz++) {
+  for (let iz = 0; iz < TRAINING_LUT_SIZE; iz++) {
     const izD = iz > 0 ? iz - 1 : 0;
-    const izU = iz < LUT_SIZE - 1 ? iz + 1 : LUT_SIZE - 1;
-    const row = iz * LUT_SIZE;
-    const rowD = izD * LUT_SIZE;
-    const rowU = izU * LUT_SIZE;
-    for (let ix = 0; ix < LUT_SIZE; ix++) {
+    const izU = iz < TRAINING_LUT_SIZE - 1 ? iz + 1 : TRAINING_LUT_SIZE - 1;
+    const row = iz * TRAINING_LUT_SIZE;
+    const rowD = izD * TRAINING_LUT_SIZE;
+    const rowU = izU * TRAINING_LUT_SIZE;
+    for (let ix = 0; ix < TRAINING_LUT_SIZE; ix++) {
       const ixL = ix > 0 ? ix - 1 : 0;
-      const ixR = ix < LUT_SIZE - 1 ? ix + 1 : LUT_SIZE - 1;
-      const hL = heightLut[row + ixL];
-      const hR = heightLut[row + ixR];
-      const hD = heightLut[rowD + ix];
-      const hU = heightLut[rowU + ix];
+      const ixR = ix < TRAINING_LUT_SIZE - 1 ? ix + 1 : TRAINING_LUT_SIZE - 1;
+      const hL = trainingHeightLut[row + ixL];
+      const hR = trainingHeightLut[row + ixR];
+      const hD = trainingHeightLut[rowD + ix];
+      const hU = trainingHeightLut[rowU + ix];
       const nx = hL - hR;
-      const ny = 2.0 * LUT_STEP;
+      const ny = 2.0 * TRAINING_LUT_STEP;
       const nz = hD - hU;
       const len = Math.hypot(nx, ny, nz) || 1;
-      normalXLut[row + ix] = nx / len;
-      normalYLut[row + ix] = ny / len;
-      normalZLut[row + ix] = nz / len;
+      trainingNormalXLut[row + ix] = nx / len;
+      trainingNormalYLut[row + ix] = ny / len;
+      trainingNormalZLut[row + ix] = nz / len;
 
-      const gx = (hR - hL) * (0.5 * LUT_INV_STEP);
-      const gz = (hU - hD) * (0.5 * LUT_INV_STEP);
-      slopeLut[row + ix] = Math.hypot(gx, gz);
+      const gx = (hR - hL) * (0.5 * TRAINING_LUT_INV_STEP);
+      const gz = (hU - hD) * (0.5 * TRAINING_LUT_INV_STEP);
+      trainingSlopeLut[row + ix] = Math.hypot(gx, gz);
     }
   }
-  lutReady = true;
-  lutScenario = activeScenario;
+  trainingLutReady = true;
 }
 
-/** O(1) 双线性 LUT 高程采样 */
+/** O(1) 双线性高程采样：sarhu 走 512×512 同源烘焙高度图；training 走原训练场函数 */
 export function sampleTerrainHeight(x: number, z: number): number {
-  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
   if (Number.isNaN(x) || Number.isNaN(z)) return 0;
+  if (activeScenario === 'sarhu') {
+    return getSarhuBakedTerrain().sampleHeight(x, z);
+  }
+  if (!trainingLutReady) ensureTrainingTerrainLut();
 
-  let fx = (x - LUT_MIN) * LUT_INV_STEP;
-  let fz = (z - LUT_MIN) * LUT_INV_STEP;
+  let fx = (x - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP;
+  let fz = (z - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP;
   let ix = fx | 0;
   let iz = fz | 0;
 
   if (fx < 0) {
     ix = 0;
     fx = 0;
-  } else if (ix >= LUT_SIZE - 1) {
-    ix = LUT_SIZE - 2;
+  } else if (ix >= TRAINING_LUT_SIZE - 1) {
+    ix = TRAINING_LUT_SIZE - 2;
     fx = 1;
   } else {
     fx -= ix;
@@ -925,17 +695,19 @@ export function sampleTerrainHeight(x: number, z: number): number {
   if (fz < 0) {
     iz = 0;
     fz = 0;
-  } else if (iz >= LUT_SIZE - 1) {
-    iz = LUT_SIZE - 2;
+  } else if (iz >= TRAINING_LUT_SIZE - 1) {
+    iz = TRAINING_LUT_SIZE - 2;
     fz = 1;
   } else {
     fz -= iz;
   }
 
-  const idx00 = iz * LUT_SIZE + ix;
-  const idx10 = idx00 + LUT_SIZE;
-  const h0 = heightLut[idx00] + (heightLut[idx00 + 1] - heightLut[idx00]) * fx;
-  const h1 = heightLut[idx10] + (heightLut[idx10 + 1] - heightLut[idx10]) * fx;
+  const idx00 = iz * TRAINING_LUT_SIZE + ix;
+  const idx10 = idx00 + TRAINING_LUT_SIZE;
+  const h0 =
+    trainingHeightLut[idx00] + (trainingHeightLut[idx00 + 1] - trainingHeightLut[idx00]) * fx;
+  const h1 =
+    trainingHeightLut[idx10] + (trainingHeightLut[idx10 + 1] - trainingHeightLut[idx10]) * fx;
   return h0 + (h1 - h0) * fz;
 }
 
@@ -944,13 +716,17 @@ export function sampleTerrainNormalInto(
   z: number,
   out: { x: number; y: number; z: number },
 ): void {
-  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
-  const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
-  const iz = clampRange(Math.round((z - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
-  const idx = iz * LUT_SIZE + ix;
-  out.x = normalXLut[idx];
-  out.y = normalYLut[idx];
-  out.z = normalZLut[idx];
+  if (activeScenario === 'sarhu') {
+    getSarhuBakedTerrain().sampleNormalInto(x, z, out);
+    return;
+  }
+  if (!trainingLutReady) ensureTrainingTerrainLut();
+  const ix = clampRange(Math.round((x - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP), 0, TRAINING_LUT_SIZE - 1);
+  const iz = clampRange(Math.round((z - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP), 0, TRAINING_LUT_SIZE - 1);
+  const idx = iz * TRAINING_LUT_SIZE + ix;
+  out.x = trainingNormalXLut[idx];
+  out.y = trainingNormalYLut[idx];
+  out.z = trainingNormalZLut[idx];
 }
 
 export function sampleTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
@@ -960,10 +736,31 @@ export function sampleTerrainNormal(x: number, z: number): { x: number; y: numbe
 }
 
 export function sampleTerrainSlope(x: number, z: number): number {
-  if (!lutReady || lutScenario !== activeScenario) ensureTerrainLut();
-  const ix = clampRange(Math.round((x - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
-  const iz = clampRange(Math.round((z - LUT_MIN) * LUT_INV_STEP), 0, LUT_SIZE - 1);
-  return slopeLut[iz * LUT_SIZE + ix];
+  if (activeScenario === 'sarhu') {
+    return getSarhuBakedTerrain().sampleSlope(x, z);
+  }
+  if (!trainingLutReady) ensureTrainingTerrainLut();
+  const ix = clampRange(Math.round((x - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP), 0, TRAINING_LUT_SIZE - 1);
+  const iz = clampRange(Math.round((z - TRAINING_LUT_MIN) * TRAINING_LUT_INV_STEP), 0, TRAINING_LUT_SIZE - 1);
+  return trainingSlopeLut[iz * TRAINING_LUT_SIZE + ix];
+}
+
+export function sampleTerrainPassMask(x: number, z: number): number {
+  if (activeScenario === 'sarhu') {
+    return getSarhuBakedTerrain().samplePassMask(x, z);
+  }
+  const slope = sampleTerrainSlope(x, z);
+  let mask = 0;
+  if (slope <= MAX_INFANTRY_SLOPE) {
+    mask |= PASS_MASK.INFANTRY;
+    if (slope > COMBAT_MAIN_SLOPE) mask |= PASS_MASK.MID_SLOPE_INF;
+  }
+  if (slope <= MAX_CAVALRY_SLOPE) {
+    mask |= PASS_MASK.CAVALRY;
+    if (slope > COMBAT_MAIN_SLOPE) mask |= PASS_MASK.MID_SLOPE_CAV;
+  }
+  if (slope >= CLIFF_ROCK_SLOPE) mask |= PASS_MASK.CLIFF_ROCK;
+  return mask;
 }
 
 /**
@@ -982,31 +779,36 @@ export function sampleSnowMask(x: number, z: number): number {
   const slope = sampleTerrainSlope(x, z);
   const riverDist = sampleRiverSignedDist(x, z);
 
-  if (riverDist < 2.2) return 0;
+  if (riverDist < 4.0) return 0;
+  // ≥32° 崖壁强制露岩，严禁积雪盖白混淆可通行性
+  if (slope >= CLIFF_ROCK_SLOPE) return 0;
 
-  const rockExpose = smoothStep(0.42, 0.76, slope);
-  const elevFactor = smoothStep(WORLD.waterLevel + 1.2, 9.5, y);
-  const driftNoise = smoothNoise(x * 0.045 + 7.3, z * 0.045 - 4.1);
+  const rockExpose = smoothStep(MAX_CAVALRY_SLOPE, CLIFF_ROCK_SLOPE, slope);
+  const elevFactor = smoothStep(WORLD.waterLevel + 2.5, 16.0, y);
+  const driftNoise = smoothNoise(x * 0.018 + 7.3, z * 0.018 - 4.1);
   let snow =
-    clamp01(0.45 + elevFactor * 0.42 + (driftNoise - 0.5) * 0.25) * (1 - rockExpose * 0.85);
+    clamp01(0.32 + elevFactor * 0.46 + (driftNoise - 0.5) * 0.24) * (1 - rockExpose * 0.92);
 
   const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
-  if (dCamp < WORLD.campRadius * 1.15) {
-    const campMud = (1 - smoothStep(10, WORLD.campRadius * 0.92, dCamp)) * 0.76;
+  if (dCamp < WORLD.campRadius * 1.25) {
+    const campMud = (1 - smoothStep(14, WORLD.campRadius * 1.05, dCamp)) * 0.78;
     snow *= 1 - campMud;
   }
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 64) {
-    const vanMud = (1 - smoothStep(16, 58, dVan)) * 0.58;
+  if (dVan < 95) {
+    const vanMud = (1 - smoothStep(26, 88, dVan)) * 0.52;
     snow *= 1 - vanMud;
   }
   if (isOnVanguardApproach(x, z)) {
-    snow *= 0.42;
+    snow *= 0.45;
   }
 
-  if (distToPath(x, z, WORLD.fushunNorthRoad) < 8 || distToPath(x, z, WORLD.fushunSouthRoad) < 8) {
-    snow *= 0.28;
+  if (
+    distToPath(x, z, WORLD.fushunNorthRoad) < 12 ||
+    distToPath(x, z, WORLD.fushunSouthRoad) < 12
+  ) {
+    snow *= 0.3;
   }
 
   return clamp01(snow);
@@ -1032,28 +834,32 @@ export function isInForestZone(x: number, z: number): boolean {
     return fbm(x * 0.032 + 1.9, z * 0.032 - 2.4) > -0.15;
   }
 
-  if (sampleRiverSignedDist(x, z) < 7.0) return false;
+  if (sampleRiverSignedDist(x, z) < 14.0) return false;
+  if (sampleTerrainSlope(x, z) > MAX_INFANTRY_SLOPE) return false;
 
   const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
-  if (dCamp < WORLD.campRadius + 10) return false;
+  if (dCamp < WORLD.campRadius + 16) return false;
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 56) return false;
+  if (dVan < 88) return false;
   if (isOnVanguardApproach(x, z)) return false;
 
   const dWagon = Math.hypot(x - WORLD.strandedWagonsCenter.x, z - WORLD.strandedWagonsCenter.z);
-  if (dWagon < 22) return false;
+  if (dWagon < 32) return false;
 
-  if (distToPath(x, z, WORLD.fushunNorthRoad) < 10 || distToPath(x, z, WORLD.fushunSouthRoad) < 10) {
+  if (
+    distToPath(x, z, WORLD.fushunNorthRoad) < 16 ||
+    distToPath(x, z, WORLD.fushunSouthRoad) < 16
+  ) {
     return false;
   }
 
-  const n = fbm(x * 0.032 + 1.9, z * 0.032 - 2.4);
-  const outerRing = Math.abs(x) > 102 || Math.abs(z) > 106;
-  const jilinSlopeWoods = x > 80 && z > -92 && z < 48 && n > -0.1;
-  const southBankWoods = x < 24 && z > 52 && dCamp > WORLD.campRadius + 10 && n > -0.06;
+  const n = fbm(x * 0.015 + 1.9, z * 0.015 - 2.4);
+  const outerRing = Math.abs(x) > 340 || Math.abs(z) > 250;
+  const midFlankWoods = x > 130 && x < 340 && Math.abs(z) > 105 && Math.abs(z) < 280 && n > -0.05;
+  const southBankWoods = x < -80 && z > 150 && dCamp > WORLD.campRadius + 16 && n > -0.04;
 
-  return (outerRing && n > -0.2) || jilinSlopeWoods || southBankWoods;
+  return (outerRing && n > -0.15) || midFlankWoods || southBankWoods;
 }
 
 export function isInCampZone(x: number, z: number): boolean {
@@ -1068,31 +874,31 @@ export function isInWagonCover(x: number, z: number): boolean {
   if (activeScenario !== 'sarhu') return false;
   const dx = x - WORLD.strandedWagonsCenter.x;
   const dz = z - WORLD.strandedWagonsCenter.z;
-  return dx * dx + dz * dz <= 18.0 * 18.0;
+  return dx * dx + dz * dz <= 24.0 * 24.0;
 }
 
 export function isOnWithdrawalPath(x: number, z: number): boolean {
   if (activeScenario === 'training') return false;
-  return distToPath(x, z, WORLD.withdrawalWaypoints) <= 10.5;
+  return distToPath(x, z, WORLD.withdrawalWaypoints) <= 16.0;
 }
 
-export function pushOutOfRiver(x: number, z: number, margin = 3.2): Vec2 {
+export function pushOutOfRiver(x: number, z: number, margin = 4.5): Vec2 {
   const hunS = sampleHunSignedDist(x, z);
   const suziS = sampleSuziSignedDist(x, z);
   if (hunS <= suziS) {
     const hunZ = sampleHunRiverCenterZ(x);
     const halfW = sampleHunRiverHalfWidth(x) + margin;
-    const slopeCos = x > -4 ? 0.796 : 1.0;
+    const slopeCos = x > WORLD.confluenceCenter.x ? 0.8944 : 0.9995;
     const sign = z < hunZ ? -1 : 1;
     return { x, z: hunZ + sign * (halfW / slopeCos) };
   }
   const suziX = sampleSuziRiverCenterX(z);
   const halfW = sampleSuziRiverHalfWidth(z) + margin;
   const sign = x < suziX ? -1 : 1;
-  return { x: suziX + sign * (halfW / 0.804), z };
+  return { x: suziX + sign * (halfW / 0.8384), z };
 }
 
-export function clampToPlayableTerrain(x: number, z: number, margin = 12): Vec2 {
+export function clampToPlayableTerrain(x: number, z: number, margin = 14): Vec2 {
   if (activeScenario === 'training') {
     const hx = Math.max(24, TRAINING_WORLD.playableHalfX - Math.min(margin, 8));
     const hz = Math.max(24, TRAINING_WORLD.playableHalfZ - Math.min(margin, 8));
@@ -1106,7 +912,7 @@ export function clampToPlayableTerrain(x: number, z: number, margin = 12): Vec2 
   let cz = clampRange(z, -half, half);
 
   if (isDeepWater(cx, cz)) {
-    const pushed = pushOutOfRiver(cx, cz, 3.2);
+    const pushed = pushOutOfRiver(cx, cz, 4.5);
     cx = clampRange(pushed.x, -half, half);
     cz = clampRange(pushed.z, -half, half);
   }

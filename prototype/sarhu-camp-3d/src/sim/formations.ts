@@ -1,8 +1,11 @@
 /**
- * 模块：formations（360x360 雪寒山河七兵种编队、木栅/冰河双渡口寻路与零 GC 空间哈希避让）
- * 依据：ADR-021 / ADR-022（与 Unity 正式工程 SarhuFormations.cs 完全对齐）
+ * 模块：formations（960x960 雪寒山河七兵种编队、步骑双坡度红线、木栅/冰河三渡口寻路与零 GC 空间哈希避让）
+ * 依据：docs/design/2026-11-26-第一关大地图纵深与30分钟节奏重做方案.md（阶段 1）
  */
 import {
+  COMBAT_MAIN_SLOPE,
+  MAX_CAVALRY_SLOPE,
+  MAX_INFANTRY_SLOPE,
   TRAINING_WORLD,
   WORLD,
   getActiveCampCenter,
@@ -12,13 +15,16 @@ import {
   getConfluenceFordCenter,
   getHunNorthFordCenter,
   getMapRegion,
+  getMaxTraversableSlope,
+  getSarhuBakedTerrain,
   getSouthSuziFordCenter,
   isCavalryUnit,
-  isOnVanguardApproach,
   isDeepWater,
   isInCampZone,
   isInForestZone,
   isInRiverFord,
+  isMidSlopeForUnit,
+  isOnVanguardApproach,
   isOnWithdrawalPath,
   pushOutOfRiver,
   sampleRiverSignedDist,
@@ -33,6 +39,22 @@ import {
   type UnitType,
   type Vec2,
 } from '../shared/contracts';
+
+export { COMBAT_MAIN_SLOPE, MAX_CAVALRY_SLOPE, MAX_INFANTRY_SLOPE, getMaxTraversableSlope, isMidSlopeForUnit };
+
+export interface ResolvedOrderPoint {
+  point: Vec2;
+  rawPoint: Vec2;
+  truncated: boolean;
+}
+
+export interface ResolvedOrderLine {
+  validStart: Vec2;
+  validEnd: Vec2;
+  rawStart: Vec2;
+  rawEnd: Vec2;
+  truncated: boolean;
+}
 
 export interface FormationSlot {
   x: number;
@@ -93,74 +115,98 @@ export interface FormationParams {
 }
 
 const TWO_PI = Math.PI * 2;
-const WORLD_MARGIN = 8.0;
+const WORLD_MARGIN = 12.0;
 const PALISADE_HALF_THICKNESS = 1.45;
 const GATE_GUIDE_OFFSET = 6.5;
 const SAFE_EPS = 1e-4;
-const MAX_TRAVERSABLE_SLOPE = 1.05;
 
-// ==================== 181x181 (2m 分辨率) 静态坡度/林缘/绝壁缓存 ====================
-const CACHE_DIM = 181;
-const CACHE_STEP = 2.0;
-const INV_CACHE_STEP = 0.5;
-const cachedSlope = new Float32Array(CACHE_DIM * CACHE_DIM);
-const cachedFlags = new Uint8Array(CACHE_DIM * CACHE_DIM); // bit0=inForest, bit1=highCliff
-let terrainCacheBuilt = false;
+// ==================== 林缘缓存（sarhu 坡度同源采样 512×512 烘焙栅格；training 保留原 181×181 2m 缓存零回退） ====================
+const FOREST_CACHE_DIM = 241;
+const cachedForestFlags = new Uint8Array(FOREST_CACHE_DIM * FOREST_CACHE_DIM);
+let sarhuForestCacheReady = false;
+const SARHU_FOREST_INV_STEP = (FOREST_CACHE_DIM - 1) / (WORLD.half * 2);
 
-function ensureTerrainCache(): void {
-  if (terrainCacheBuilt) return;
-  terrainCacheBuilt = true;
+const TRAINING_CACHE_DIM = 181;
+const TRAINING_CACHE_HALF = 180;
+const TRAINING_CACHE_STEP = 2.0;
+const TRAINING_CACHE_INV_STEP = 0.5;
+const trainingCachedSlope = new Float32Array(TRAINING_CACHE_DIM * TRAINING_CACHE_DIM);
+const trainingCachedForest = new Uint8Array(TRAINING_CACHE_DIM * TRAINING_CACHE_DIM);
+let trainingCacheReady = false;
+
+function ensureSarhuForestCache(): void {
+  if (sarhuForestCacheReady) return;
+  sarhuForestCacheReady = true;
   const half = WORLD.half;
-  for (let iz = 0; iz < CACHE_DIM; iz++) {
-    const z = -half + iz * CACHE_STEP;
-    const row = iz * CACHE_DIM;
-    for (let ix = 0; ix < CACHE_DIM; ix++) {
-      const x = -half + ix * CACHE_STEP;
-      const slope = sampleTerrainSlope(x, z);
-      cachedSlope[row + ix] = slope;
-      let flags = 0;
-      if (isInForestZone(x, z)) flags |= 1;
-      if (slope > 1.05) flags |= 2;
-      cachedFlags[row + ix] = flags;
+  const step = (half * 2) / (FOREST_CACHE_DIM - 1);
+  for (let iz = 0; iz < FOREST_CACHE_DIM; iz++) {
+    const z = -half + iz * step;
+    const row = iz * FOREST_CACHE_DIM;
+    for (let ix = 0; ix < FOREST_CACHE_DIM; ix++) {
+      const x = -half + ix * step;
+      cachedForestFlags[row + ix] = isInForestZone(x, z) ? 1 : 0;
+    }
+  }
+}
+
+function ensureTrainingCache(): void {
+  if (trainingCacheReady) return;
+  trainingCacheReady = true;
+  for (let iz = 0; iz < TRAINING_CACHE_DIM; iz++) {
+    const z = -TRAINING_CACHE_HALF + iz * TRAINING_CACHE_STEP;
+    const row = iz * TRAINING_CACHE_DIM;
+    for (let ix = 0; ix < TRAINING_CACHE_DIM; ix++) {
+      const x = -TRAINING_CACHE_HALF + ix * TRAINING_CACHE_STEP;
+      trainingCachedSlope[row + ix] = sampleTerrainSlope(x, z);
+      trainingCachedForest[row + ix] = isInForestZone(x, z) ? 1 : 0;
     }
   }
 }
 
 export function fastSampleSlope(x: number, z: number): number {
-  ensureTerrainCache();
   if (Number.isNaN(x) || Number.isNaN(z)) return 0;
-  const gx = clamp((x + WORLD.half) * INV_CACHE_STEP, 0, CACHE_DIM - 1.001);
-  const gz = clamp((z + WORLD.half) * INV_CACHE_STEP, 0, CACHE_DIM - 1.001);
-  const ix = gx | 0;
-  const iz = gz | 0;
-  const fx = gx - ix;
-  const fz = gz - iz;
-  const idx = iz * CACHE_DIM + ix;
-  const s00 = cachedSlope[idx];
-  const s10 = cachedSlope[idx + 1];
-  const s01 = cachedSlope[idx + CACHE_DIM];
-  const s11 = cachedSlope[idx + CACHE_DIM + 1];
-  const a = s00 + (s10 - s00) * fx;
-  const b = s01 + (s11 - s01) * fx;
-  return a + (b - a) * fz;
+  if (getActiveScenario() === 'training') {
+    ensureTrainingCache();
+    const gx = clamp((x + TRAINING_CACHE_HALF) * TRAINING_CACHE_INV_STEP, 0, TRAINING_CACHE_DIM - 1.001);
+    const gz = clamp((z + TRAINING_CACHE_HALF) * TRAINING_CACHE_INV_STEP, 0, TRAINING_CACHE_DIM - 1.001);
+    const ix = gx | 0;
+    const iz = gz | 0;
+    const fx = gx - ix;
+    const fz = gz - iz;
+    const idx = iz * TRAINING_CACHE_DIM + ix;
+    const s00 = trainingCachedSlope[idx];
+    const s10 = trainingCachedSlope[idx + 1];
+    const s01 = trainingCachedSlope[idx + TRAINING_CACHE_DIM];
+    const s11 = trainingCachedSlope[idx + TRAINING_CACHE_DIM + 1];
+    const a = s00 + (s10 - s00) * fx;
+    const b = s01 + (s11 - s01) * fx;
+    return a + (b - a) * fz;
+  }
+  return sampleTerrainSlope(x, z);
 }
 
 export function fastIsInForest(x: number, z: number): boolean {
-  ensureTerrainCache();
   if (Number.isNaN(x) || Number.isNaN(z)) return false;
-  const ix = clamp(Math.round((x + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
-  const iz = clamp(Math.round((z + WORLD.half) * INV_CACHE_STEP), 0, CACHE_DIM - 1) | 0;
-  return (cachedFlags[iz * CACHE_DIM + ix] & 1) !== 0;
+  if (getActiveScenario() === 'training') {
+    ensureTrainingCache();
+    const ix = clamp(Math.round((x + TRAINING_CACHE_HALF) * TRAINING_CACHE_INV_STEP), 0, TRAINING_CACHE_DIM - 1) | 0;
+    const iz = clamp(Math.round((z + TRAINING_CACHE_HALF) * TRAINING_CACHE_INV_STEP), 0, TRAINING_CACHE_DIM - 1) | 0;
+    return trainingCachedForest[iz * TRAINING_CACHE_DIM + ix] !== 0;
+  }
+  ensureSarhuForestCache();
+  const ix = clamp(Math.round((x + WORLD.half) * SARHU_FOREST_INV_STEP), 0, FOREST_CACHE_DIM - 1) | 0;
+  const iz = clamp(Math.round((z + WORLD.half) * SARHU_FOREST_INV_STEP), 0, FOREST_CACHE_DIM - 1) | 0;
+  return cachedForestFlags[iz * FOREST_CACHE_DIM + ix] !== 0;
 }
 
-// ==================== 零 GC O(N) 空间哈希网格 ====================
+// ==================== 零 GC O(N) 空间哈希网格（覆盖 960m×960m 世界） ====================
 
 export class SpatialSeparationGrid {
   public static readonly CELL_SIZE = 4.2;
   private static readonly INV_CELL_SIZE = 1 / 4.2;
-  private static readonly GRID_DIM = 92; // 92 * 4.2 = 386.4m > 360m
-  private static readonly TOTAL_CELLS = 92 * 92;
-  private static readonly ORIGIN_OFFSET = 92 * 4.2 * 0.5;
+  private static readonly GRID_DIM = 240; // 240 * 4.2 = 1008m > 960m
+  private static readonly TOTAL_CELLS = 240 * 240;
+  private static readonly ORIGIN_OFFSET = 240 * 4.2 * 0.5;
 
   private readonly cellHeads = new Int32Array(SpatialSeparationGrid.TOTAL_CELLS);
   private nextIndices = new Int32Array(4096);
@@ -464,7 +510,8 @@ recomputePalisadeCache();
 export const CAMP_GATES: readonly GatePoint[] = activeCampGates;
 
 export function invalidateTerrainCache(): void {
-  terrainCacheBuilt = false;
+  sarhuForestCacheReady = false;
+  trainingCacheReady = false;
   recomputePalisadeCache();
 }
 
@@ -553,27 +600,17 @@ export function isInFordApproachCorridor(x: number, z: number): boolean {
   return false;
 }
 
-export function isTraversableTarget(x: number, z: number): boolean {
+export function isTraversableTarget(x: number, z: number, isCavalry = false): boolean {
   if (Number.isNaN(x) || Number.isNaN(z)) return false;
+  const maxSlope = getMaxTraversableSlope(isCavalry);
   if (getActiveScenario() === 'training') {
     const limX = TRAINING_WORLD.playableHalfX - 6;
     const limZ = TRAINING_WORLD.playableHalfZ - 6;
     if (Math.abs(x) > limX || Math.abs(z) > limZ) return false;
     if (isInCampZone(x, z)) return true;
-    return fastSampleSlope(x, z) <= MAX_TRAVERSABLE_SLOPE;
+    return fastSampleSlope(x, z) <= maxSlope;
   }
-  const lim = WORLD.half - WORLD_MARGIN;
-  if (Math.abs(x) > lim || Math.abs(z) > lim) return false;
-  if (isDeepWater(x, z)) return false;
-  if (
-    isInCampZone(x, z) ||
-    isInRiverFord(x, z) ||
-    isInFordApproachCorridor(x, z) ||
-    isOnWithdrawalPath(x, z)
-  ) {
-    return true;
-  }
-  return fastSampleSlope(x, z) <= MAX_TRAVERSABLE_SLOPE;
+  return getSarhuBakedTerrain().isPassable(x, z, isCavalry);
 }
 
 export function isBlockedByPalisade(x: number, z: number, extraMargin = 0): boolean {
@@ -601,8 +638,10 @@ export function resolvePalisadeCollision(
   prevX: number,
   prevZ: number,
   extraMargin = 0.25,
+  isCavalry = false,
 ): Vec2 {
   let pos = clampToWorld(x, z);
+  const maxSlope = getMaxTraversableSlope(isCavalry);
 
   // 1. 木栅碰撞拦截（上一帧安全则直接止步回退，避免多米单步瞬间推出）
   if (isBlockedByPalisade(pos.x, pos.z, extraMargin)) {
@@ -643,62 +682,72 @@ export function resolvePalisadeCollision(
     }
   }
 
-  // 3. 极陡绝壁硬阻挡（> 1.08 仅阻绝不可攀登陡崖，允许吉林崖与苏子河东坡按方向坡度缓步攀涉；下坡不阻挡）
-  if (
-    !isInCampZone(pos.x, pos.z) &&
-    !isInFordApproachCorridor(pos.x, pos.z) &&
-    !isOnWithdrawalPath(pos.x, pos.z)
-  ) {
-    const slope = fastSampleSlope(pos.x, pos.z);
-    if (slope > 1.08 && sampleTerrainHeight(pos.x, pos.z) >= sampleTerrainHeight(prevX, prevZ)) {
-      const prevSlope = fastSampleSlope(prevX, prevZ);
-      if (prevSlope <= 1.08 || slope >= prevSlope) {
-        const prevSafe = clampToWorld(prevX, prevZ);
-        if (!isDeepWater(prevSafe.x, prevSafe.z)) {
-          const dx = x - prevX;
-          const dz = z - prevZ;
-          const moveLen = hypot(dx, dz);
-          let slid = false;
-          if (moveLen > SAFE_EPS) {
-            const n = sampleTerrainNormal(pos.x, pos.z);
-            const nLen = hypot(n.x, n.z);
-            if (nLen > SAFE_EPS) {
-              let tx = -n.z / nLen;
-              let tz = n.x / nLen;
-              if (tx * dx + tz * dz < 0) {
-                tx = -tx;
-                tz = -tz;
-              }
-              const slide = clampToWorld(
-                prevSafe.x + tx * moveLen * 0.75,
-                prevSafe.z + tz * moveLen * 0.75,
-              );
-              if (
-                !isDeepWater(slide.x, slide.z) &&
-                !isBlockedByPalisade(slide.x, slide.z, extraMargin) &&
-                fastSampleSlope(slide.x, slide.z) <= 1.12
-              ) {
-                pos = slide;
-                slid = true;
-              }
-            }
-          }
-          if (!slid) {
-            pos = prevSafe;
-          }
-        }
-      }
-      if (fastSampleSlope(pos.x, pos.z) > 1.08) {
+  // 3. 步骑双坡度硬红线：步兵 > 24° (0.445)、骑兵 > 20° (0.364) 严禁翻越；
+  //    推挤只允许沿等高或下坡方向滑出，严禁借推挤翻越硬不可通行崖壁。
+  const nextSlope = fastSampleSlope(pos.x, pos.z);
+  if (nextSlope > maxSlope) {
+    const prevSafe = clampToWorld(prevX, prevZ);
+    const prevSlope = fastSampleSlope(prevSafe.x, prevSafe.z);
+    const prevH = sampleTerrainHeight(prevSafe.x, prevSafe.z);
+    const nextH = sampleTerrainHeight(pos.x, pos.z);
+
+    if (prevSlope <= maxSlope && !isDeepWater(prevSafe.x, prevSafe.z)) {
+      // 从可通行区试图踏入硬不可通行崖壁：尝试沿等高线/下坡侧滑，否则原地止步
+      const dx = pos.x - prevSafe.x;
+      const dz = pos.z - prevSafe.z;
+      const moveLen = hypot(dx, dz);
+      let slid = false;
+      if (moveLen > SAFE_EPS) {
         const n = sampleTerrainNormal(pos.x, pos.z);
         const nLen = hypot(n.x, n.z);
         if (nLen > SAFE_EPS) {
-          const pushed = clampToWorld(
-            pos.x + (n.x / nLen) * 0.05,
-            pos.z + (n.z / nLen) * 0.05,
-          );
-          if (!isDeepWater(pushed.x, pushed.z) && !isBlockedByPalisade(pushed.x, pushed.z, extraMargin)) {
-            pos = pushed;
+          // (n.x/nLen, n.z/nLen) 严格指向下坡方向
+          let tx = -n.z / nLen;
+          let tz = n.x / nLen;
+          if (tx * dx + tz * dz < 0) {
+            tx = -tx;
+            tz = -tz;
           }
+          const slide = clampToWorld(
+            prevSafe.x + (tx * 0.72 + (n.x / nLen) * 0.2) * moveLen,
+            prevSafe.z + (tz * 0.72 + (n.z / nLen) * 0.2) * moveLen,
+          );
+          if (
+            !isDeepWater(slide.x, slide.z) &&
+            !isBlockedByPalisade(slide.x, slide.z, extraMargin) &&
+            fastSampleSlope(slide.x, slide.z) <= maxSlope &&
+            sampleTerrainHeight(slide.x, slide.z) <= prevH + 0.02
+          ) {
+            pos = slide;
+            slid = true;
+          }
+        }
+      }
+      if (!slid) {
+        pos = prevSafe;
+      }
+    } else if (nextH >= prevH - 1e-4) {
+      // 已经在陡坡上时禁止继续向更高处移动，强制回退或沿下坡滑出
+      pos = !isDeepWater(prevSafe.x, prevSafe.z) ? prevSafe : pos;
+    }
+
+    // 若仍处于硬不可通行坡面，仅沿严格下坡方向（法线水平分量）轻微滑出
+    if (fastSampleSlope(pos.x, pos.z) > maxSlope) {
+      const curH = sampleTerrainHeight(pos.x, pos.z);
+      const n = sampleTerrainNormal(pos.x, pos.z);
+      const nLen = hypot(n.x, n.z);
+      if (nLen > SAFE_EPS) {
+        const stepDown = clamp(0.18, 0.08, 0.35);
+        const pushed = clampToWorld(
+          pos.x + (n.x / nLen) * stepDown,
+          pos.z + (n.z / nLen) * stepDown,
+        );
+        if (
+          !isDeepWater(pushed.x, pushed.z) &&
+          !isBlockedByPalisade(pushed.x, pushed.z, extraMargin) &&
+          sampleTerrainHeight(pushed.x, pushed.z) < curH
+        ) {
+          pos = pushed;
         }
       }
     }
@@ -743,30 +792,48 @@ export function nudgeOutOfPalisade(x: number, z: number, extraMargin = 0.6): Vec
   return pos;
 }
 
-const NUDGE_RADII = [3.5, 7.5, 13.0, 20.0];
+const NUDGE_RADII = [3.5, 7.5, 13.0, 22.0, 34.0, 50.0, 72.0, 98.0];
 
-export function nudgeToSafeTerrain(x: number, z: number, extraPalisadeMargin = 0.6): Vec2 {
+export function nudgeToSafeTerrain(
+  x: number,
+  z: number,
+  extraPalisadeMargin = 0.6,
+  isCavalry = false,
+): Vec2 {
   let p = nudgeOutOfPalisade(x, z, extraPalisadeMargin);
 
   if (isDeepWater(p.x, p.z)) {
-    const pushed = pushOutOfRiver(p.x, p.z, 3.8);
+    const pushed = pushOutOfRiver(p.x, p.z, 5.0);
     p = clampToWorld(pushed.x, pushed.z);
   }
 
-  if (isTraversableTarget(p.x, p.z) && !isBlockedByPalisade(p.x, p.z, extraPalisadeMargin * 0.5)) {
+  if (
+    isTraversableTarget(p.x, p.z, isCavalry) &&
+    !isBlockedByPalisade(p.x, p.z, extraPalisadeMargin * 0.5)
+  ) {
     return p;
   }
 
-  const dirs = 12;
+  const dirs = 16;
   for (let ri = 0; ri < NUDGE_RADII.length; ri++) {
     const rad = NUDGE_RADII[ri];
+    let bestCand: Vec2 | null = null;
+    let bestDistSq = Infinity;
     for (let di = 0; di < dirs; di++) {
       const ang = (TWO_PI * di) / dirs;
       const cand = clampToWorld(p.x + Math.cos(ang) * rad, p.z + Math.sin(ang) * rad);
-      if (isTraversableTarget(cand.x, cand.z) && !isBlockedByPalisade(cand.x, cand.z, extraPalisadeMargin * 0.5)) {
-        return cand;
+      if (
+        isTraversableTarget(cand.x, cand.z, isCavalry) &&
+        !isBlockedByPalisade(cand.x, cand.z, extraPalisadeMargin * 0.5)
+      ) {
+        const dSq = (cand.x - x) * (cand.x - x) + (cand.z - z) * (cand.z - z);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestCand = cand;
+        }
       }
     }
+    if (bestCand) return bestCand;
   }
 
   const fallback =
@@ -775,14 +842,83 @@ export function nudgeToSafeTerrain(x: number, z: number, extraPalisadeMargin = 0
       : getMapRegion(p.x, p.z) === 'sw_camp'
         ? WORLD.campCenter
         : WORLD.vanguardCenter;
-  for (let step = 1; step <= 6; step++) {
-    const t = step / 6;
+  for (let step = 1; step <= 16; step++) {
+    const t = step / 16;
     const cx = p.x + (fallback.x - p.x) * t;
     const cz = p.z + (fallback.z - p.z) * t;
-    if (isTraversableTarget(cx, cz)) return { x: cx, z: cz };
+    if (
+      isTraversableTarget(cx, cz, isCavalry) &&
+      !isBlockedByPalisade(cx, cz, extraPalisadeMargin * 0.5)
+    ) {
+      return { x: cx, z: cz };
+    }
   }
 
-  return p;
+  return fallback;
+}
+
+/**
+ * 右键单点下令/小地图下令解析：遇到不可通行区（深水/崖壁/超坡/木栅/越界）时标记截断并吸附到最近可通行点。
+ */
+export function resolveOrderPoint(x: number, z: number, isCavalry = false): ResolvedOrderPoint {
+  const rawPoint: Vec2 = { x, z };
+  const valid = isTraversableTarget(x, z, isCavalry) && !isBlockedByPalisade(x, z, 0.5);
+  if (valid) {
+    return { point: { x, z }, rawPoint, truncated: false };
+  }
+  const snapped = nudgeToSafeTerrain(x, z, 0.8, isCavalry);
+  return { point: snapped, rawPoint, truncated: true };
+}
+
+/**
+ * 右键拖拽拉阵型线解析：沿起点→终点步进检测，碰到不可通行区即截断（前端红线示警）并吸附到可通行端。
+ */
+export function resolveOrderLine(
+  start: Vec2,
+  end: Vec2,
+  isCavalry = false,
+): ResolvedOrderLine {
+  const rawStart = clampToWorld(start.x, start.z);
+  const rawEnd = clampToWorld(end.x, end.z);
+  const startRes = resolveOrderPoint(rawStart.x, rawStart.z, isCavalry);
+  const validStart = startRes.point;
+
+  const dx = rawEnd.x - validStart.x;
+  const dz = rawEnd.z - validStart.z;
+  const len = hypot(dx, dz);
+  if (len < 1e-3) {
+    return {
+      validStart,
+      validEnd: validStart,
+      rawStart,
+      rawEnd,
+      truncated: startRes.truncated,
+    };
+  }
+
+  const steps = Math.max(8, Math.min(96, Math.ceil(len / 2.2)));
+  let lastValid = validStart;
+  let hitBlocked = startRes.truncated;
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const sx = validStart.x + dx * t;
+    const sz = validStart.z + dz * t;
+    if (isTraversableTarget(sx, sz, isCavalry) && !isBlockedByPalisade(sx, sz, 0.45)) {
+      lastValid = { x: sx, z: sz };
+    } else {
+      hitBlocked = true;
+      break;
+    }
+  }
+
+  return {
+    validStart,
+    validEnd: lastValid,
+    rawStart,
+    rawEnd,
+    truncated: hitBlocked,
+  };
 }
 
 export function steerAroundPalisade(
@@ -858,29 +994,54 @@ function routeAcrossFord(
   farNormX: number,
   farNormZ: number,
   finalTarget: Vec2,
+  isCavalry: boolean,
 ): Vec2 {
   const distToFord = hypot(ford.x - fromX, ford.z - fromZ);
-  if (distToFord > 15.5) {
+  if (distToFord > 22.0) {
     const approach = nudgeToSafeTerrain(
-      ford.x + nearNormX * 15.5,
-      ford.z + nearNormZ * 15.5,
+      ford.x + nearNormX * 22.0,
+      ford.z + nearNormZ * 22.0,
       0.8,
+      isCavalry,
     );
     const distApproach = hypot(approach.x - fromX, approach.z - fromZ);
-    return distApproach > 6.5 ? approach : ford;
+    return distApproach > 8.0 ? approach : ford;
   }
 
-  const exitPt = nudgeToSafeTerrain(ford.x + farNormX * 15.5, ford.z + farNormZ * 15.5, 0.8);
+  const exitPt = nudgeToSafeTerrain(
+    ford.x + farNormX * 22.0,
+    ford.z + farNormZ * 22.0,
+    0.8,
+    isCavalry,
+  );
   const toExitDot =
     (exitPt.x - fromX) * farNormX + (exitPt.z - fromZ) * farNormZ;
   if (isInRiverFord(fromX, fromZ)) {
-    return toExitDot > 4.0 ? exitPt : finalTarget;
+    return toExitDot > 5.0 ? exitPt : finalTarget;
   }
   const beforeFordDot = (ford.x - fromX) * farNormX + (ford.z - fromZ) * farNormZ;
-  if (beforeFordDot > -2.0) {
+  if (beforeFordDot > -3.0) {
     return ford;
   }
   return finalTarget;
+}
+
+function segmentClearOfImpassable(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  isCavalry: boolean,
+): boolean {
+  const d = hypot(bx - ax, bz - az);
+  const steps = Math.max(4, Math.min(24, ((d / 6.0) | 0) + 1));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const sx = ax + (bx - ax) * t;
+    const sz = az + (bz - az) * t;
+    if (!isTraversableTarget(sx, sz, isCavalry)) return false;
+  }
+  return true;
 }
 
 export function steerAroundTerrain(
@@ -888,16 +1049,19 @@ export function steerAroundTerrain(
   fromZ: number,
   targetX: number,
   targetZ: number,
+  isCavalry = false,
 ): Vec2 {
-  const safeTarget = isTraversableTarget(targetX, targetZ)
+  const safeTarget = isTraversableTarget(targetX, targetZ, isCavalry)
     ? { x: targetX, z: targetZ }
-    : nudgeToSafeTerrain(targetX, targetZ, 0.8);
+    : nudgeToSafeTerrain(targetX, targetZ, 0.8, isCavalry);
 
   const totalDist = hypot(safeTarget.x - fromX, safeTarget.z - fromZ);
   if (totalDist < 1.5) return safeTarget;
 
-  const samples = Math.max(8, Math.min(26, ((totalDist / 7.5) | 0) + 2));
+  const samples = Math.max(8, Math.min(36, ((totalDist / 7.5) | 0) + 2));
   let crossesDeepWater = false;
+  let crossesSteepCliff = false;
+  let firstCliffDist = totalDist;
   for (let i = 1; i < samples; i++) {
     const t = i / samples;
     const sx = fromX + (safeTarget.x - fromX) * t;
@@ -905,6 +1069,10 @@ export function steerAroundTerrain(
     if (isDeepWater(sx, sz)) {
       crossesDeepWater = true;
       break;
+    }
+    if (!crossesSteepCliff && !isTraversableTarget(sx, sz, isCavalry)) {
+      crossesSteepCliff = true;
+      firstCliffDist = totalDist * t;
     }
   }
 
@@ -920,7 +1088,7 @@ export function steerAroundTerrain(
     if (fromReg === tgtReg) {
       const midX = (fromX + safeTarget.x) * 0.5;
       const midZ = (fromZ + safeTarget.z) * 0.5;
-      if (isDeepWater(midX, midZ) || sampleRiverSignedDist(midX, midZ) < 6) {
+      if (isDeepWater(midX, midZ) || sampleRiverSignedDist(midX, midZ) < 10) {
         const anchor =
           fromReg === 'sw_camp'
             ? WORLD.campCenter
@@ -930,7 +1098,12 @@ export function steerAroundTerrain(
         const ax = anchor.x - midX;
         const az = anchor.z - midZ;
         const aLen = hypot(ax, az) || 1;
-        nextGoal = nudgeToSafeTerrain(midX + (ax / aLen) * 18, midZ + (az / aLen) * 18, 0.8);
+        nextGoal = nudgeToSafeTerrain(
+          midX + (ax / aLen) * 26,
+          midZ + (az / aLen) * 26,
+          0.8,
+          isCavalry,
+        );
       }
     } else if (
       (fromReg === 'sw_camp' && tgtReg === 'east_peninsula') ||
@@ -943,16 +1116,16 @@ export function steerAroundTerrain(
         hypot(safeTarget.x - fSouth.x, safeTarget.z - fSouth.z);
       const ford = costC <= costS ? fCon : fSouth;
       const fromWest = fromReg === 'sw_camp';
-      const useOpenSouthExit = fromWest && ford === fSouth;
       nextGoal = routeAcrossFord(
         fromX,
         fromZ,
         ford,
-        fromWest ? -0.804 : 0.804,
-        fromWest ? 0.595 : -0.595,
-        fromWest ? (useOpenSouthExit ? 0.25 : 0.804) : -0.804,
-        fromWest ? (useOpenSouthExit ? -0.968 : -0.595) : 0.595,
+        fromWest ? -0.838 : 0.838,
+        fromWest ? 0.545 : -0.545,
+        fromWest ? 0.838 : -0.838,
+        fromWest ? -0.545 : 0.545,
         safeTarget,
+        isCavalry,
       );
     } else if (
       (fromReg === 'north_hun' && tgtReg === 'east_peninsula') ||
@@ -963,19 +1136,42 @@ export function steerAroundTerrain(
         fromX,
         fromZ,
         fHun,
-        fromNorth ? -0.605 : 0.605,
-        fromNorth ? -0.796 : 0.796,
-        fromNorth ? 0.605 : -0.605,
-        fromNorth ? 0.796 : -0.796,
+        fromNorth ? -0.447 : 0.447,
+        fromNorth ? -0.894 : 0.894,
+        fromNorth ? 0.447 : -0.447,
+        fromNorth ? 0.894 : -0.894,
         safeTarget,
+        isCavalry,
       );
     } else {
       // north_hun <-> sw_camp 两跳经停东半岛两渡口
       if (fromReg === 'north_hun') {
-        nextGoal = routeAcrossFord(fromX, fromZ, fHun, -0.605, -0.796, 0.605, 0.796, fCon);
+        nextGoal = routeAcrossFord(fromX, fromZ, fHun, -0.447, -0.894, 0.447, 0.894, fCon, isCavalry);
       } else {
-        nextGoal = routeAcrossFord(fromX, fromZ, fCon, -0.804, 0.595, 0.804, -0.595, fHun);
+        nextGoal = routeAcrossFord(fromX, fromZ, fCon, -0.838, 0.545, 0.838, -0.545, fHun, isCavalry);
       }
+    }
+  } else if (crossesSteepCliff) {
+    // 遇到硬不可通行陡坡/崖壁（>24° 步 / >20° 骑）自动切向绕行
+    const baseAng = Math.atan2(safeTarget.z - fromZ, safeTarget.x - fromX);
+    const probeDist = clamp(firstCliffDist + 24, 22, Math.min(84, totalDist));
+    const offsets = [0.45, -0.45, 0.85, -0.85, 1.25, -1.25, 1.65, -1.65];
+    let bestDetour: Vec2 | null = null;
+    let bestScore = Infinity;
+    for (let oi = 0; oi < offsets.length; oi++) {
+      const ang = baseAng + offsets[oi];
+      const cx = fromX + Math.cos(ang) * probeDist;
+      const cz = fromZ + Math.sin(ang) * probeDist;
+      if (!isTraversableTarget(cx, cz, isCavalry)) continue;
+      if (!segmentClearOfImpassable(fromX, fromZ, cx, cz, isCavalry)) continue;
+      const score = hypot(safeTarget.x - cx, safeTarget.z - cz);
+      if (score < bestScore) {
+        bestScore = score;
+        bestDetour = { x: cx, z: cz };
+      }
+    }
+    if (bestDetour) {
+      nextGoal = bestDetour;
     }
   }
 
@@ -997,6 +1193,7 @@ export function computeTerrainSpeedFactor(
 ): number {
   const safeSlope = Number.isNaN(slope) ? 0 : slope;
   const isCav = isCavalryUnit(unitType);
+  const maxSlope = getMaxTraversableSlope(isCav);
 
   let slopeFactor: number;
   if (directionalSlopeOverride !== undefined && Number.isFinite(directionalSlopeOverride)) {
@@ -1009,10 +1206,18 @@ export function computeTerrainSpeedFactor(
     slopeFactor = clamp(1 - slopePenalty, 0.55, 1.0);
   }
 
+  // 中坡惩罚（高于可作战主坡面 15°、低于硬不可通行 20°/24°）：显著减速
+  if (safeSlope > COMBAT_MAIN_SLOPE) {
+    const midSpan = Math.max(0.05, maxSlope - COMBAT_MAIN_SLOPE);
+    const midT = clamp((safeSlope - COMBAT_MAIN_SLOPE) / midSpan, 0, 1);
+    const midMul = isCav ? 0.68 - midT * 0.24 : 0.78 - midT * 0.24;
+    slopeFactor *= midMul;
+  }
+
   const forestFactor = inForest ? (isCav ? 0.66 : faction === 'laterjin' ? 0.9 : 0.8) : 1.0;
   const fordFactor = inFord ? (fordSpeedMulOverride ?? (isCav ? 0.64 : 0.7)) : 1.0;
   const pathBonus = !inForest && !inFord && isOnWithdrawalPath(x, z) ? 1.05 : 1.0;
-  return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.36, 1.2);
+  return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.28, 1.2);
 }
 
 export function computeFormationLooseness(
@@ -1078,7 +1283,7 @@ function pushCavalryWedgeSlots(
       const jFwd = slotJitter(idx, 2) * jitterAmp;
       const rawX = p.centerX + rightX * (lateralOff + jLat) + fwdX * (forwardOff - tipPullBack + jFwd);
       const rawZ = p.centerZ + rightZ * (lateralOff + jLat) + fwdZ * (forwardOff - tipPullBack + jFwd);
-      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35);
+      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35, true);
       output.push({ x: safe.x, z: safe.z, rank, file });
       idx++;
     }
@@ -1294,7 +1499,7 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       const rawZ =
         p.centerZ + rightZ * (lateralOffset + jLat) + fwdZ * (rankForwardOffset + curveForward + jFwd);
 
-      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35);
+      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35, isCavalryUnit(p.unitType));
       output.push({ x: safe.x, z: safe.z, rank, file });
       idx++;
     }
@@ -1339,6 +1544,7 @@ export function computeMultiSquadTargets(
   destX: number,
   destZ: number,
   explicitFacing?: number,
+  unitTypes?: readonly UnitType[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1352,7 +1558,8 @@ export function computeMultiSquadTargets(
   avgX /= n;
   avgZ /= n;
 
-  const safeDest = nudgeToSafeTerrain(destX, destZ, 1.0);
+  const anyCav = unitTypes ? unitTypes.some((u) => isCavalryUnit(u)) : false;
+  const safeDest = nudgeToSafeTerrain(destX, destZ, 1.0, anyCav);
   const dx = safeDest.x - avgX;
   const dz = safeDest.z - avgZ;
   const dist = hypot(dx, dz);
@@ -1364,7 +1571,9 @@ export function computeMultiSquadTargets(
         : 1.57;
 
   if (n === 1) {
-    return [{ x: safeDest.x, z: safeDest.z, facing }];
+    const isCav0 = unitTypes ? isCavalryUnit(unitTypes[0]) : false;
+    const singleSafe = nudgeToSafeTerrain(destX, destZ, 1.0, isCav0);
+    return [{ x: singleSafe.x, z: singleSafe.z, facing }];
   }
 
   const rightX = Math.cos(facing);
@@ -1374,9 +1583,16 @@ export function computeMultiSquadTargets(
 
   const results = new Array<SquadMoveTarget>(n);
   for (let slot = 0; slot < n; slot++) {
+    const origIdx = orderIndices[slot];
+    const isCav = unitTypes ? isCavalryUnit(unitTypes[origIdx]) : false;
     const offset = (slot - (n - 1) * 0.5) * lateralStep;
-    const safe = nudgeToSafeTerrain(safeDest.x + rightX * offset, safeDest.z + rightZ * offset, 1.0);
-    results[orderIndices[slot]] = { x: safe.x, z: safe.z, facing };
+    const safe = nudgeToSafeTerrain(
+      safeDest.x + rightX * offset,
+      safeDest.z + rightZ * offset,
+      1.0,
+      isCav,
+    );
+    results[origIdx] = { x: safe.x, z: safe.z, facing };
   }
   return results;
 }
@@ -1386,6 +1602,7 @@ export function computePreserveFormationTargets(
   destX: number,
   destZ: number,
   explicitFacing?: number,
+  unitTypes?: readonly UnitType[],
 ): SquadMoveTarget[] {
   const n = squadCenters.length;
   if (n === 0) return [];
@@ -1399,7 +1616,8 @@ export function computePreserveFormationTargets(
   avgX /= n;
   avgZ /= n;
 
-  const safeDest = nudgeToSafeTerrain(destX, destZ, 1.0);
+  const anyCav = unitTypes ? unitTypes.some((u) => isCavalryUnit(u)) : false;
+  const safeDest = nudgeToSafeTerrain(destX, destZ, 1.0, anyCav);
   const dx = safeDest.x - avgX;
   const dz = safeDest.z - avgZ;
   const dist = hypot(dx, dz);
@@ -1411,14 +1629,17 @@ export function computePreserveFormationTargets(
         : 1.57;
 
   if (n === 1) {
-    return [{ x: safeDest.x, z: safeDest.z, facing }];
+    const isCav0 = unitTypes ? isCavalryUnit(unitTypes[0]) : false;
+    const singleSafe = nudgeToSafeTerrain(destX, destZ, 1.0, isCav0);
+    return [{ x: singleSafe.x, z: singleSafe.z, facing }];
   }
 
   const results = new Array<SquadMoveTarget>(n);
   for (let i = 0; i < n; i++) {
+    const isCav = unitTypes ? isCavalryUnit(unitTypes[i]) : false;
     const offX = squadCenters[i].x - avgX;
     const offZ = squadCenters[i].z - avgZ;
-    const safe = nudgeToSafeTerrain(safeDest.x + offX, safeDest.z + offZ, 1.0);
+    const safe = nudgeToSafeTerrain(safeDest.x + offX, safeDest.z + offZ, 1.0, isCav);
     results[i] = { x: safe.x, z: safe.z, facing };
   }
   return results;
@@ -1441,14 +1662,16 @@ export function computeLineFormationTargets(
   const n = squadCenters.length;
   if (n === 0) return [];
 
-  const startClamped = clampToWorld(lineStart.x, lineStart.z);
-  const endClamped = clampToWorld(lineEnd.x, lineEnd.z);
+  const anyCavLine = unitTypes ? unitTypes.some((u) => isCavalryUnit(u)) : false;
+  const resolvedLine = resolveOrderLine(lineStart, lineEnd, anyCavLine);
+  const startClamped = resolvedLine.validStart;
+  const endClamped = resolvedLine.validEnd;
 
   const lx = endClamped.x - startClamped.x;
   const lz = endClamped.z - startClamped.z;
   const lineLen = hypot(lx, lz);
   if (lineLen < 2.5) {
-    return computeMultiSquadTargets(squadCenters, endClamped.x, endClamped.z);
+    return computeMultiSquadTargets(squadCenters, endClamped.x, endClamped.z, undefined, unitTypes);
   }
 
   let avgX = 0;
@@ -1483,7 +1706,8 @@ export function computeLineFormationTargets(
 
   const facing = safeAtan2(fwdX, fwdZ, 1.57);
   if (n === 1) {
-    const safeMid = nudgeToSafeTerrain(midX, midZ, 1.0);
+    const isCav0 = unitTypes ? isCavalryUnit(unitTypes[0]) : false;
+    const safeMid = nudgeToSafeTerrain(midX, midZ, 1.0, isCav0);
     const cols = clamp(Math.round(lineLen / Math.max(1.1, singleUnitSpacing)), 4, 40);
     return [{ x: safeMid.x, z: safeMid.z, facing, customCols: cols }];
   }
@@ -1566,6 +1790,7 @@ export function computeLineFormationTargets(
             midX + rightX * offset + fwdX * cFwdOff,
             midZ + rightZ * offset + fwdZ * cFwdOff,
             1.0,
+            true,
           );
           results[idx] = { x: safe.x, z: safe.z, facing };
         } else {
@@ -1577,6 +1802,7 @@ export function computeLineFormationTargets(
               midX + rightX * offset + fwdX * cFwdOff,
               midZ + rightZ * offset + fwdZ * cFwdOff,
               1.0,
+              true,
             );
             results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
           }
@@ -1587,6 +1813,7 @@ export function computeLineFormationTargets(
               midX + rightX * offset + fwdX * cFwdOff,
               midZ + rightZ * offset + fwdZ * cFwdOff,
               1.0,
+              true,
             );
             results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
           }
@@ -1604,9 +1831,11 @@ export function computeLineFormationTargets(
 
   const results = new Array<SquadMoveTarget>(n);
   for (let slot = 0; slot < n; slot++) {
+    const origIdx = orderIndices[slot];
+    const isCav = unitTypes ? isCavalryUnit(unitTypes[origIdx]) : false;
     const offset = (slot - (n - 1) * 0.5) * step;
-    const safe = nudgeToSafeTerrain(midX + rightX * offset, midZ + rightZ * offset, 1.0);
-    results[orderIndices[slot]] = { x: safe.x, z: safe.z, facing };
+    const safe = nudgeToSafeTerrain(midX + rightX * offset, midZ + rightZ * offset, 1.0, isCav);
+    results[origIdx] = { x: safe.x, z: safe.z, facing };
   }
   return results;
 }

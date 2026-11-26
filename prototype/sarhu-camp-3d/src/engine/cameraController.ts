@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { sampleTerrainHeight, type PerformanceTier } from '../shared/contracts';
-import type { ScenarioConfig } from './scenarioRegistry';
+import { sampleTerrainHeight, smoothStep, type PerformanceTier } from '../shared/contracts';
+import { getScenarioConfig, type CameraLimitsConfig, type ScenarioConfig } from './scenarioRegistry';
 
 export interface CameraPoseSnapshot {
   x: number;
@@ -62,6 +62,7 @@ export class RtsCameraController {
 
   private shakeTimeLeft = 0;
   private shakeIntensity = 0;
+  private limits: CameraLimitsConfig = getScenarioConfig('sarhu').cameraLimits;
 
   constructor(deps: CameraControllerDeps) {
     this.camera = deps.camera;
@@ -71,21 +72,36 @@ export class RtsCameraController {
     this.onPostResize = deps.onPostResize;
   }
 
+  private getEffectiveMinPitch(dist: number): number {
+    const l = this.limits;
+    if (dist <= l.highAltStartDist || l.maxDist <= l.highAltStartDist) {
+      return l.minPitch;
+    }
+    const t = smoothStep(l.highAltStartDist, l.maxDist, dist);
+    return THREE.MathUtils.lerp(l.minPitch, l.highAltMinPitch, t);
+  }
+
+  private clampPitchForDist(pitch: number, dist: number): number {
+    const minP = this.inspectMode ? 0.18 : this.getEffectiveMinPitch(dist);
+    return Math.max(minP, Math.min(this.limits.maxPitch, pitch));
+  }
+
   public resetToScenario(config: ScenarioConfig): void {
     const d = config.defaultCamera;
+    this.limits = config.cameraLimits;
     this.inspectMode = false;
     this.shakeTimeLeft = 0;
     this.shakeIntensity = 0;
     this.target.set(d.x, sampleTerrainHeight(d.x, d.z), d.z);
-    this.dist = d.dist;
+    this.dist = THREE.MathUtils.clamp(d.dist, this.limits.minDist, this.limits.maxDist);
     this.yaw = d.yaw;
-    this.pitch = d.pitch;
+    this.pitch = this.clampPitchForDist(d.pitch, this.dist);
     this.desiredTargetX = d.x;
     this.desiredTargetZ = d.z;
-    this.desiredDist = d.dist;
+    this.desiredDist = this.dist;
     this.desiredYaw = d.yaw;
-    this.desiredPitch = d.pitch;
-    this.savedPose = { ...d };
+    this.desiredPitch = this.pitch;
+    this.savedPose = { ...d, dist: this.dist, pitch: this.pitch };
     this.updateTransform();
   }
 
@@ -100,7 +116,8 @@ export class RtsCameraController {
     this.desiredTargetX = cx;
     this.desiredTargetZ = cz;
     if (dist !== undefined) {
-      this.desiredDist = Math.max(6, Math.min(185, dist));
+      this.desiredDist = THREE.MathUtils.clamp(dist, this.limits.minDist, this.limits.maxDist);
+      this.desiredPitch = this.clampPitchForDist(this.desiredPitch, this.desiredDist);
     }
     this.onDirty();
   }
@@ -119,19 +136,26 @@ export class RtsCameraController {
       this.yaw = yaw;
       this.desiredYaw = yaw;
     }
+    if (dist !== undefined) {
+      const clampedDist = THREE.MathUtils.clamp(
+        dist,
+        this.inspectMode ? 4.2 : this.limits.minDist,
+        this.limits.maxDist,
+      );
+      this.dist = clampedDist;
+      this.desiredDist = clampedDist;
+    }
     if (pitch !== undefined) {
-      const clampedPitch = Math.max(0.24, Math.min(1.38, pitch));
+      const clampedPitch = this.clampPitchForDist(pitch, this.dist);
       this.pitch = clampedPitch;
       this.desiredPitch = clampedPitch;
+    } else {
+      this.pitch = this.clampPitchForDist(this.pitch, this.dist);
+      this.desiredPitch = this.clampPitchForDist(this.desiredPitch, this.desiredDist);
     }
     this.desiredTargetX = cx;
     this.desiredTargetZ = cz;
     this.target.set(cx, sampleTerrainHeight(cx, cz), cz);
-    if (dist !== undefined) {
-      const clampedDist = Math.max(6, Math.min(185, dist));
-      this.dist = clampedDist;
-      this.desiredDist = clampedDist;
-    }
     this.updateTransform();
   }
 
@@ -139,7 +163,7 @@ export class RtsCameraController {
     const dYaw = Math.abs(dx) * 0.0055;
     const dPitch = Math.abs(dy) * 0.005;
     this.desiredYaw -= dx * 0.0055;
-    this.desiredPitch = Math.max(0.24, Math.min(1.38, this.desiredPitch + dy * 0.005));
+    this.desiredPitch = this.clampPitchForDist(this.desiredPitch + dy * 0.005, this.desiredDist);
     this.yaw = this.desiredYaw;
     this.pitch = this.desiredPitch;
     this.updateTransform();
@@ -149,11 +173,15 @@ export class RtsCameraController {
   public applyWheelZoom(deltaY: number): void {
     // 比例阻尼缩放：兼容 Mac 触控板高频微幅双指滑动与传统鼠标滚轮
     const norm = THREE.MathUtils.clamp(deltaY, -140, 140) / 140;
+    const minD = this.inspectMode ? 4.2 : this.limits.minDist;
+    const maxD = this.inspectMode ? 18 : this.limits.maxDist;
     this.desiredDist = THREE.MathUtils.clamp(
       this.desiredDist * Math.pow(1.18, norm),
-      4.2,
-      185,
+      minD,
+      maxD,
     );
+    // 高空压陡 pitch：拉远时自动抬高最小俯角，拉近后仍可自由低俯指挥
+    this.desiredPitch = this.clampPitchForDist(this.desiredPitch, this.desiredDist);
     this.onDirty();
   }
 
@@ -202,7 +230,7 @@ export class RtsCameraController {
     dt: number,
     bounds: { maxX: number; maxZ: number },
   ): CameraControlStep {
-    const panSpeed = (0.65 * this.desiredDist + 16) * dt;
+    const panSpeed = (0.85 * this.desiredDist + 18) * dt;
     const rotSpeed = 1.45 * dt;
     let moved = false;
     let pannedDist = 0;
@@ -377,7 +405,11 @@ export class RtsCameraController {
     if (!this.sunLight.castShadow) return;
 
     const shadowRes = Math.max(512, this.sunLight.shadow.mapSize.x || 1024);
-    const halfSpan = THREE.MathUtils.clamp(this.dist * 0.85, 40, 80);
+    const halfSpan = THREE.MathUtils.clamp(
+      this.dist * this.limits.shadowDistMul,
+      this.limits.shadowHalfMin,
+      this.limits.shadowHalfMax,
+    );
     const texelSize = (halfSpan * 2) / shadowRes;
 
     this.shadowRight.crossVectors(this.shadowBasisUp, this.sunDir).normalize();
@@ -393,17 +425,20 @@ export class RtsCameraController {
       .addScaledVector(this.shadowUp, ry)
       .addScaledVector(this.sunDir, rz);
 
+    const sunOffsetDist = Math.max(210, halfSpan * 1.85);
     const cam = this.sunLight.shadow.camera;
     cam.left = -halfSpan;
     cam.right = halfSpan;
     cam.top = halfSpan;
     cam.bottom = -halfSpan;
+    cam.near = 10;
+    cam.far = Math.max(480, sunOffsetDist + halfSpan * 2.2);
     cam.updateProjectionMatrix();
 
     this.sunLight.target.position.copy(this.shadowTargetSnapped);
     this.sunLight.position
       .copy(this.shadowTargetSnapped)
-      .addScaledVector(this.sunDir, 190);
+      .addScaledVector(this.sunDir, sunOffsetDist);
     this.sunLight.target.updateMatrixWorld();
   }
 

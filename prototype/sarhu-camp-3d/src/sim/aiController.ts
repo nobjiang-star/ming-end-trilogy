@@ -124,11 +124,11 @@ export const OPENING_AMBUSH_JIN_IDS: readonly string[] = [
 export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   {
     id: 'jin-arch-1',
-    name: '正白旗 · 吉林崖西坡弓营',
+    name: '正白旗 · 东坡前哨弓营',
     unitType: 'laterjin_archer',
     count: 100,
-    spawnX: 104,
-    spawnZ: -28,
+    spawnX: 90,
+    spawnZ: -24,
     facing: -1.45,
     role: 'front_harass',
     activationDelaySec: 40,
@@ -136,11 +136,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-heavy-1',
-    name: '镶白旗 · 吉林崖守军巴牙喇',
+    name: '镶白旗 · 东坡前哨巴牙喇',
     unitType: 'laterjin_heavy_melee',
     count: 120,
-    spawnX: 98,
-    spawnZ: -14,
+    spawnX: 82,
+    spawnZ: -6,
     facing: -1.55,
     role: 'north_pressure',
     activationDelaySec: 40,
@@ -151,8 +151,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶黄旗 · 浑河渡口铁骑',
     unitType: 'laterjin_cavalry',
     count: 140,
-    spawnX: 100,
-    spawnZ: -34,
+    spawnX: 72,
+    spawnZ: -38,
     facing: -1.8,
     role: 'flank_envelop',
     activationDelaySec: 40,
@@ -160,11 +160,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-heavy-2',
-    name: '正黄旗 · 吉林崖南翼重步',
+    name: '正黄旗 · 东坡南翼重步',
     unitType: 'laterjin_heavy_melee',
     count: 120,
-    spawnX: 102,
-    spawnZ: 22,
+    spawnX: 88,
+    spawnZ: 30,
     facing: -1.65,
     role: 'east_flank',
     activationDelaySec: 40,
@@ -172,11 +172,11 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
   {
     id: 'jin-cav-1b',
-    name: '正蓝旗 · 吉林崖南翼驰射铁骑',
+    name: '正蓝旗 · 东坡南翼驰射铁骑',
     unitType: 'laterjin_cavalry',
     count: 160,
-    spawnX: 106,
-    spawnZ: 36,
+    spawnX: 92,
+    spawnZ: 54,
     facing: -1.75,
     role: 'flank_envelop',
     activationDelaySec: 40,
@@ -187,8 +187,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '正红旗 · 苏子河截渡铁骑',
     unitType: 'laterjin_cavalry',
     count: 120,
-    spawnX: 44,
-    spawnZ: 96,
+    spawnX: -70,
+    spawnZ: 224,
     facing: -1.2,
     role: 'flank_envelop',
     activationDelaySec: 85,
@@ -199,8 +199,8 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
     name: '镶红旗 · 萨尔浒攻坚弓营',
     unitType: 'laterjin_archer',
     count: 80,
-    spawnX: 16,
-    spawnZ: 112,
+    spawnX: -148,
+    spawnZ: 248,
     facing: -0.9,
     role: 'front_harass',
     activationDelaySec: 110,
@@ -215,7 +215,7 @@ interface ScheduledReinforcement {
   spec: JinSquadSpawnSpec;
 }
 
-/** 第 2 波（330s / 推进吉林崖 +420）、第 3 波（750s 狂风渡口南岸 +340）与第 4 波（1140s 入夜合围 +240），四波次累计 1,840 @ 1.0x | 920 @ 0.5x */
+/** 第 2 波（330s / 推进东高地 +420）、第 3 波（750s 狂风渡口南岸 +340）与第 4 波（1140s 入夜合围 +240），四波次累计 1,840 @ 1.0x | 920 @ 0.5x */
 export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
   {
     triggerTimeSec: 330,
@@ -226,8 +226,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '正白旗 · 界藩东麓驰援铁骑',
       unitType: 'laterjin_cavalry',
       count: 160,
-      spawnX: 146,
-      spawnZ: -24,
+      spawnX: 338,
+      spawnZ: -42,
       facing: -1.65,
       role: 'flank_envelop',
       activationDelaySec: 0,
@@ -243,7 +243,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '正蓝旗 · 东山巴牙喇援军',
       unitType: 'laterjin_heavy_melee',
       count: 140,
-      spawnX: 142,
+      spawnX: 324,
       spawnZ: -8,
       facing: -1.7,
       role: 'east_flank',
@@ -260,8 +260,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '镶蓝旗 · 吉林崖东援弓营',
       unitType: 'laterjin_archer',
       count: 120,
-      spawnX: 144,
-      spawnZ: 8,
+      spawnX: 330,
+      spawnZ: 26,
       facing: -1.6,
       role: 'north_pressure',
       activationDelaySec: 0,
@@ -276,8 +276,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '正黄旗 · 渡口截杀铁骑',
       unitType: 'laterjin_cavalry',
       count: 160,
-      spawnX: 8,
-      spawnZ: 132,
+      spawnX: -120,
+      spawnZ: 290,
       facing: -0.6,
       role: 'pursuit_cutoff',
       activationDelaySec: 0,
@@ -292,8 +292,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '正红旗 · 浑河突袭铁骑',
       unitType: 'laterjin_cavalry',
       count: 100,
-      spawnX: 54,
-      spawnZ: 128,
+      spawnX: 10,
+      spawnZ: 260,
       facing: -0.5,
       role: 'flank_envelop',
       activationDelaySec: 0,
@@ -308,8 +308,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '镶红旗 · 南岸压制弓营',
       unitType: 'laterjin_archer',
       count: 80,
-      spawnX: 34,
-      spawnZ: 134,
+      spawnX: -45,
+      spawnZ: 285,
       facing: -0.5,
       role: 'front_harass',
       activationDelaySec: 0,
@@ -324,8 +324,8 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '镶蓝旗 · 河口合围铁骑',
       unitType: 'laterjin_cavalry',
       count: 120,
-      spawnX: -18,
-      spawnZ: 118,
+      spawnX: -195,
+      spawnZ: 225,
       facing: 0.4,
       role: 'pursuit_cutoff',
       activationDelaySec: 0,
@@ -340,9 +340,9 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
       name: '正红旗 · 北渡合围巴牙喇',
       unitType: 'laterjin_heavy_melee',
       count: 120,
-      spawnX: 56,
-      spawnZ: 112,
-      facing: -0.4,
+      spawnX: -36,
+      spawnZ: -190,
+      facing: 0.1,
       role: 'east_flank',
       activationDelaySec: 0,
       waveIndex: 4,
@@ -456,7 +456,9 @@ export class LaterJinAIController {
     }
 
     const withdrawingMing = mingActive.filter(
-      (m) => m.command === 'WITHDRAW' || (m.onWithdrawalPath && m.centerX < -78 && m.centerZ > 30),
+      (m) =>
+        m.command === 'WITHDRAW' ||
+        (m.onWithdrawalPath && m.centerX < WORLD.strandedWagonsCenter.x - 10),
     );
 
     const pursuerIds = new Set<string>();
@@ -639,7 +641,7 @@ export class LaterJinAIController {
       const tzDir = -ux * dir;
       const rawX = jin.centerX + txDir * leadArc - ux * Math.max(-10, Math.min(10, radialErr * 0.72));
       const rawZ = jin.centerZ + tzDir * leadArc - uz * Math.max(-10, Math.min(10, radialErr * 0.72));
-      return nudgeToSafeTerrain(rawX, rawZ, 1.3);
+      return nudgeToSafeTerrain(rawX, rawZ, 1.3, true);
     };
 
     const primary = tryDir(mem.orbitDir);
@@ -658,6 +660,7 @@ export class LaterJinAIController {
       target.centerX + ux * desiredRadius,
       target.centerZ + uz * desiredRadius,
       1.3,
+      true,
     );
     return fallbackAway;
   }
@@ -717,6 +720,7 @@ export class LaterJinAIController {
         jin.centerX + (ux * 0.7 + escX * 0.3) * 24,
         jin.centerZ + (uz * 0.7 + escZ * 0.3) * 24,
         1.4,
+        true,
       );
       return {
         squadId: jin.id,
@@ -758,6 +762,7 @@ export class LaterJinAIController {
         target.centerX + perpX * sideLead,
         target.centerZ + perpZ * sideLead,
         1.0,
+        true,
       );
 
       return {
@@ -795,13 +800,14 @@ export class LaterJinAIController {
       const ruz = rz / rLen;
       const primaryX = jin.centerX + rux * 18 + ruz * 9 * mem.orbitDir;
       const primaryZ = jin.centerZ + ruz * 18 - rux * 9 * mem.orbitDir;
-      let safeKite = nudgeToSafeTerrain(primaryX, primaryZ, 1.3);
+      let safeKite = nudgeToSafeTerrain(primaryX, primaryZ, 1.3, true);
       if (hypot(safeKite.x - jin.centerX, safeKite.z - jin.centerZ) < 6.0) {
         mem.orbitDir = mem.orbitDir === 1 ? -1 : 1;
         safeKite = nudgeToSafeTerrain(
           jin.centerX + rux * 18 + ruz * 9 * mem.orbitDir,
           jin.centerZ + ruz * 18 - rux * 9 * mem.orbitDir,
           1.3,
+          true,
         );
       }
 
@@ -845,6 +851,7 @@ export class LaterJinAIController {
             target.centerX + ux * 24 + uz * 10 * mem.orbitDir,
             target.centerZ + uz * 24 - ux * 10 * mem.orbitDir,
             1.3,
+            true,
           )
         : this.computeOrbitWaypoint(jin, mem, target, ux, uz, dist, 25.0);
 
@@ -1026,10 +1033,12 @@ export class LaterJinAIController {
     const invEvacLen = toEvacLen > 0.01 ? 1 / toEvacLen : 0;
 
     const lead = dist > 14 ? Math.min(16, dist * 0.35) : 0;
+    const isCavJin = jin.unitType === 'laterjin_cavalry';
     const intercept = nudgeToSafeTerrain(
       target.centerX + toEvacX * invEvacLen * lead,
       target.centerZ + toEvacZ * invEvacLen * lead,
       1.0,
+      isCavJin,
     );
 
     const preferMelee =
@@ -1071,7 +1080,10 @@ export class LaterJinAIController {
       if (m.orderState === 'WAVERING') score -= 10;
       if (
         m.isVanguardPlayer === false &&
-        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+        (timeSec >= 540 ||
+          m.aliveCount <= 18 ||
+          m.orderState === 'ROUTED' ||
+          m.centerX < WORLD.suziConfluenceFord.x - 15)
       ) {
         score += 220;
       }
@@ -1105,7 +1117,10 @@ export class LaterJinAIController {
       if (m.command === 'WITHDRAW' || m.onWithdrawalPath) score -= 24;
       if (
         m.isVanguardPlayer === false &&
-        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+        (timeSec >= 540 ||
+          m.aliveCount <= 18 ||
+          m.orderState === 'ROUTED' ||
+          m.centerX < WORLD.suziConfluenceFord.x - 15)
       ) {
         score += 220;
       }
@@ -1115,7 +1130,7 @@ export class LaterJinAIController {
       }
       if (
         mem.role === 'pursuit_cutoff' &&
-        m.centerX < -45 &&
+        m.centerX < WORLD.suziConfluenceFord.x - 20 &&
         (m.isVanguardPlayer !== false || m.command === 'WITHDRAW')
       ) {
         score -= 16;
@@ -1148,7 +1163,10 @@ export class LaterJinAIController {
       if (m.unitType === 'ming_shield_guard') score += 8;
       if (
         m.isVanguardPlayer === false &&
-        (timeSec >= 540 || m.aliveCount <= 18 || m.orderState === 'ROUTED' || m.centerX < -25)
+        (timeSec >= 540 ||
+          m.aliveCount <= 18 ||
+          m.orderState === 'ROUTED' ||
+          m.centerX < WORLD.suziConfluenceFord.x - 15)
       ) {
         score += 220;
       }

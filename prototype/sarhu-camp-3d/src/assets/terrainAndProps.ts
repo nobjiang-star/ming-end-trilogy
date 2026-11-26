@@ -1,17 +1,16 @@
 /**
- * 模块：terrainAndProps（ADR-021 / ADR-022 360x360 浑河—苏子河—萨尔浒山—吉林崖雪寒战场环境）
- * 特性：
- *  1. 380x380 地形网格（192x192 分段）：雪坡（审美复原变体）、吉林崖绝壁、浅滩砂砾、南岸萨尔浒踩实泥土；
- *  2. Y/T 形浑河与苏子河水面 + 120 块顺流漂移浮冰（InstancedMesh）；
- *  3. 四大真实地理板块：
- *     - 浑河南岸 · 萨尔浒山高地大营 (-68, 92)：绑扎木栅、帐幕粮草、明军暗朱红战旗与阶段四入夜冲天火光；
- *     - 河西岸 · 滞留重型车营 (-58, -48)：16 辆被杜松弃留河后的重型偏厢车/辎重车阵（InstancedMesh）；
- *     - 苏子河北/东岸 · 界藩山吉林崖要塞 (132, -64)：崖顶急筑木栅土墙与后金八旗战旗；
- *     - 崖下 · 杜松千人先锋列阵台地 (48, -14)：指挥大纛与入夜「明兵举火」脉冲火炬群；
- *  4. 阶段四/五狂风黄沙与入夜天变动态光照系统（applyStageAtmosphere）。
+ * 模块：terrainAndProps（960m×960m 4×4 分块烘焙地形、1020m 渲染裙边、五段白盒地标与独立演武校场）
+ * 依据：docs/design/2026-11-26-第一关大地图纵深与30分钟节奏重做方案.md（阶段 1）
+ *  1. 战役场景 sarhu：4×4=16 块（每块 240m，64×64 分段，按块视锥裁剪）+ 1020m 渲染裙边；
+ *     所有顶点与 simWorker 共享同一张 512×512 烘焙高度图与法线；≥32° 崖壁强制深灰岩壁 + 碎石质感；
+ *  2. 阶段 1 暂不铺阶段 2 成片草木/乱石，以 5 座简洁白盒地标标注 0–960m 五段走廊纵深；
+ *  3. 独立训练场 training 维持原 360m/380m 小图、原程序化地形与林木围山，零回退。
  */
 import * as THREE from 'three';
 import {
+  CLIFF_ROCK_SLOPE,
+  COMBAT_MAIN_SLOPE,
+  SARHU_CORRIDOR_SEGMENTS,
   TRAINING_WORLD,
   WORLD,
   distToPath,
@@ -31,9 +30,13 @@ import {
   sampleSuziRiverCenterX,
   sampleSuziRiverHalfWidth,
   sampleTerrainHeight,
+  sampleTerrainNormalInto,
   sampleTerrainSlope,
 } from '../shared/contracts';
 import { getAssetTextures, type AssetTextureSet } from './textures';
+
+const TRAINING_TERRAIN_SIZE = 360;
+const TRAINING_TERRAIN_HALF = 180;
 
 export interface SceneAtmosphereLights {
   scene: THREE.Scene;
@@ -47,7 +50,7 @@ export interface SceneAtmosphereLights {
 }
 
 export interface BattlefieldEnv {
-  terrainMesh: THREE.Mesh;
+  terrainMesh: THREE.Object3D;
   group: THREE.Group;
   update(timeSec: number): void;
   applyStageAtmosphere(
@@ -72,109 +75,382 @@ function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-/** 1. 构建 380x380 高分辨率辽东雪寒山河地形网格 */
-function buildTerrainMesh(textures: AssetTextureSet): THREE.Mesh {
-  const terrainSpan = WORLD.size + 20;
-  const segments = 192;
-  const geo = new THREE.PlaneGeometry(terrainSpan, terrainSpan, segments, segments);
-  geo.rotateX(-Math.PI / 2);
-
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-
-  const colOchre = new THREE.Color('#8e7556');
-  const colDryGrass = new THREE.Color('#a48e5e');
-  const colRockSlope = new THREE.Color('#635f59');
-  const colJilinSlate = new THREE.Color('#4b4f56');
-  const colSnow = new THREE.Color('#d8e1ea');
-  const colCampEarth = new THREE.Color('#7a6349');
-  const colForestHumus = new THREE.Color('#534b3b');
-  const colFordGravel = new THREE.Color('#847b69');
-  const colRiverBed = new THREE.Color('#394044');
-  const tmp = new THREE.Color();
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const h = sampleTerrainHeight(x, z);
-    pos.setY(i, h);
-
-    const slope = sampleTerrainSlope(x, z);
-    const snow = sampleSnowMask(x, z);
-    const inCamp = isInCampZone(x, z);
-    const inForest = isInForestZone(x, z);
-    const inFord = isInRiverFord(x, z);
-    const riverDist = sampleRiverSignedDist(x, z);
-    const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
-
-    const patch =
-      Math.sin(x * 0.055 + 1.2) * Math.cos(z * 0.048 - 0.7) * 0.5 +
-      Math.sin((x + z) * 0.03) * 0.3 +
-      0.5;
-
-    tmp.copy(colOchre).lerp(colDryGrass, clamp01(patch * 0.72));
-
-    if (inForest) tmp.lerp(colForestHumus, 0.52);
-
-    if (inCamp) {
-      const campBlend = clamp01(1 - dCamp / (WORLD.campRadius + 4));
-      tmp.lerp(colCampEarth, 0.55 * campBlend + 0.14);
-    }
-
-    const roadDist = Math.min(
-      distToPath(x, z, WORLD.fushunNorthRoad),
-      distToPath(x, z, WORLD.fushunSouthRoad),
-    );
-    if (roadDist < 5.5 && riverDist > 2.2) {
-      tmp.lerp(colCampEarth, (1 - roadDist / 5.5) * 0.62);
-    }
-
-    const rockMask = clamp01((slope - 0.24) * 3.2);
-    if (rockMask > 0) {
-      const rockCol = isOnJilinCliff(x, z) ? colJilinSlate : colRockSlope;
-      tmp.lerp(rockCol, rockMask * 0.85);
-    }
-
-    // 初春山地残雪（审美复原变体）
-    if (snow > 0.02) {
-      tmp.lerp(colSnow, snow * 0.86);
-    }
-
-    // 河岸浅滩砂砾 & 深水河床
-    if (inFord && riverDist < 5.5) {
-      tmp.lerp(colFordGravel, 0.72);
-    } else if (riverDist < 1.2) {
-      const bedT = clamp01((1.2 - riverDist) / 4.2);
-      tmp.lerp(colRiverBed, bedT * 0.88);
-    }
-
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
-  }
-
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-
-  const mat = createTerrainStandardMaterial(textures);
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = 'battlefield_terrain';
-  mesh.receiveShadow = true;
-  mesh.castShadow = false;
-  return mesh;
+interface SarhuTerrainPalette {
+  colOchre: THREE.Color;
+  colDryGrass: THREE.Color;
+  colMidScree: THREE.Color;
+  colCliffSlate: THREE.Color;
+  colCliffScree: THREE.Color;
+  colSnow: THREE.Color;
+  colCampEarth: THREE.Color;
+  colForestHumus: THREE.Color;
+  colCreekMud: THREE.Color;
+  colFordGravel: THREE.Color;
+  colRiverBed: THREE.Color;
+  tmp: THREE.Color;
 }
 
-function createTerrainStandardMaterial(textures: AssetTextureSet): THREE.MeshStandardMaterial {
+function createSarhuTerrainPalette(): SarhuTerrainPalette {
+  return {
+    colOchre: new THREE.Color('#8e7556'),
+    colDryGrass: new THREE.Color('#a48e5e'),
+    colMidScree: new THREE.Color('#6c665c'),
+    colCliffSlate: new THREE.Color('#3b4047'),
+    colCliffScree: new THREE.Color('#575b61'),
+    colSnow: new THREE.Color('#d8e1ea'),
+    colCampEarth: new THREE.Color('#7a6349'),
+    colForestHumus: new THREE.Color('#5a5140'),
+    colCreekMud: new THREE.Color('#665c4b'),
+    colFordGravel: new THREE.Color('#8c826e'),
+    colRiverBed: new THREE.Color('#363f45'),
+    tmp: new THREE.Color(),
+  };
+}
+
+function writeSarhuVertexColor(
+  x: number,
+  z: number,
+  pal: SarhuTerrainPalette,
+  outColors: Float32Array,
+  idx3: number,
+): void {
+  const slope = sampleTerrainSlope(x, z);
+  const snow = sampleSnowMask(x, z);
+  const inCamp = isInCampZone(x, z);
+  const inForest = isInForestZone(x, z);
+  const inFord = isInRiverFord(x, z);
+  const riverDist = sampleRiverSignedDist(x, z);
+  const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
+
+  const patch =
+    Math.sin(x * 0.032 + 1.2) * Math.cos(z * 0.028 - 0.7) * 0.5 +
+    Math.sin((x + z) * 0.018) * 0.3 +
+    0.5;
+  const screeGrain =
+    Math.sin(x * 0.31 + z * 0.19) * Math.cos(x * 0.17 - z * 0.27) * 0.5 + 0.5;
+
+  const tmp = pal.tmp;
+  tmp.copy(pal.colOchre).lerp(pal.colDryGrass, clamp01(patch * 0.72));
+
+  if (inForest) tmp.lerp(pal.colForestHumus, 0.38);
+
+  if (inCamp) {
+    const campBlend = clamp01(1 - dCamp / (WORLD.campRadius + 6));
+    tmp.lerp(pal.colCampEarth, 0.55 * campBlend + 0.14);
+  }
+
+  const roadDist = Math.min(
+    distToPath(x, z, WORLD.fushunNorthRoad),
+    distToPath(x, z, WORLD.fushunSouthRoad),
+  );
+  if (roadDist < 8.5 && riverDist > 3.5) {
+    tmp.lerp(pal.colCampEarth, (1 - roadDist / 8.5) * 0.58);
+  }
+
+  // 中段溪谷湿泥凹槽提示（零碰撞）
+  const creekDist = distToPath(x, z, WORLD.midValleyCreek);
+  if (creekDist < 16 && riverDist > 8) {
+    tmp.lerp(pal.colCreekMud, (1 - creekDist / 16) * 0.48);
+  }
+
+  // 初春残雪（审美复原变体 · 仅在缓坡显露，绝不遮盖 ≥32° 崖壁）
+  if (snow > 0.02 && slope < CLIFF_ROCK_SLOPE) {
+    tmp.lerp(pal.colSnow, snow * 0.84);
+  }
+
+  // 中坡碎石土提示（>15°..32°）
+  if (slope > COMBAT_MAIN_SLOPE && slope < CLIFF_ROCK_SLOPE) {
+    const midT = clamp01((slope - COMBAT_MAIN_SLOPE) / (CLIFF_ROCK_SLOPE - COMBAT_MAIN_SLOPE));
+    tmp.lerp(pal.colMidScree, midT * 0.72);
+    tmp.lerp(pal.colCliffScree, midT * screeGrain * 0.32);
+  }
+
+  // 强制切换深灰岩壁 + 碎石质感（吉林崖 / 河岸陡坎 / 外围山墙 ≥ 32°），确保视觉通路 = 可下令通路
+  if (slope >= CLIFF_ROCK_SLOPE) {
+    const steepExtra = clamp01((slope - CLIFF_ROCK_SLOPE) / 0.45);
+    const isJilin = isOnJilinCliff(x, z);
+    tmp.copy(pal.colCliffSlate).lerp(pal.colCliffScree, screeGrain * (0.48 - steepExtra * 0.18));
+    if (isJilin) {
+      tmp.multiplyScalar(0.92);
+    }
+  }
+
+  // 河岸浅滩砂砾 & 深水河床
+  if (inFord && riverDist < 8.5) {
+    tmp.lerp(pal.colFordGravel, 0.76);
+  } else if (riverDist < 1.8) {
+    const bedT = clamp01((1.8 - riverDist) / 5.2);
+    tmp.lerp(pal.colRiverBed, bedT * 0.88);
+  }
+
+  outColors[idx3] = tmp.r;
+  outColors[idx3 + 1] = tmp.g;
+  outColors[idx3 + 2] = tmp.b;
+}
+
+/**
+ * 1. 构建 960m×960m 4×4=16 块分块地形网格（每块 240m，64×64 分段，按块视锥裁剪）+ 1020m 渲染裙边
+ */
+function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
+  const terrainGroup = new THREE.Group();
+  terrainGroup.name = 'sarhu_terrain_chunks';
+
+  const mat = createTerrainStandardMaterial(textures, 20);
+  const pal = createSarhuTerrainPalette();
+  const nOut = { x: 0, y: 1, z: 0 };
+
+  const CHUNKS_PER_AXIS = 4;
+  const CHUNK_SIZE = WORLD.size / CHUNKS_PER_AXIS; // 240m
+  const CHUNK_SEGMENTS = 64;
+
+  for (let czIdx = 0; czIdx < CHUNKS_PER_AXIS; czIdx++) {
+    for (let cxIdx = 0; cxIdx < CHUNKS_PER_AXIS; cxIdx++) {
+      const centerX = -WORLD.half + (cxIdx + 0.5) * CHUNK_SIZE;
+      const centerZ = -WORLD.half + (czIdx + 0.5) * CHUNK_SIZE;
+
+      const geo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, CHUNK_SEGMENTS, CHUNK_SEGMENTS);
+      geo.rotateX(-Math.PI / 2);
+
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      const norm = geo.attributes.normal as THREE.BufferAttribute;
+      const colors = new Float32Array(pos.count * 3);
+
+      for (let i = 0; i < pos.count; i++) {
+        const wx = pos.getX(i) + centerX;
+        const wz = pos.getZ(i) + centerZ;
+        const h = sampleTerrainHeight(wx, wz);
+        pos.setY(i, h);
+
+        sampleTerrainNormalInto(wx, wz, nOut);
+        norm.setXYZ(i, nOut.x, nOut.y, nOut.z);
+
+        writeSarhuVertexColor(wx, wz, pal, colors, i * 3);
+      }
+
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+
+      const chunk = new THREE.Mesh(geo, mat);
+      chunk.name = `battlefield_terrain_chunk_${cxIdx}_${czIdx}`;
+      chunk.position.set(centerX, 0, centerZ);
+      chunk.receiveShadow = true;
+      chunk.castShadow = false;
+      chunk.frustumCulled = true;
+      terrainGroup.add(chunk);
+    }
+  }
+
+  // 1020m 渲染裙边（外扩 30m：[-510, +510] 减去 [-480, +480] 核心区，边界高度无缝衔接）
+  const skirtHalf = WORLD.renderSpan * 0.5; // 510m
+  const innerHalf = WORLD.half; // 480m
+  const skirtMat = mat;
+  const skirtSegs = 64;
+
+  const addSkirtStrip = (
+    name: string,
+    buildCoord: (u: number, v: number) => { x: number; z: number },
+  ): void => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    const cTmp = new Float32Array(3);
+
+    for (let iv = 0; iv <= 2; iv++) {
+      const v = iv / 2;
+      for (let iu = 0; iu <= skirtSegs; iu++) {
+        const u = iu / skirtSegs;
+        const pt = buildCoord(u, v);
+        const h = sampleTerrainHeight(pt.x, pt.z) - v * 2.5;
+        positions.push(pt.x, h, pt.z);
+        sampleTerrainNormalInto(pt.x, pt.z, nOut);
+        normals.push(nOut.x, nOut.y, nOut.z);
+        uvs.push(u * 40, v * 2.5);
+        writeSarhuVertexColor(pt.x, pt.z, pal, cTmp, 0);
+        colors.push(cTmp[0], cTmp[1], cTmp[2]);
+      }
+    }
+
+    const stride = skirtSegs + 1;
+    for (let iv = 0; iv < 2; iv++) {
+      for (let iu = 0; iu < skirtSegs; iu++) {
+        const i0 = iv * stride + iu;
+        const i1 = i0 + 1;
+        const i2 = (iv + 1) * stride + iu;
+        const i3 = i2 + 1;
+        indices.push(i0, i2, i1, i1, i2, i3);
+      }
+    }
+
+    const sGeo = new THREE.BufferGeometry();
+    sGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    sGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    sGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    sGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    sGeo.setIndex(indices);
+    sGeo.computeBoundingBox();
+    sGeo.computeBoundingSphere();
+
+    const sMesh = new THREE.Mesh(sGeo, skirtMat);
+    sMesh.name = name;
+    sMesh.receiveShadow = true;
+    sMesh.castShadow = false;
+    sMesh.frustumCulled = true;
+    terrainGroup.add(sMesh);
+  };
+
+  addSkirtStrip('battlefield_terrain_skirt_north', (u, v) => ({
+    x: THREE.MathUtils.lerp(-skirtHalf, skirtHalf, u),
+    z: THREE.MathUtils.lerp(-innerHalf, -skirtHalf, v),
+  }));
+  addSkirtStrip('battlefield_terrain_skirt_south', (u, v) => ({
+    x: THREE.MathUtils.lerp(skirtHalf, -skirtHalf, u),
+    z: THREE.MathUtils.lerp(innerHalf, skirtHalf, v),
+  }));
+  addSkirtStrip('battlefield_terrain_skirt_west', (u, v) => ({
+    x: THREE.MathUtils.lerp(-innerHalf, -skirtHalf, v),
+    z: THREE.MathUtils.lerp(innerHalf, -innerHalf, u),
+  }));
+  addSkirtStrip('battlefield_terrain_skirt_east', (u, v) => ({
+    x: THREE.MathUtils.lerp(innerHalf, skirtHalf, v),
+    z: THREE.MathUtils.lerp(-innerHalf, innerHalf, u),
+  }));
+
+  return terrainGroup;
+}
+
+/** 阶段 1 五段走廊纵深简洁白盒地标（0–960m 尺度可读，不铺阶段 2 成片植被） */
+function createLandmarkSignTexture(indexText: string, title: string, rangeText: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 112;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = 'rgba(242, 236, 224, 0.92)';
+    ctx.fillRect(6, 6, 308, 100);
+    ctx.strokeStyle = '#5c4932';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(8, 8, 304, 96);
+
+    ctx.fillStyle = '#8b2f24';
+    ctx.fillRect(16, 18, 56, 30);
+    ctx.font = 'bold 20px "PingFang SC", "Noto Serif SC", sans-serif';
+    ctx.fillStyle = '#faf5ea';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(indexText, 44, 33);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#241c14';
+    ctx.font = 'bold 24px "PingFang SC", "Noto Serif SC", serif';
+    ctx.fillText(title, 82, 34);
+
+    ctx.fillStyle = '#5a4a38';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText(rangeText, 18, 78);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildCorridorWhiteboxLandmarks(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'corridor_whitebox_landmarks';
+
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: 0xd9d3c6,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0xa44533,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xe6d8b8,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const baseGeo = new THREE.BoxGeometry(5.6, 1.4, 5.6);
+  const pillarGeo = new THREE.CylinderGeometry(0.62, 0.95, 8.6, 6);
+  const capGeo = new THREE.OctahedronGeometry(1.05, 0);
+  const numerals = ['一', '二', '三', '四', '五'];
+
+  for (let i = 0; i < SARHU_CORRIDOR_SEGMENTS.length; i++) {
+    const seg = SARHU_CORRIDOR_SEGMENTS[i];
+    const x = seg.center.x;
+    const z = seg.center.z;
+    const y = sampleTerrainHeight(x, z);
+
+    const node = new THREE.Group();
+    node.name = `whitebox_landmark_${seg.id}`;
+    node.position.set(x, y, z);
+
+    const plinth = new THREE.Mesh(baseGeo, plinthMat);
+    plinth.position.y = 0.6;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    node.add(plinth);
+
+    const pillar = new THREE.Mesh(pillarGeo, plinthMat);
+    pillar.position.y = 5.4;
+    pillar.castShadow = true;
+    node.add(pillar);
+
+    const cap = new THREE.Mesh(capGeo, capMat);
+    cap.position.y = 10.4;
+    node.add(cap);
+
+    const ringGeo = new THREE.RingGeometry(seg.landmarkRadius - 0.8, seg.landmarkRadius, 48);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.25;
+    ring.userData.excludeFromAO = true;
+    node.add(ring);
+
+    const signTex = createLandmarkSignTexture(
+      `第${numerals[i] ?? seg.index}段`,
+      seg.label,
+      seg.rangeText,
+    );
+    const signMat = new THREE.SpriteMaterial({
+      map: signTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const sign = new THREE.Sprite(signMat);
+    sign.position.set(0, 14.5, 0);
+    sign.scale.set(22, 7.7, 1);
+    sign.userData.excludeFromAO = true;
+    node.add(sign);
+
+    group.add(node);
+  }
+
+  return group;
+}
+
+function createTerrainStandardMaterial(
+  textures: AssetTextureSet,
+  repeat = 34,
+): THREE.MeshStandardMaterial {
   const diffuse = textures.terrainDiffuse.clone();
   diffuse.needsUpdate = true;
-  diffuse.repeat.set(34, 34);
+  diffuse.repeat.set(repeat, repeat);
   const bump = textures.terrainBump.clone();
   bump.needsUpdate = true;
-  bump.repeat.set(34, 34);
+  bump.repeat.set(repeat, repeat);
   const rough = textures.terrainRoughness.clone();
   rough.needsUpdate = true;
-  rough.repeat.set(34, 34);
+  rough.repeat.set(repeat, repeat);
 
   return new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -258,13 +534,13 @@ function buildHunSuziRiverAndIceFloes(
   const group = new THREE.Group();
   group.name = 'hun_suzi_river_and_ice';
 
-  const waterGeo = new THREE.PlaneGeometry(WORLD.size + 18, WORLD.size + 18, 4, 4);
+  const waterGeo = new THREE.PlaneGeometry(WORLD.renderSpan, WORLD.renderSpan, 8, 8);
   waterGeo.rotateX(-Math.PI / 2);
 
   const waterBump = textures.terrainBump.clone();
   waterBump.wrapS = THREE.RepeatWrapping;
   waterBump.wrapT = THREE.RepeatWrapping;
-  waterBump.repeat.set(18, 18);
+  waterBump.repeat.set(48, 48);
   waterBump.needsUpdate = true;
 
   const waterMat = new THREE.MeshStandardMaterial({
@@ -283,9 +559,9 @@ function buildHunSuziRiverAndIceFloes(
   waterMesh.userData.excludeFromAO = true;
   group.add(waterMesh);
 
-  // 120 块半封冻冰块（含岸边冰排与河中顺流漂浮碎冰）
+  // 160 块半封冻冰块（含岸边冰排与河中顺流漂浮碎冰，适配 960m 浑河—苏子河长度）
   const floeGeo = new THREE.DodecahedronGeometry(1.0, 0);
-  floeGeo.scale(1.2, 0.16, 0.95);
+  floeGeo.scale(1.4, 0.18, 1.1);
   const floeMat = new THREE.MeshStandardMaterial({
     color: 0xdce7f0,
     map: textures.terrainDiffuse,
@@ -294,17 +570,17 @@ function buildHunSuziRiverAndIceFloes(
   });
 
   const floes: IceFloeEntry[] = [];
-  for (let i = 0; i < 120; i++) {
-    const isHun = i < 74;
+  for (let i = 0; i < 160; i++) {
+    const isHun = i < 100;
     floes.push({
       branch: isHun ? 'main' : 'west',
-      coord: isHun ? -168 + rng() * 320 : -8 + rng() * 172,
-      lateralFrac: (rng() - 0.5) * 1.45,
-      speed: 1.4 + rng() * 2.1,
+      coord: isHun ? -468 + rng() * 930 : -36 + rng() * 500,
+      lateralFrac: (rng() - 0.5) * 1.4,
+      speed: 1.8 + rng() * 2.4,
       rotY: rng() * Math.PI * 2,
       rotSpeed: (rng() - 0.5) * 0.35,
-      sx: 0.9 + rng() * 2.4,
-      sz: 0.8 + rng() * 2.1,
+      sx: 1.2 + rng() * 3.0,
+      sz: 1.0 + rng() * 2.6,
     });
   }
 
@@ -822,7 +1098,7 @@ function buildPalisadesAndCampProps(
   return { group, flagUniforms };
 }
 
-/** 4. InstancedMesh 辽东林木（180 棵松树与早春枯木）+ 140 块山坡巨岩，Draw Call <= 10 */
+/** 4. 训练场专属围山林木与山石（仅用于 training 独立校场，第一关阶段 1 暂不铺成片草木） */
 function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THREE.Group {
   const group = new THREE.Group();
   group.name = 'forest_and_rocks';
@@ -856,15 +1132,10 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
   let tries = 0;
   while (treeTransforms.length < 180 && tries < 2400) {
     tries++;
-    const x = (rng() - 0.5) * (WORLD.size - 16);
-    const z = (rng() - 0.5) * (WORLD.size - 16);
+    const x = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 16);
+    const z = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 16);
     if (sampleRiverSignedDist(x, z) < 7.5) continue;
     if (isOnVanguardApproach(x, z)) continue;
-    if (
-      Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z) < 56
-    ) {
-      continue;
-    }
     if (!isInForestZone(x, z) && rng() > 0.1) continue;
     if (sampleTerrainSlope(x, z) > 0.52) continue;
     treeTransforms.push({
@@ -954,8 +1225,8 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
   const rockMatrices: THREE.Matrix4[] = [];
   const inTraining = getActiveScenario() === 'training';
   for (let i = 0; i < 140; i++) {
-    const x = (rng() - 0.5) * (WORLD.size - 14);
-    const z = (rng() - 0.5) * (WORLD.size - 14);
+    const x = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
+    const z = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
     if (inTraining && Math.abs(x) < 78 && Math.abs(z) < 56) continue;
     if (!inTraining && isOnVanguardApproach(x, z)) continue;
     if (
@@ -1092,82 +1363,83 @@ function buildMountainLayerMesh(opts: {
   return mesh;
 }
 
-function buildDistantMountainRing(): THREE.Group {
+function buildDistantMountainRing(terrainHalf = TRAINING_TERRAIN_HALF): THREE.Group {
   const group = new THREE.Group();
   group.name = 'distant_liaodong_snow_mountains';
 
+  const scale = terrainHalf / TRAINING_TERRAIN_HALF;
   const terrainEdgeR = (ang: number, margin: number) =>
     margin / Math.max(Math.abs(Math.cos(ang)), Math.abs(Math.sin(ang)), 1e-4);
 
-  // 第 1 层：近郊丘陵山麓（贴合 380x380 地形边界外缘，裙边深埋水底，杜绝缝隙与漂浮）
+  // 第 1 层：近郊丘陵山麓（贴合地形裙边外缘，杜绝缝隙与漂浮）
   group.add(
     buildMountainLayerMesh({
       name: 'mountain_layer_1_foothills',
       radialSegs: 120,
       ringSegs: 10,
-      minRadiusFn: (ang) => terrainEdgeR(ang, WORLD.half + 6),
-      maxRadiusFn: (ang) => terrainEdgeR(ang, WORLD.half + 92),
+      minRadiusFn: (ang) => terrainEdgeR(ang, terrainHalf + (scale > 1.5 ? 24 : 6)),
+      maxRadiusFn: (ang) => terrainEdgeR(ang, terrainHalf + 92 * Math.min(2.0, scale)),
       heightFn: (ang, rt) => {
         const ridge =
           Math.sin(ang * 6 + 0.5) * 9 +
           Math.cos(ang * 11 - 0.9) * 5.5 +
           Math.sin(ang * 19 + rt * 3.8) * 3.2;
-        return 26 + ridge;
+        return (26 + ridge) * (scale > 1.5 ? 2.1 : 1.0);
       },
-      skirtY: -18,
+      skirtY: -24,
       colBase: new THREE.Color('#6b665d'),
       colPeak: new THREE.Color('#c7d2dc'),
       colMist: new THREE.Color('#8e9ba6'),
-      snowStart: 15,
-      snowSpan: 22,
+      snowStart: 15 * (scale > 1.5 ? 1.8 : 1.0),
+      snowSpan: 22 * (scale > 1.5 ? 1.8 : 1.0),
     }),
   );
 
-  // 第 2 层：中景辽东崇山（错开山脊相位，形成起伏纵深）
+  // 第 2 层：中景辽东崇山
   group.add(
     buildMountainLayerMesh({
       name: 'mountain_layer_2_ridges',
       radialSegs: 128,
       ringSegs: 10,
-      minRadiusFn: () => 260,
-      maxRadiusFn: () => 398,
+      minRadiusFn: () => (scale > 1.5 ? 690 : 260),
+      maxRadiusFn: () => (scale > 1.5 ? 960 : 398),
       heightFn: (ang, rt) => {
         const ridge =
           Math.sin(ang * 5 - 1.3) * 18 +
           Math.cos(ang * 8 + 0.7) * 12 +
           Math.sin(ang * 17 - rt * 4.0) * 5.5;
-        return 56 + ridge;
+        return (56 + ridge) * (scale > 1.5 ? 2.1 : 1.0);
       },
-      skirtY: -22,
+      skirtY: -28,
       colBase: new THREE.Color('#5c6670'),
       colPeak: new THREE.Color('#c2cfd9'),
       colMist: new THREE.Color('#8d9ca9'),
-      snowStart: 32,
-      snowSpan: 34,
+      snowStart: 32 * (scale > 1.5 ? 1.8 : 1.0),
+      snowSpan: 34 * (scale > 1.5 ? 1.8 : 1.0),
     }),
   );
 
-  // 第 3 层：远景天际雪峰剪影（位于 540m 天空球内，溶入空气透视雾色）
+  // 第 3 层：远景天际雪峰剪影（位于天空球内，溶入空气透视雾色）
   group.add(
     buildMountainLayerMesh({
       name: 'mountain_layer_3_horizon',
       radialSegs: 128,
       ringSegs: 8,
-      minRadiusFn: () => 365,
-      maxRadiusFn: () => 505,
+      minRadiusFn: () => (scale > 1.5 ? 890 : 365),
+      maxRadiusFn: () => (scale > 1.5 ? 1210 : 505),
       heightFn: (ang, rt) => {
         const ridge =
           Math.sin(ang * 4 + 2.1) * 26 +
           Math.cos(ang * 7 - 1.5) * 16 +
           Math.sin(ang * 13 + rt * 2.5) * 7.5;
-        return 84 + ridge;
+        return (84 + ridge) * (scale > 1.5 ? 2.0 : 1.0);
       },
-      skirtY: -26,
+      skirtY: -34,
       colBase: new THREE.Color('#738290'),
       colPeak: new THREE.Color('#b6c5d2'),
       colMist: new THREE.Color('#9cabba'),
-      snowStart: 50,
-      snowSpan: 44,
+      snowStart: 50 * (scale > 1.5 ? 1.8 : 1.0),
+      snowSpan: 44 * (scale > 1.5 ? 1.8 : 1.0),
       excludeFromAO: true,
     }),
   );
@@ -1274,7 +1546,7 @@ function buildFordsAndNightTorches(textures: AssetTextureSet): {
     sarhuFireSprites.push(sp);
   }
 
-  const torchLight = new THREE.PointLight(0xff8e36, 0, 95, 1.4);
+  const torchLight = new THREE.PointLight(0xff8e36, 0, 145, 1.35);
   torchLight.position.set(
     WORLD.vanguardCenter.x,
     sampleTerrainHeight(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z) + 12,
@@ -1282,7 +1554,7 @@ function buildFordsAndNightTorches(textures: AssetTextureSet): {
   );
   group.add(torchLight);
 
-  const campFireLight = new THREE.PointLight(0xff5b1a, 0, 110, 1.3);
+  const campFireLight = new THREE.PointLight(0xff5b1a, 0, 165, 1.25);
   campFireLight.position.set(
     WORLD.campCenter.x,
     sampleTerrainHeight(WORLD.campCenter.x, WORLD.campCenter.z) + 14,
@@ -1295,17 +1567,27 @@ function buildFordsAndNightTorches(textures: AssetTextureSet): {
 
 function disposeGroupResources(scene: THREE.Scene, root: THREE.Group): void {
   scene.remove(root);
+  const disposedMats = new Set<THREE.Material>();
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-      obj.geometry.dispose();
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Sprite) {
+      if ('geometry' in obj && obj.geometry) {
+        obj.geometry.dispose();
+      }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
+        if (!m || disposedMats.has(m)) continue;
+        disposedMats.add(m);
         if (m instanceof THREE.MeshStandardMaterial) {
-          if (obj.name === 'battlefield_terrain' || obj.name === 'training_terrain') {
+          if (
+            obj.name.startsWith('battlefield_terrain') ||
+            obj.name === 'training_terrain'
+          ) {
             m.map?.dispose();
             m.bumpMap?.dispose();
             m.roughnessMap?.dispose();
           }
+        } else if (m instanceof THREE.SpriteMaterial && obj.parent?.name.startsWith('whitebox_landmark_')) {
+          m.map?.dispose();
         }
         m.dispose();
       }
@@ -1313,7 +1595,7 @@ function disposeGroupResources(scene: THREE.Scene, root: THREE.Group): void {
   });
 }
 
-/** 构造完整 360x360 浑河—苏子河—萨尔浒山—吉林崖雪寒战场环境 */
+/** 构造完整 960m×960m 4×4 分块烘焙地形 + 五段白盒地标战场环境（阶段 1，暂不铺阶段 2 成片植被） */
 export function buildBattlefieldEnvironment(
   scene: THREE.Scene,
   textures?: AssetTextureSet,
@@ -1324,7 +1606,7 @@ export function buildBattlefieldEnvironment(
   const root = new THREE.Group();
   root.name = 'sarhu_battlefield_env';
 
-  const terrainMesh = buildTerrainMesh(tex);
+  const terrainMesh = buildSarhuTerrainChunks(tex);
   root.add(terrainMesh);
 
   const river = buildHunSuziRiverAndIceFloes(tex, rng);
@@ -1333,10 +1615,10 @@ export function buildBattlefieldEnvironment(
   const camps = buildPalisadesAndCampProps(tex, rng);
   root.add(camps.group);
 
-  const forestRocks = buildForestAndRocks(tex, rng);
-  root.add(forestRocks);
+  const landmarks = buildCorridorWhiteboxLandmarks();
+  root.add(landmarks);
 
-  const mountains = buildDistantMountainRing();
+  const mountains = buildDistantMountainRing(WORLD.half);
   root.add(mountains);
 
   const torches = buildFordsAndNightTorches(tex);
@@ -1354,20 +1636,20 @@ export function buildBattlefieldEnvironment(
   const tmpColor = new THREE.Color();
 
   const update = (timeSec: number): void => {
-    // 1. 顺流漂移浮冰
+    // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];
       let x: number;
       let z: number;
       if (f.branch === 'main') {
         x = f.coord - timeSec * f.speed * 1.1;
-        x = ((((x + 172) % 338) + 338) % 338) - 172;
+        x = ((((x + 470) % 940) + 940) % 940) - 470;
         const cz = sampleHunRiverCenterZ(x);
         const hw = sampleHunRiverHalfWidth(x);
         z = cz + f.lateralFrac * (hw * 0.68);
       } else {
         z = f.coord - timeSec * f.speed * 0.95;
-        z = ((((z + 10) % 180) + 180) % 180) - 10;
+        z = ((((z + 36) % 506) + 506) % 506) - 36;
         const cx = sampleSuziRiverCenterX(z);
         const hw = sampleSuziRiverHalfWidth(z);
         x = cx + f.lateralFrac * (hw * 0.64);
@@ -1421,8 +1703,9 @@ export function buildBattlefieldEnvironment(
     }
     if (lights.scene.fog instanceof THREE.FogExp2) {
       lights.scene.fog.color.copy(tmpColor);
+      // 960m 大地图雾距后移，保证高空总览看清五段纵深与远方吉林崖
       lights.scene.fog.density =
-        0.002 + windSandIntensity * 0.0023 + nightTorchIntensity * 0.0011;
+        0.00085 + windSandIntensity * 0.0014 + nightTorchIntensity * 0.0008;
     }
 
     if (lights.skyUpdater) {
@@ -1484,8 +1767,8 @@ export function buildTrainingEnvironment(
   const root = new THREE.Group();
   root.name = 'training_ground_env';
 
-  // 1. 演武校场 380x380 地形网格
-  const terrainSpan = WORLD.size + 20;
+  // 1. 演武校场原 380x380 小图地形网格（严格冻结，不随第一关放大）
+  const terrainSpan = TRAINING_TERRAIN_SIZE + 20;
   const segments = 144;
   const geo = new THREE.PlaneGeometry(terrainSpan, terrainSpan, segments, segments);
   geo.rotateX(-Math.PI / 2);
@@ -2009,7 +2292,7 @@ export function buildTrainingEnvironment(
   const forestRocks = buildForestAndRocks(tex, rng);
   root.add(forestRocks);
 
-  const mountains = buildDistantMountainRing();
+  const mountains = buildDistantMountainRing(TRAINING_TERRAIN_HALF);
   root.add(mountains);
 
   scene.add(root);

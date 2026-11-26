@@ -28,7 +28,7 @@ import { getAssetTextures, type AssetTextureSet } from './textures';
 type NormalParticleKind = 'smoke' | 'dust';
 type AdditiveParticleKind = 'flash' | 'spark';
 
-export type CommandPulseKind = 'move' | 'attack' | 'hold' | 'withdraw';
+export type CommandPulseKind = 'move' | 'attack' | 'hold' | 'withdraw' | 'blocked';
 
 interface PooledNormalParticle {
   active: boolean;
@@ -634,10 +634,12 @@ export class BattleVfxManager {
     uWind: { value: 0.7 },
   };
 
-  // 右键拖拽拉阵地面预览
+  // 右键拖拽拉阵地面预览（含不可通行区红色截断尾段）
   private readonly previewGroup = new THREE.Group();
   private readonly previewLine: THREE.Line;
   private readonly previewFootprintLine: THREE.Line;
+  private readonly previewBlockedLine: THREE.Line;
+  private readonly previewBlockedCross: THREE.LineSegments;
   private readonly previewArrows: THREE.Line[] = [];
   private hoveredSquadId: string | null = null;
 
@@ -923,6 +925,26 @@ export class BattleVfxManager {
     this.previewFootprintLine = new THREE.Line(footprintGeo, footprintMat);
     this.previewFootprintLine.renderOrder = 7;
     this.previewGroup.add(this.previewFootprintLine);
+
+    const blockedGeo = new THREE.BufferGeometry();
+    blockedGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 3), 3));
+    const blockedMat = new THREE.LineBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    this.previewBlockedLine = new THREE.Line(blockedGeo, blockedMat);
+    this.previewBlockedLine.renderOrder = 9;
+    this.previewBlockedLine.visible = false;
+    this.previewGroup.add(this.previewBlockedLine);
+
+    const crossGeo = new THREE.BufferGeometry();
+    crossGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4 * 3), 3));
+    this.previewBlockedCross = new THREE.LineSegments(crossGeo, blockedMat);
+    this.previewBlockedCross.renderOrder = 9;
+    this.previewBlockedCross.visible = false;
+    this.previewGroup.add(this.previewBlockedCross);
 
     for (let i = 0; i < 3; i++) {
       const aGeo = new THREE.BufferGeometry();
@@ -1316,13 +1338,15 @@ export class BattleVfxManager {
   public spawnCommandPulse(x: number, z: number, kind: CommandPulseKind): void {
     const p = this.pulses[this.pulseCursor++ % MAX_PULSES];
     const hex =
-      kind === 'attack'
-        ? 0xeb5646
-        : kind === 'hold'
-          ? 0x7ae394
-          : kind === 'withdraw'
-            ? 0xedd088
-            : 0xf4cf6b;
+      kind === 'blocked'
+        ? 0xef4444
+        : kind === 'attack'
+          ? 0xeb5646
+          : kind === 'hold'
+            ? 0x7ae394
+            : kind === 'withdraw'
+              ? 0xedd088
+              : 0xf4cf6b;
     this.tmpCol.setHex(hex);
     p.active = true;
     p.x = x;
@@ -1383,16 +1407,23 @@ export class BattleVfxManager {
     this.hoveredSquadId = squadId;
   }
 
-  /** 右键拖拽拉阵型线淡金地面实时预览（支持单队纵深足迹框显示） */
+  /** 右键拖拽拉阵型线淡金地面实时预览（支持单队纵深足迹框与不可通行区红色截断尾段） */
   public setFormationPreview(
     active: boolean,
     start: Vec2,
     end: Vec2,
     facing: number,
     rankDepthMeters = 0,
+    blockedTail?: { from: Vec2; to: Vec2 } | null,
   ): void {
-    if (!active || Math.hypot(end.x - start.x, end.z - start.z) < 1.0) {
+    const validSpan = Math.hypot(end.x - start.x, end.z - start.z);
+    const blockedSpan = blockedTail
+      ? Math.hypot(blockedTail.to.x - blockedTail.from.x, blockedTail.to.z - blockedTail.from.z)
+      : 0;
+    if (!active || (validSpan < 1.0 && blockedSpan < 1.0)) {
       this.previewGroup.visible = false;
+      this.previewBlockedLine.visible = false;
+      this.previewBlockedCross.visible = false;
       return;
     }
     this.previewGroup.visible = true;
@@ -1410,7 +1441,7 @@ export class BattleVfxManager {
     const rightX = Math.cos(facing);
     const rightZ = -Math.sin(facing);
 
-    if (rankDepthMeters > 1.2) {
+    if (rankDepthMeters > 1.2 && validSpan >= 1.5) {
       this.previewFootprintLine.visible = true;
       const fp = this.previewFootprintLine.geometry.attributes.position as THREE.BufferAttribute;
       const d = rankDepthMeters;
@@ -1428,9 +1459,36 @@ export class BattleVfxManager {
       this.previewFootprintLine.visible = false;
     }
 
+    if (blockedTail && blockedSpan >= 0.8) {
+      this.previewBlockedLine.visible = true;
+      this.previewBlockedCross.visible = true;
+      const bPos = this.previewBlockedLine.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < 16; i++) {
+        const t = i / 15;
+        const bx = THREE.MathUtils.lerp(blockedTail.from.x, blockedTail.to.x, t);
+        const bz = THREE.MathUtils.lerp(blockedTail.from.z, blockedTail.to.z, t);
+        bPos.setXYZ(i, bx, sampleTerrainHeight(bx, bz) + 0.44, bz);
+      }
+      bPos.needsUpdate = true;
+
+      const cx = blockedTail.from.x;
+      const cz = blockedTail.from.z;
+      const r = 2.4;
+      const cPos = this.previewBlockedCross.geometry.attributes.position as THREE.BufferAttribute;
+      cPos.setXYZ(0, cx - r, sampleTerrainHeight(cx - r, cz - r) + 0.48, cz - r);
+      cPos.setXYZ(1, cx + r, sampleTerrainHeight(cx + r, cz + r) + 0.48, cz + r);
+      cPos.setXYZ(2, cx - r, sampleTerrainHeight(cx - r, cz + r) + 0.48, cz + r);
+      cPos.setXYZ(3, cx + r, sampleTerrainHeight(cx + r, cz - r) + 0.48, cz - r);
+      cPos.needsUpdate = true;
+    } else {
+      this.previewBlockedLine.visible = false;
+      this.previewBlockedCross.visible = false;
+    }
+
     const fractions = [0.2, 0.5, 0.8];
 
     for (let a = 0; a < 3; a++) {
+      this.previewArrows[a].visible = validSpan >= 2.0;
       const bx = THREE.MathUtils.lerp(start.x, end.x, fractions[a]);
       const bz = THREE.MathUtils.lerp(start.z, end.z, fractions[a]);
       const tipX = bx + fwdX * 2.4;

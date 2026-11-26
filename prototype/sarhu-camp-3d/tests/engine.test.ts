@@ -159,7 +159,12 @@ test('ScenarioRegistry provides consistent configs for sarhu and training scenar
   assert.equal(training.showEnterBattleBtn, true);
   assert.equal(sarhu.tutorialModeOnF1, 'reference');
   assert.equal(training.tutorialModeOnF1, 'steps');
-  assert.ok(training.minimapHalfSpan < sarhu.minimapHalfSpan);
+  assert.equal(sarhu.minimapHalfSpan, 480);
+  assert.equal(training.minimapHalfSpan, 100);
+  assert.deepEqual(training.cameraBounds, { maxX: 92, maxZ: 70 });
+  assert.equal(sarhu.cameraLimits.minDist, 22);
+  assert.equal(sarhu.cameraLimits.maxDist, 240);
+  assert.ok(sarhu.minimapLandmarks.length >= 3 && sarhu.minimapLandmarks.length <= 5);
   assert.ok(sarhu.defaultSelectedSquadIds.length >= 1);
   assert.ok(training.defaultSelectedSquadIds.length >= 1);
 });

@@ -118,7 +118,7 @@ export class RtsInputController {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.ndc, this.cb.getCamera());
-    const hits = this.raycaster.intersectObject(this.cb.getTerrainMesh(), false);
+    const hits = this.raycaster.intersectObject(this.cb.getTerrainMesh(), true);
     if (hits.length > 0) return hits[0].point;
     return this.raycaster.ray.intersectPlane(this.fallbackPlane, this.tmpPlaneHit);
   }

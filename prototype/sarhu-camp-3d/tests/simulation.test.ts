@@ -14,11 +14,25 @@ import {
 } from '../src/engine/renderBuffer';
 import { SyncSimulationClient } from '../src/engine/simClient';
 import {
+  CLIFF_ROCK_SLOPE,
+  COMBAT_MAIN_SLOPE,
+  MAX_CAVALRY_SLOPE,
+  MAX_INFANTRY_SLOPE,
+  PASS_MASK,
+  SARHU_CORRIDOR_SEGMENTS,
   SARHU_OPENING,
   TACTICAL_FLAG,
+  TRAINING_WORLD,
+  WORLD,
+  getSarhuBakedTerrain,
   type BattleEvent,
   isDeepWater,
   isInWagonCover,
+  isMidSlopeForUnit,
+  sampleRiverSignedDist,
+  sampleTerrainHeight,
+  sampleTerrainPassMask,
+  sampleTerrainSlope,
   sarhuOpeningT,
   setActiveScenario,
 } from '../src/shared/contracts';
@@ -30,8 +44,12 @@ import {
 import {
   computeLineFormationTargets,
   computePreserveFormationTargets,
+  computeTerrainSpeedFactor,
   invalidateTerrainCache,
   isTraversableTarget,
+  resolveOrderLine,
+  resolveOrderPoint,
+  resolvePalisadeCollision,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
 
@@ -62,9 +80,9 @@ test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier
     const s = full.soldiers[i];
     const fBase = i * SOLDIER_FLOAT_STRIDE;
     const fl = buf.flags[i];
-    assert.ok(Math.abs(buf.floats[fBase] - s.x) < 1e-5);
-    assert.ok(Math.abs(buf.floats[fBase + 1] - s.y) < 1e-5);
-    assert.ok(Math.abs(buf.floats[fBase + 2] - s.z) < 1e-5);
+    assert.ok(Math.abs(buf.floats[fBase] - Math.fround(s.x)) < 1e-5);
+    assert.ok(Math.abs(buf.floats[fBase + 1] - Math.fround(s.y)) < 1e-5);
+    assert.ok(Math.abs(buf.floats[fBase + 2] - Math.fround(s.z)) < 1e-5);
     assert.equal(decodeAlive(fl), s.alive);
     assert.equal(UNIT_TYPE_LIST[decodeUnitTypeIndex(fl)], s.unitType);
     assert.equal(decodeWeaponState(fl), s.weaponState ?? 0);
@@ -152,6 +170,12 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   assert.ok(cavJin1x / totalJin1x >= 0.5, `Expected Later Jin cavalry >= 50%, got ${cavJin1x}/${totalJin1x}`);
   for (const sp of allJinSpecs) {
     assert.equal(isDeepWater(sp.spawnX, sp.spawnZ), false, `${sp.id} spawn in deepWater`);
+    const isCav = sp.unitType === 'laterjin_cavalry';
+    assert.equal(
+      isTraversableTarget(sp.spawnX, sp.spawnZ, isCav),
+      true,
+      `${sp.id} spawn (${sp.spawnX},${sp.spawnZ}) must be traversable for ${sp.unitType}`,
+    );
   }
 });
 
@@ -274,13 +298,15 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   setActiveScenario('sarhu');
   invalidateTerrainCache();
 
-  // 1. 混编自动分层拉阵：前排盾枪、二线火铳退后 ~9m、两翼骑兵
+  // 1. 混编自动分层拉阵：前排盾枪、二线火铳退后、两翼骑兵（960m 东半岛台地开阔坐标）
+  const vx = WORLD.vanguardCenter.x;
+  const vz = WORLD.vanguardCenter.z;
   const centers = [
-    { x: 40, z: -10 },
-    { x: 40, z: 0 },
-    { x: 35, z: -4 },
-    { x: 42, z: -16 },
-    { x: 42, z: 16 },
+    { x: vx, z: vz - 10 },
+    { x: vx, z: vz },
+    { x: vx - 6, z: vz - 4 },
+    { x: vx + 2, z: vz - 16 },
+    { x: vx + 2, z: vz + 16 },
   ];
   const types = [
     'ming_shield_guard',
@@ -291,8 +317,8 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   ] as const;
   const layered = computeLineFormationTargets(
     centers,
-    { x: 58, z: -18 },
-    { x: 58, z: 18 },
+    { x: vx + 24, z: vz - 18 },
+    { x: vx + 24, z: vz + 18 },
     1.38,
     types,
   );
@@ -342,8 +368,8 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
     for (const r of rear) {
       const gap = shieldT - tOf(r);
       assert.ok(
-        gap >= 34 && gap <= 72,
-        `sarhu rear ${r.id} expected 35–70m behind front shields, got ${gap.toFixed(1)}`,
+        gap >= 55 && gap <= 95,
+        `sarhu 960m rear ${r.id} expected 55–95m behind front shields, got ${gap.toFixed(1)}`,
       );
     }
     const maxCavT = Math.max(...van.filter((s) => s.unitType === 'ming_cavalry').map(tOf));
@@ -355,18 +381,21 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   // 2. 锁阵整体平移保持相对偏移
   const preserved = computePreserveFormationTargets(
     [
-      { x: 40, z: -6 },
-      { x: 30, z: 6 },
+      { x: vx, z: vz - 6 },
+      { x: vx - 10, z: vz + 6 },
     ],
-    60,
-    0,
+    vx + 20,
+    vz,
   );
   assert.ok(preserved[0].x - preserved[1].x > 7.5);
   assert.ok(preserved[1].z - preserved[0].z > 8.5);
 
-  // 3. 河西滞留重车掩体判定
-  assert.equal(isInWagonCover(-50, 14), true);
-  assert.equal(isInWagonCover(44, -4), false);
+  // 3. 河西滞留重车掩体判定（960m 统一坐标）
+  assert.equal(
+    isInWagonCover(WORLD.strandedWagonsCenter.x, WORLD.strandedWagonsCenter.z),
+    true,
+  );
+  assert.equal(isInWagonCover(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z), false);
 
   // 4. 演武校场：三段击鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
   const train = new SyncSimulationClient(0.5, 'training', 0.05);
@@ -406,7 +435,11 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   }
   const sMeta = sarhu.getMetaState();
   const halfNorth = sMeta.squads.find((s) => s.id === 'ming-half-north')!;
-  if (halfNorth.aliveCount >= 10 && halfNorth.centerX >= 30 && !halfNorth.inFord) {
+  if (
+    halfNorth.aliveCount >= 10 &&
+    halfNorth.centerX >= SARHU_OPENING.halfCrossingRescueMinX &&
+    !halfNorth.inFord
+  ) {
     assert.equal(halfNorth.isVanguardPlayer, true);
   }
 });
@@ -444,7 +477,7 @@ test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spa
     assert.equal(sq!.unitType, unitType);
     assert.equal(sq!.isVanguardPlayer, true);
     assert.equal(isDeepWater(sq!.centerX, sq!.centerZ), false);
-    assert.equal(isTraversableTarget(sq!.centerX, sq!.centerZ), true);
+    assert.equal(isTraversableTarget(sq!.centerX, sq!.centerZ, sq!.isCavalry), true);
   }
 
   const front = vanguard.filter((s) =>
@@ -491,4 +524,176 @@ test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spa
     metaAmbush.reports.some((r) => r.theater === 'player'),
     'player-locale reports should exist at ambush',
   );
+});
+
+test('Phase 1: 960m baked 512x512 terrain, infantry >24deg & cavalry >20deg hard slope redline, mid-slope slowdown, downhill-only push & order truncation', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  // 1. 960m 工程网格与 512x512 烘焙高度图/双通行掩码校验
+  assert.equal(WORLD.size, 960);
+  assert.equal(WORLD.half, 480);
+  assert.equal(WORLD.renderSpan, 1020);
+  assert.equal(WORLD.corridorHalfZ, 360);
+
+  const baked = getSarhuBakedTerrain();
+  assert.equal(baked.gridSize, 512);
+  assert.equal(baked.heights.length, 512 * 512);
+  assert.equal(baked.slopes.length, 512 * 512);
+  assert.equal(baked.passMask.length, 512 * 512);
+
+  // 五段纵深白盒地标全部位于可通行缓坡（≤ 16°）
+  assert.equal(SARHU_CORRIDOR_SEGMENTS.length, 5);
+  for (const seg of SARHU_CORRIDOR_SEGMENTS) {
+    assert.equal(isDeepWater(seg.center.x, seg.center.z), false, `${seg.id} in deep water`);
+    assert.equal(isTraversableTarget(seg.center.x, seg.center.z, false), true, `${seg.id} infantry blocked`);
+    assert.equal(isTraversableTarget(seg.center.x, seg.center.z, true), true, `${seg.id} cavalry blocked`);
+    const s = sampleTerrainSlope(seg.center.x, seg.center.z);
+    assert.ok(s <= 0.29, `${seg.id} slope ${s.toFixed(3)} exceeds 16deg main combat slope`);
+  }
+
+  // 2. 检索真实地图上的 >24° 崖壁（吉林崖/外围断崖）、20°–24° 中坡（步通骑禁）与 ≥32° 岩壁
+  let foundInfantryBlockedCliff: { x: number; z: number; slope: number } | null = null;
+  let foundCavOnlyBlockedMidSlope: { x: number; z: number; slope: number } | null = null;
+  let foundRockCliff32: { x: number; z: number; slope: number } | null = null;
+
+  for (let z = -430; z <= 430; z += 4) {
+    for (let x = -430; x <= 430; x += 4) {
+      if (isDeepWater(x, z)) continue;
+      const sl = sampleTerrainSlope(x, z);
+      const mask = sampleTerrainPassMask(x, z);
+      if (!foundRockCliff32 && sl >= CLIFF_ROCK_SLOPE && Math.hypot(x - WORLD.jilinCliffCenter.x, z - WORLD.jilinCliffCenter.z) < WORLD.jilinCliffRadius + 15) {
+        foundRockCliff32 = { x, z, slope: sl };
+        assert.ok((mask & PASS_MASK.CLIFF_ROCK) !== 0, 'Jilin cliff >=32deg must set CLIFF_ROCK mask');
+      }
+      if (!foundInfantryBlockedCliff && sl > MAX_INFANTRY_SLOPE + 0.05) {
+        foundInfantryBlockedCliff = { x, z, slope: sl };
+      }
+      if (
+        !foundCavOnlyBlockedMidSlope &&
+        sl > MAX_CAVALRY_SLOPE + 0.01 &&
+        sl <= MAX_INFANTRY_SLOPE - 0.008 &&
+        (mask & PASS_MASK.INFANTRY) !== 0 &&
+        (mask & PASS_MASK.CAVALRY) === 0
+      ) {
+        foundCavOnlyBlockedMidSlope = { x, z, slope: sl };
+      }
+    }
+  }
+
+  assert.ok(foundRockCliff32, 'Expected >=32deg rock cliff around Jilin Cliff landmark');
+  assert.ok(foundInfantryBlockedCliff, 'Expected >24deg hard-impassable cliff on 960m map');
+  assert.ok(foundCavOnlyBlockedMidSlope, 'Expected 20deg-24deg flank slope passable by infantry but blocked for cavalry');
+
+  // 3. 步兵 >24° 硬不可通行 & 骑兵 >20° 硬不可通行严格验证
+  assert.equal(
+    isTraversableTarget(foundInfantryBlockedCliff!.x, foundInfantryBlockedCliff!.z, false),
+    false,
+    'Infantry must NOT traverse >24deg slope',
+  );
+  assert.equal(
+    isTraversableTarget(foundInfantryBlockedCliff!.x, foundInfantryBlockedCliff!.z, true),
+    false,
+    'Cavalry must NOT traverse >24deg slope',
+  );
+  assert.equal(
+    isTraversableTarget(foundCavOnlyBlockedMidSlope!.x, foundCavOnlyBlockedMidSlope!.z, false),
+    true,
+    'Infantry should traverse 20deg-24deg mid-slope (slowed, no charge)',
+  );
+  assert.equal(
+    isTraversableTarget(foundCavOnlyBlockedMidSlope!.x, foundCavOnlyBlockedMidSlope!.z, true),
+    false,
+    'Cavalry must NOT traverse >20deg slope',
+  );
+
+  // 4. 中坡减速判定（高于可作战主坡面 15°，低于硬不可通行）
+  assert.equal(isMidSlopeForUnit(COMBAT_MAIN_SLOPE + 0.05, false), true);
+  assert.equal(isMidSlopeForUnit(COMBAT_MAIN_SLOPE + 0.05, true), true);
+  const flatInfSpd = computeTerrainSpeedFactor(0, 0, 0.05, false, false, 'ming', 'ming_spearman');
+  const midInfSpd = computeTerrainSpeedFactor(0, 0, 0.4, false, false, 'ming', 'ming_spearman');
+  assert.ok(midInfSpd < flatInfSpd * 0.72, `Expected mid-slope infantry slowdown: ${midInfSpd} vs ${flatInfSpd}`);
+  const flatCavSpd = computeTerrainSpeedFactor(0, 0, 0.05, false, false, 'ming', 'ming_cavalry');
+  const midCavSpd = computeTerrainSpeedFactor(0, 0, 0.34, false, false, 'ming', 'ming_cavalry');
+  assert.ok(midCavSpd < flatCavSpd * 0.65, `Expected mid-slope cavalry slowdown: ${midCavSpd} vs ${flatCavSpd}`);
+
+  // 5. 推挤防翻越悬崖 & 仅允许下坡滑出
+  const cliffPt = foundRockCliff32!;
+  const cliffH = sampleTerrainHeight(cliffPt.x, cliffPt.z);
+  // 试图向吉林崖高处推挤：高度不得上升
+  const toTopX = WORLD.jilinCliffCenter.x - cliffPt.x;
+  const toTopZ = WORLD.jilinCliffCenter.z - cliffPt.z;
+  const toTopLen = Math.hypot(toTopX, toTopZ) || 1;
+  const pushedInf = resolvePalisadeCollision(
+    cliffPt.x + (toTopX / toTopLen) * 1.5,
+    cliffPt.z + (toTopZ / toTopLen) * 1.5,
+    cliffPt.x,
+    cliffPt.z,
+    0.22,
+    false,
+  );
+  assert.ok(
+    sampleTerrainHeight(pushedInf.x, pushedInf.z) <= cliffH + 1e-3,
+    'Pushing on impassable cliff must never climb uphill',
+  );
+
+  // 骑兵从可通行区试图冲入 >20° 陡坡：被阻挡不得进入不可通行区
+  const cavBlocked = foundCavOnlyBlockedMidSlope!;
+  const cavSafeNear = resolveOrderPoint(cavBlocked.x, cavBlocked.z, true);
+  assert.equal(cavSafeNear.truncated, true);
+  assert.equal(isTraversableTarget(cavSafeNear.point.x, cavSafeNear.point.z, true), true);
+
+  // 6. 右键单点与拖线碰到吉林崖断崖必须截断并吸附到最近可通行点
+  const cliffOrder = resolveOrderPoint(WORLD.jilinCliffCenter.x, WORLD.jilinCliffCenter.z, false);
+  assert.equal(cliffOrder.truncated, true, 'Right-clicking Jilin cliff landmark must truncate and snap');
+  // 吉林崖顶外围被 ≥32° 崖壁包围，拖线从高地穿过崖壁必被截断
+  const dragIntoCliff = resolveOrderLine(
+    { x: WORLD.highlandCenter.x, z: WORLD.highlandCenter.z },
+    { x: WORLD.jilinCliffCenter.x, z: WORLD.jilinCliffCenter.z },
+    false,
+  );
+  assert.equal(dragIntoCliff.truncated, true, 'Dragging formation line across Jilin cliff must truncate');
+  assert.equal(
+    isTraversableTarget(dragIntoCliff.validEnd.x, dragIntoCliff.validEnd.z, false),
+    true,
+    'Truncated line validEnd must remain traversable',
+  );
+  assert.equal(
+    isTraversableTarget(cliffOrder.point.x, cliffOrder.point.z, false),
+    true,
+    'Snapped order point must be traversable',
+  );
+});
+
+test('Phase 1: Training ground regression freeze (size, key points, procedural terrain & no rivers)', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+  const sarhuOriginH = sampleTerrainHeight(0, 0);
+
+  setActiveScenario('training');
+  invalidateTerrainCache();
+
+  // 训练场关键尺寸与点位未漂移
+  assert.equal(TRAINING_WORLD.playableHalfX, 100);
+  assert.equal(TRAINING_WORLD.playableHalfZ, 78);
+  assert.equal(TRAINING_WORLD.minimapHalf, 100);
+  assert.deepEqual(TRAINING_WORLD.mingBaseCenter, { x: -58, z: 0 });
+  assert.deepEqual(TRAINING_WORLD.mingSpawnCenter, { x: -26, z: 0 });
+  assert.deepEqual(TRAINING_WORLD.enemyCampCenter, { x: 52, z: 0 });
+
+  // 训练场继续走原程序化地形，无河道阻隔
+  assert.equal(sampleRiverSignedDist(0, 0), 999);
+  assert.equal(isDeepWater(0, 0), false);
+  const trainCenterH = sampleTerrainHeight(0, 0);
+  const trainBaseH = sampleTerrainHeight(TRAINING_WORLD.mingBaseCenter.x, TRAINING_WORLD.mingBaseCenter.z);
+  const trainCampH = sampleTerrainHeight(TRAINING_WORLD.enemyCampCenter.x, TRAINING_WORLD.enemyCampCenter.z);
+  assert.ok(trainCenterH >= 3.5 && trainCenterH <= 4.8, `training (0,0) height drifted: ${trainCenterH}`);
+  assert.ok(trainBaseH >= 4.8 && trainBaseH <= 5.6, `training base height drifted: ${trainBaseH}`);
+  assert.ok(trainCampH >= 5.0 && trainCampH <= 6.0, `training camp height drifted: ${trainCampH}`);
+
+  // 切回 sarhu 再切回 training 保证两端互不污染
+  setActiveScenario('sarhu');
+  assert.ok(Math.abs(sampleTerrainHeight(0, 0) - sarhuOriginH) < 1e-6);
+  setActiveScenario('training');
+  assert.ok(Math.abs(sampleTerrainHeight(0, 0) - trainCenterH) < 1e-6);
 });

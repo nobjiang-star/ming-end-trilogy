@@ -49,10 +49,10 @@ export function installHeightFogShaderPatch(): void {
   THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
 \t#ifdef FOG_EXP2
 \t\tfloat distFog = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-\t\tfloat heightFactor = exp( - max( 0.0, vFogWorldY + 3.8 ) * 0.085 );
-\t\tfloat distMask = smoothstep( 18.0, 145.0, vFogDepth );
-\t\tfloat heightFog = heightFactor * distMask * clamp( fogDensity * 185.0, 0.0, 0.52 );
-\t\tfloat fogFactor = clamp( 1.0 - ( 1.0 - distFog ) * ( 1.0 - heightFog ), 0.0, 0.94 );
+\t\tfloat heightFactor = exp( - max( 0.0, vFogWorldY + 4.2 ) * 0.072 );
+\t\tfloat distMask = smoothstep( 48.0, 420.0, vFogDepth );
+\t\tfloat heightFog = heightFactor * distMask * clamp( fogDensity * 185.0, 0.0, 0.44 );
+\t\tfloat fogFactor = clamp( 1.0 - ( 1.0 - distFog ) * ( 1.0 - heightFog ), 0.0, 0.92 );
 \t#else
 \t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
 \t#endif
@@ -201,7 +201,7 @@ export interface EnhancedSkyHandle {
 export function createEnhancedEarlySpringSky(
   sunDir: THREE.Vector3 = MORNING_SUN_DIR,
 ): EnhancedSkyHandle {
-  const geo = new THREE.SphereGeometry(540, 36, 24);
+  const geo = new THREE.SphereGeometry(1320, 36, 24);
 
   const uniforms = {
     uSunDir: { value: sunDir.clone().normalize() },
