@@ -99,8 +99,12 @@ export function findSquadHitFromBuffer(
     if (factionFilter && sq.faction !== factionFilter) continue;
     if (playerOnly && (!sq.isVanguardPlayer || sq.faction !== 'ming')) continue;
 
+    const scaleCoeff = playerOnly
+      ? (sq.isCavalry ? 1.75 : 1.35)
+      : (sq.isCavalry ? 1.85 : 1.45);
+    const centerRadius = Math.max(maxCenterDist, Math.sqrt(sq.aliveCount) * scaleCoeff);
     const cDist = Math.hypot(sq.centerX - worldX, sq.centerZ - worldZ);
-    let eff = cDist <= maxCenterDist ? cDist : Infinity;
+    let eff = cDist <= centerRadius ? cDist : Infinity;
 
     for (let i = 0; i < buf.count; i++) {
       if (sqIdxs[i] !== sIdx || !decodeAlive(flags[i])) continue;
@@ -574,7 +578,7 @@ export class WorkerSimulationClient implements ISimulationClient {
       worldX,
       worldZ,
       14.5,
-      3.5,
+      4.0,
       'ming',
       true,
     );
@@ -595,7 +599,7 @@ export class WorkerSimulationClient implements ISimulationClient {
       worldX,
       worldZ,
       15.5,
-      4.0,
+      4.5,
       factionFilter,
       false,
     );
