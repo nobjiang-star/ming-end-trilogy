@@ -46,8 +46,6 @@ export interface HudCallbacks {
   onInspectEnemy: (enemySquadId: string | null, focusCamera?: boolean) => void;
   onRestart: (skipConfirm?: boolean) => void;
   onToggleMute: () => void;
-  onToggleInspect: () => void;
-  onCycleInspectUnit: (delta: -1 | 1) => void;
   onFocusCamp: () => void;
   onFocusFords: () => void;
   onFocusVanguard: () => void;
@@ -64,7 +62,6 @@ export interface HudPerfInfo {
   simSpeed?: number;
   inspectedEnemy?: SquadSnapshot | null;
   finaleActive?: boolean;
-  inspectMode?: boolean;
   hoveredSquadId?: string | null;
   attackMoveMode?: boolean;
   lockFormationMode?: boolean;
@@ -91,7 +88,7 @@ const SHAPE_LABEL: Record<FormationShape, string> = {
   line: '横阵',
   dense: '密阵',
   loose: '散阵',
-  special: '圆/楔',
+  special: '圆/锋矢',
 };
 
 const STAGE_BADGES: Record<number, string> = {
@@ -291,9 +288,6 @@ export class HudController {
   private readonly elSettingsPopover: HTMLElement;
   private readonly elBannersToggleBtn: HTMLButtonElement;
   private readonly elMuteBtn: HTMLButtonElement;
-  private readonly elInspectBtn: HTMLButtonElement;
-  private readonly elInspectBanner: HTMLElement;
-  private readonly elInspectLabel: HTMLElement;
   private readonly elFinaleBanner: HTMLElement;
   private readonly elToast: HTMLElement;
   private readonly elConfirmOverlay: HTMLElement;
@@ -337,6 +331,7 @@ export class HudController {
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
   private readonly worldBannerEls = new Map<string, WorldBannerNode>();
+  private readonly attackFlashTimers = new Map<string, number>();
   private readonly activeBannerIdsScratch = new Set<string>();
   private readonly bannerLayoutScratch: BannerLayoutSlot[] = [];
   private renderedReportIds = new Set<string>();
@@ -399,7 +394,7 @@ export class HudController {
           <button type="button" class="hud-btn" data-action="tutorial" title="新手引导与键位速查 [F1]">引导</button>
           <button type="button" class="hud-btn battle-jump-btn hidden" data-action="enter-battle" title="结束演武直接进入第一关萨尔浒实战">进入实战</button>
           <div class="settings-wrap">
-            <button type="button" class="hud-btn" data-action="toggle-settings" title="展开画质档位、审模、旗牌与重开设置">军务 ⚙</button>
+            <button type="button" class="hud-btn" data-action="toggle-settings" title="展开画质档位、旗牌、音效与重开设置">军务 ⚙</button>
             <div class="settings-popover woodblock-panel hidden" data-el="settings-popover">
               <span class="corner-ornament tl"></span>
               <span class="corner-ornament tr"></span>
@@ -414,7 +409,6 @@ export class HudController {
               </div>
               <div class="settings-section-label">战局与视听选项</div>
               <div class="settings-actions-grid">
-                <button type="button" class="hud-btn" data-action="inspect" title="切换单兵/单骑高模审视 [V]">审模V</button>
                 <button type="button" class="hud-btn" data-action="toggle-banners" title="显隐战场悬浮旗牌 [~]">旗牌:开</button>
                 <button type="button" class="hud-btn" data-action="mute" title="开关战场音效">音:开</button>
                 <button type="button" class="hud-btn" data-action="restart" title="重开本战局">重开</button>
@@ -427,14 +421,6 @@ export class HudController {
 
       <div class="hud-objectives-bar" data-el="objectives-bar"></div>
       <div class="hud-toast hidden" data-el="toast"></div>
-
-      <div class="inspect-banner woodblock-panel hidden" data-el="inspect-banner">
-        <span class="seal-badge ink">3D 高模审视</span>
-        <span data-el="inspect-label">滚轮拉近可检视头盔护耳、绵甲甲片、鸟铳火绳及无马铠辽东战马</span>
-        <button type="button" class="hud-btn" data-action="inspect-prev">‹ 上一兵种</button>
-        <button type="button" class="hud-btn" data-action="inspect-next">下一兵种 ›</button>
-        <button type="button" class="hud-btn" data-action="exit-inspect">返回俯瞰(V)</button>
-      </div>
 
       <div class="finale-caption-banner hidden" data-el="finale-banner">
         【爆发点四 · 河口南北合围】三总兵死战殉国，残部堕入浮冰浑河…（点击或按 Space 立即结案）
@@ -456,13 +442,13 @@ export class HudController {
 
       <nav class="hud-command-dock" aria-label="战术指令与阵法栏">
         <div class="formation-strip">
-          <button type="button" class="shape-btn active" data-shape="line" title="标准作战横阵 [Z 轮换]">横阵(Z)</button>
-          <button type="button" class="shape-btn" data-shape="dense" title="收紧列距提升正面抗冲抗箭，移速略降">密阵</button>
-          <button type="button" class="shape-btn" data-shape="loose" title="疏散队形大幅减轻八旗箭雨压制">散阵</button>
-          <button type="button" class="shape-btn" data-shape="special" title="步兵结四面圆阵防背刺 / 骑兵结楔形突击阵">圆/楔阵</button>
+          <button type="button" class="shape-btn active" data-shape="line" title="一字横阵：明军标准作战正阵，最利火绳鸟铳三段击展开与长枪正面列阵 [Z 轮换]">横阵(Z)</button>
+          <button type="button" class="shape-btn" data-shape="dense" title="密阵（厚阵）：收紧列距，长枪拒马+35%、藤牌叠盾抗箭并强化盾屏护排(-42%)；但移速降，无盾长枪与火铳易遭箭雨且火铳装填略慢">密阵</button>
+          <button type="button" class="shape-btn" data-shape="loose" title="散阵（疏队）：疏散队形大幅减轻八旗箭雨(-32%)且移速+12%；但抗冲击与长枪拒马大减，忌正面迎撞骑兵或巴牙喇">散阵</button>
+          <button type="button" class="shape-btn" data-shape="special" title="步兵结四面圆阵防八旗合围背刺（360°拒马，移速降）；骑兵结锋矢（锥形）阵凿穿冲锋（冲击伤+35%、震慑+40%）">圆/锋矢</button>
           <button type="button" class="shape-btn tactical-toggle" data-action="toggle-attack-move" title="推进接敌：行军中遇敌自动停步迎敌/齐射 [M]">推进(M)</button>
           <button type="button" class="shape-btn tactical-toggle" data-action="toggle-lock-formation" title="锁阵推进：保持多营当前相对阵型整体推进 [L 或 Ctrl+右键]">锁阵(L)</button>
-          <button type="button" class="shape-btn fire-btn hidden" data-action="toggle-fire" title="火绳鸟铳自由开火 / 停火留弹 [N]">自由射击(N)</button>
+          <button type="button" class="shape-btn fire-btn hidden" data-action="toggle-fire" title="火绳鸟铳自由三段排射 / 停火蓄弹（近距≤25m破甲最高85%，涉水与狂风均大减效力）[N]">自由轮射(N)</button>
           <span class="charge-pill hidden" data-el="charge-badge">冲锋蓄满</span>
         </div>
 
@@ -476,19 +462,19 @@ export class HudController {
             <span class="cmd-hotkey">H</span>
             <span class="cmd-icon">${cmdIconSvg('HOLD_FORMATION')}</span>
             <span class="cmd-label">守阵拒骑</span>
-            <span class="cmd-subkey">长枪2.35x·固守</span>
+            <span class="cmd-subkey">拒骑·叠盾·稳阵</span>
           </button>
           <button type="button" class="cmd-btn charge-cmd" data-cmd="CHARGE">
             <span class="cmd-hotkey">C</span>
             <span class="cmd-icon">${cmdIconSvg('CHARGE')}</span>
             <span class="cmd-label">全速冲锋</span>
-            <span class="cmd-subkey">骑兵凿穿·突击</span>
+            <span class="cmd-subkey">骑营凿穿·步营突击</span>
           </button>
           <button type="button" class="cmd-btn attack-cmd" data-cmd="ATTACK">
             <span class="cmd-hotkey">T</span>
             <span class="cmd-icon">${cmdIconSvg('ATTACK')}</span>
             <span class="cmd-label">集火索敌</span>
-            <span class="cmd-subkey">或右键敌旗牌</span>
+            <span class="cmd-subkey">右键敌阵亦直攻</span>
           </button>
           <button type="button" class="cmd-btn" data-cmd="STOP">
             <span class="cmd-hotkey">X</span>
@@ -504,7 +490,7 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点兵/双击同类/框选 · 右键行军/分层拉阵/Shift路标 · L锁阵 · M推进 · Z变阵 · Esc取消 · Space暂停
+          左键点兵/双击同类/框选 · 右键空地行军/拖曳拉阵 · 右键敌阵进攻 · Shift路标 · L锁阵 · M推进 · Z变阵 · Space暂停
         </div>
       </nav>
 
@@ -582,7 +568,7 @@ export class HudController {
                 <span class="seal-badge">【玩法改编】可破围 / 可西渡</span>
               </div>
               <h3 class="mode-card-title">萨尔浒 · 浑河西路血战</h3>
-              <div class="mode-card-meta">东半岛先锋九营（千人 1200 档）vs 后金八旗铁骑主导四波次合围</div>
+              <div class="mode-card-meta">东半岛先锋九营（千人 1200 档）vs 后金八旗精骑主导四波次合围</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>四层步骑协同</strong>：盾屏挡箭、长枪 2.35× 拒马、鸟铳三段击、两翼游骑护肩。</li>
                 <li><strong>先行军遇袭【玩法改编】</strong>：开局前列推进、后继跟进，再遭东坡前哨突袭；吉林崖仅为远方战报。</li>
@@ -637,9 +623,6 @@ export class HudController {
     this.elSettingsPopover = this.q('[data-el="settings-popover"]');
     this.elBannersToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-banners"]');
     this.elMuteBtn = this.q<HTMLButtonElement>('[data-action="mute"]');
-    this.elInspectBtn = this.q<HTMLButtonElement>('[data-action="inspect"]');
-    this.elInspectBanner = this.q('[data-el="inspect-banner"]');
-    this.elInspectLabel = this.q('[data-el="inspect-label"]');
     this.elFinaleBanner = this.q('[data-el="finale-banner"]');
     this.elToast = this.q('[data-el="toast"]');
     this.elConfirmOverlay = this.q('[data-el="confirm-overlay"]');
@@ -1006,19 +989,6 @@ export class HudController {
       this.callbacks.onSwitchScenario('sarhu');
     });
     this.elMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
-    this.elInspectBtn.addEventListener('click', () => {
-      this.closeSettingsPopover();
-      this.callbacks.onToggleInspect();
-    });
-    this.q('[data-action="inspect-prev"]').addEventListener('click', () => {
-      this.callbacks.onCycleInspectUnit(-1);
-    });
-    this.q('[data-action="inspect-next"]').addEventListener('click', () => {
-      this.callbacks.onCycleInspectUnit(1);
-    });
-    this.q('[data-action="exit-inspect"]').addEventListener('click', () => {
-      this.callbacks.onToggleInspect();
-    });
     this.elFinaleBanner.addEventListener('click', () => this.callbacks.onSkipFinale());
 
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
@@ -1175,14 +1145,22 @@ export class HudController {
     this.elMuteBtn.classList.toggle('active', muted);
   }
 
-  public setInspectState(active: boolean, unitType?: UnitType): void {
-    this.elInspectBtn.classList.toggle('active', active);
-    this.elInspectBanner.classList.toggle('hidden', !active);
-    this.root.classList.toggle('inspect-active', active);
-    if (active && unitType) {
-      const lore = UNIT_LORE_LABELS[unitType];
-      this.elInspectLabel.textContent = `${lore.name} ${lore.evidenceTag} · ${lore.note}`;
+  public flashAttackTarget(squadId: string): void {
+    const node = this.worldBannerEls.get(squadId);
+    if (!node) return;
+    const prevTimer = this.attackFlashTimers.get(squadId);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
     }
+    node.el.classList.remove('attack-ordered');
+    // 强制重排以重启红框闪烁动画
+    void node.el.offsetWidth;
+    node.el.classList.add('attack-ordered');
+    const timerId = window.setTimeout(() => {
+      node.el.classList.remove('attack-ordered');
+      this.attackFlashTimers.delete(squadId);
+    }, 650);
+    this.attackFlashTimers.set(squadId, timerId);
   }
 
   public showBriefing(visible: boolean): void {
@@ -1274,6 +1252,10 @@ export class HudController {
       this.reportToastTimer = null;
     }
     this.squadCardEls.clear();
+    for (const timerId of this.attackFlashTimers.values()) {
+      window.clearTimeout(timerId);
+    }
+    this.attackFlashTimers.clear();
     for (const node of this.worldBannerEls.values()) {
       node.el.remove();
     }
@@ -1468,7 +1450,7 @@ export class HudController {
     camera: THREE.PerspectiveCamera,
     perfInfo: HudPerfInfo,
   ): void {
-    if (perfInfo.inspectMode || perfInfo.worldBannersHidden) {
+    if (perfInfo.worldBannersHidden) {
       this.elWorldBanners.classList.add('hidden');
       return;
     }
@@ -1493,6 +1475,7 @@ export class HudController {
       else if (s.unitType === 'ming_shield_guard') hasShield = true;
     }
     const anyMingSel = hasSpear || hasMatchlock || hasCav || hasShield;
+    this.root.classList.toggle('has-ming-sel', anyMingSel);
 
     for (const sq of state.squads) {
       if (sq.evacuated || sq.aliveCount <= 0 || sq.isAmbient) continue;
@@ -1505,6 +1488,8 @@ export class HudController {
         const el = document.createElement('button');
         el.type = 'button';
         el.className = `world-banner ${role}`;
+        el.dataset.squadId = sq.id;
+        el.dataset.role = role;
         const lore = UNIT_LORE_LABELS[sq.unitType];
         el.innerHTML = `
           <div class="wb-top">
@@ -1543,7 +1528,7 @@ export class HudController {
         });
         el.addEventListener('pointerup', (ev) => {
           createdNode.wasDragged =
-            Math.hypot(ev.clientX - createdNode.downX, ev.clientY - createdNode.downY) > 6;
+            Math.hypot(ev.clientX - createdNode.downX, ev.clientY - createdNode.downY) > 10;
         });
         el.addEventListener('click', (ev) => {
           if (createdNode.wasDragged) return;
@@ -1567,9 +1552,10 @@ export class HudController {
         });
         el.addEventListener('contextmenu', (ev) => {
           ev.preventDefault();
-          if (createdNode.wasDragged) return;
           ev.stopPropagation();
-          if (createdNode.role === 'jin') {
+          // 真实鼠标右键由 RtsInputController 在 pointerup 统一处理（兼容 macOS 与拖曳拉阵）；
+          // 仅对无 pointerup 的合成 contextmenu 事件兜底触发攻击。
+          if (!ev.isTrusted && createdNode.role === 'jin') {
             this.callbacks.onAttackSquad(sq.id);
           }
         });
@@ -1584,6 +1570,7 @@ export class HudController {
         sq.faction === 'laterjin' ? 'jin' : sq.isVanguardPlayer ? 'ming' : 'ally';
       if (node.role !== actualRole) {
         node.role = actualRole;
+        node.el.dataset.role = actualRole;
         node.el.classList.remove('ming', 'ally', 'jin');
         node.el.classList.add(actualRole);
       }
@@ -1630,7 +1617,8 @@ export class HudController {
         actualRole === 'jin' && anyMingSel && (isHovered || isInspected)
           ? this.computeMatchupHint(sq, hasSpear, hasMatchlock, hasCav, hasShield)
           : '';
-      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${matchupHint}`;
+      const isAttackHover = actualRole === 'jin' && anyMingSel && isHovered;
+      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isAttackHover ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${matchupHint}`;
       if (summary !== node.lastSummary) {
         node.lastSummary = summary;
         node.countEl.textContent = `${sq.aliveCount}`;
@@ -1640,7 +1628,16 @@ export class HudController {
         node.badgesEl.innerHTML = this.buildBannerBadgesHtml(sq, matchupHint);
         node.el.classList.toggle('selected', sq.selected || isInspected);
         node.el.classList.toggle('hovered', isHovered);
+        node.el.classList.toggle('attack-hover', isAttackHover);
         node.el.classList.toggle('routed', isRouted);
+        node.el.title =
+          actualRole === 'jin'
+            ? anyMingSel
+              ? `右键进攻【${sq.name}】· 左键查看敌情`
+              : `左键查看敌情【${sq.name}】`
+            : actualRole === 'ming'
+              ? `左键选中【${sq.name}】· 双击全选同类`
+              : sq.name;
       }
     }
 
@@ -1863,7 +1860,7 @@ export class HudController {
           ? `
         <div class="reload-section">
           <div class="reload-head">
-            <span>三段击火绳 (${primary.fireAtWill ? '自由射击' : '停火留弹'})</span>
+            <span>三段击火绳 (${primary.fireAtWill ? '自由轮射' : '蓄弹待发'})</span>
             <span>${reloadPct >= 99 ? '轮射就绪' : `${reloadPct}%`}</span>
           </div>
           <div class="reload-track">
@@ -1932,6 +1929,14 @@ export class HudController {
       btn.classList.toggle('active', hasSelection && activeShape === shape);
     });
 
+    if (hasSelection && selectedMing.every((s) => !s.isCavalry)) {
+      this.shapeButtons.special.textContent = '圆阵(四面)';
+    } else if (hasSelection && selectedMing.every((s) => s.isCavalry)) {
+      this.shapeButtons.special.textContent = '锋矢阵';
+    } else {
+      this.shapeButtons.special.textContent = '圆/锋矢';
+    }
+
     this.elAttackMoveBtn.disabled = !hasSelection;
     this.elAttackMoveBtn.classList.toggle('active', Boolean(perfInfo?.attackMoveMode));
     this.elLockFormationBtn.disabled = !hasSelection;
@@ -1944,7 +1949,7 @@ export class HudController {
       this.elFireToggleBtn.classList.remove('hidden');
       const firing = matchlocks.every((s) => s.fireAtWill);
       this.elFireToggleBtn.classList.toggle('hold', !firing);
-      this.elFireToggleBtn.textContent = firing ? '自由射击(N)' : '已停火(N)';
+      this.elFireToggleBtn.textContent = firing ? '自由轮射(N)' : '蓄弹待发(N)';
     } else {
       this.elFireToggleBtn.classList.add('hidden');
     }

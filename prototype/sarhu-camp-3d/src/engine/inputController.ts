@@ -23,7 +23,6 @@ export interface RtsInputCallbacks {
   getState: () => Omit<SimulationState, 'soldiers'>;
   getRenderBuffer: () => SoldierRenderBuffer;
   isBriefingOpen: () => boolean;
-  isInspectMode: () => boolean;
   isFinaleActive: () => boolean;
   isAttackMoveMode: () => boolean;
   findSquadAt: (wx: number, wz: number, faction?: Faction) => SquadSnapshot | null;
@@ -63,16 +62,17 @@ export interface RtsInputCallbacks {
   onToggleLockFormation: () => void;
   onToggleWorldBanners: () => void;
   onEscape: () => void;
-  onToggleInspect: () => void;
   onTogglePause: () => void;
   onToggleTutorial: () => void;
   onCycleSimSpeed: (dir: 1 | -1) => void;
   onFocusBookmark: (bookmark: 'vanguard' | 'fords' | 'camp', scenario: ScenarioId) => void;
 }
 
+const RIGHT_DRAG_PX_THRESHOLD = 14;
+
 /**
  * RTS 键鼠交互控制器（从 main.ts 抽离）。
- * 零逐帧临时 Vec3/Plane 分配，支持基于 SoA RenderBuffer 的 O(N) 框选投影。
+ * 零逐帧临时 Vec3/Plane 分配，支持基于 SoA RenderBuffer 的 O(N) 框选投影与大方阵宽容敌军判定。
  */
 export class RtsInputController {
   private readonly cb: RtsInputCallbacks;
@@ -84,13 +84,15 @@ export class RtsInputController {
   private readonly tmpProjVec = new THREE.Vector3();
 
   public readonly keysDown = new Set<string>();
-  private pointerMode: 'none' | 'left' | 'right' | 'middle' | 'orbit' = 'none';
+  private pointerMode: 'none' | 'left' | 'right' | 'middle' = 'none';
   private pointerStartX = 0;
   private pointerStartY = 0;
   private pointerLastX = 0;
   private pointerLastY = 0;
   private pointerMovedDist = 0;
   private startedOnBanner = false;
+  private rightBannerSquadId: string | null = null;
+  private rightBannerRole: string | null = null;
   private rightDragStartWorld: Vec2 | null = null;
   private rightDragLineActive = false;
   private lastDigitKey = '';
@@ -102,6 +104,7 @@ export class RtsInputController {
   private disposed = false;
 
   private readonly insideCounts = new Int32Array(64);
+  private readonly minMemberDists = new Float32Array(64);
 
   constructor(selectionBoxEl: HTMLElement, cb: RtsInputCallbacks) {
     this.selectionBoxEl = selectionBoxEl;
@@ -170,6 +173,75 @@ export class RtsInputController {
     return Math.atan2(fwdX, fwdZ);
   }
 
+  private getBannerElement(target: EventTarget | null): HTMLElement | null {
+    if (!(target instanceof Element)) return null;
+    return target.closest('.world-banner') as HTMLElement | null;
+  }
+
+  /**
+   * 单遍 O(N+S) 兵团宽容拾取：结合单兵近距直接命中与按 aliveCount 动态缩放的方阵包围半径，
+   * 确保在 standard 至 grand7000（390 人大方阵）任意位置悬停或右键都能稳定命中敌军军阵。
+   */
+  private findSquadNear(wx: number, wz: number, faction?: Faction): SquadSnapshot | null {
+    if (Number.isNaN(wx) || Number.isNaN(wz)) return null;
+    const state = this.cb.getState();
+    const squads = state.squads;
+    const sqCount = squads.length;
+    const buf = this.cb.getRenderBuffer();
+    const floats = buf.floats;
+    const flags = buf.flags;
+    const sqIdxs = buf.squadIndices;
+
+    const trackedCount = Math.min(sqCount, this.minMemberDists.length);
+    for (let s = 0; s < trackedCount; s++) {
+      this.minMemberDists[s] = Infinity;
+    }
+
+    const maxMemberDist = faction === 'laterjin' ? 6.5 : 5.2;
+    for (let i = 0; i < buf.count; i++) {
+      const fl = flags[i];
+      if (!decodeAlive(fl)) continue;
+      if (faction && decodeFaction(fl) !== faction) continue;
+      const sqIdx = sqIdxs[i];
+      if (sqIdx >= trackedCount) continue;
+      const fBase = i * SOLDIER_FLOAT_STRIDE;
+      const d = Math.hypot(floats[fBase] - wx, floats[fBase + 2] - wz);
+      if (d <= maxMemberDist && d < this.minMemberDists[sqIdx]) {
+        this.minMemberDists[sqIdx] = d;
+      }
+    }
+
+    let bestSquad: SquadSnapshot | null = null;
+    let bestScore = Infinity;
+
+    for (let sIdx = 0; sIdx < sqCount; sIdx++) {
+      const sq = squads[sIdx];
+      if (sq.evacuated || sq.aliveCount <= 0 || sq.isAmbient) continue;
+      if (faction && sq.faction !== faction) continue;
+
+      const dynamicRadius = Math.min(
+        34,
+        Math.max(16, Math.sqrt(sq.aliveCount) * (sq.isCavalry ? 1.75 : 1.45)),
+      );
+      const cDist = Math.hypot(sq.centerX - wx, sq.centerZ - wz);
+      const mDist = sIdx < trackedCount ? this.minMemberDists[sIdx] : Infinity;
+
+      let score = Infinity;
+      if (mDist <= maxMemberDist) {
+        score = mDist;
+      } else if (cDist <= dynamicRadius) {
+        score = maxMemberDist + cDist * 0.5;
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestSquad = sq;
+      }
+    }
+
+    return bestSquad ?? this.cb.findSquadAt(wx, wz, faction);
+  }
+
   private readonly handleResize = (): void => {
     this.cb.onResize();
   };
@@ -180,8 +252,8 @@ export class RtsInputController {
 
   private readonly handlePointerDown = (ev: PointerEvent): void => {
     const canvas = this.cb.getCanvas();
-    const targetEl = ev.target as HTMLElement | null;
-    const onBanner = Boolean(targetEl?.closest('.world-banner'));
+    const bannerEl = this.getBannerElement(ev.target);
+    const onBanner = Boolean(bannerEl);
     if (ev.target !== canvas && !onBanner) return;
 
     this.cb.onUnlockAudio();
@@ -203,13 +275,10 @@ export class RtsInputController {
       return;
     }
     if (ev.button === 2) {
-      if (this.cb.isInspectMode()) {
-        this.pointerMode = 'orbit';
-        if (!onBanner) canvas.setPointerCapture(ev.pointerId);
-        return;
-      }
       this.pointerMode = 'right';
       this.rightDragLineActive = false;
+      this.rightBannerSquadId = bannerEl?.dataset.squadId ?? null;
+      this.rightBannerRole = bannerEl?.dataset.role ?? null;
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
       this.rightDragStartWorld = pt ? { x: pt.x, z: pt.z } : null;
       if (!onBanner) canvas.setPointerCapture(ev.pointerId);
@@ -219,14 +288,26 @@ export class RtsInputController {
   private readonly handlePointerMove = (ev: PointerEvent): void => {
     if (this.pointerMode === 'none') {
       const nowMs = performance.now();
-      if (nowMs - this.lastHoverCheckMs >= 45 && !this.cb.isInspectMode()) {
+      if (nowMs - this.lastHoverCheckMs >= 36) {
         this.lastHoverCheckMs = nowMs;
-        const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
-        const hovered = pt ? this.cb.findSquadAt(pt.x, pt.z) : null;
         const st = this.cb.getState();
         const hasMingSel = st.squads.some(
           (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
         );
+        const bannerEl = this.getBannerElement(ev.target);
+        let hovered: SquadSnapshot | null = null;
+        if (bannerEl?.dataset.squadId) {
+          const bId = bannerEl.dataset.squadId;
+          hovered =
+            st.squads.find((s) => s.id === bId && !s.evacuated && s.aliveCount > 0) ?? null;
+        } else if (ev.target === this.cb.getCanvas()) {
+          const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+          if (pt) {
+            hovered = hasMingSel
+              ? (this.findSquadNear(pt.x, pt.z, 'laterjin') ?? this.findSquadNear(pt.x, pt.z))
+              : this.findSquadNear(pt.x, pt.z);
+          }
+        }
         this.cb.onHoverSquad(hovered, hasMingSel);
       }
       return;
@@ -238,7 +319,7 @@ export class RtsInputController {
     this.pointerLastY = ev.clientY;
     this.pointerMovedDist += Math.hypot(dx, dy);
 
-    if (this.pointerMode === 'middle' || this.pointerMode === 'orbit') {
+    if (this.pointerMode === 'middle') {
       this.cb.onOrbitDrag(dx, dy);
       return;
     }
@@ -257,13 +338,18 @@ export class RtsInputController {
     }
 
     if (this.pointerMode === 'right' && this.rightDragStartWorld) {
+      const screenDragDist = Math.hypot(
+        ev.clientX - this.pointerStartX,
+        ev.clientY - this.pointerStartY,
+      );
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
       if (!pt) return;
       const worldSpan = Math.hypot(
         pt.x - this.rightDragStartWorld.x,
         pt.z - this.rightDragStartWorld.z,
       );
-      if (worldSpan >= 4.0) {
+      // 仅在屏幕位移超过 14px 且世界跨度 >= 4m 时才进入拉阵型线预览，避免高空微抖误吞右键点地/进攻
+      if (screenDragDist > RIGHT_DRAG_PX_THRESHOLD && worldSpan >= 4.0) {
         this.rightDragLineActive = true;
         const endPt: Vec2 = { x: pt.x, z: pt.z };
         const st = this.cb.getState();
@@ -394,28 +480,76 @@ export class RtsInputController {
     if (mode === 'right') {
       const startWorld = this.rightDragStartWorld;
       const wasLine = this.rightDragLineActive;
+      const downBannerId = this.rightBannerSquadId;
+      const downBannerRole = this.rightBannerRole;
       this.rightDragStartWorld = null;
       this.rightDragLineActive = false;
+      this.rightBannerSquadId = null;
+      this.rightBannerRole = null;
       this.cb.onFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
 
-      const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
-      if (!pt) return;
       if (this.cb.isAttackMoveMode()) {
         this.cb.onToggleAttackMoveMode();
         return;
       }
-      if (wasLine && startWorld && Math.hypot(pt.x - startWorld.x, pt.z - startWorld.z) >= 4.0) {
+
+      const screenDragDist = Math.hypot(
+        ev.clientX - this.pointerStartX,
+        ev.clientY - this.pointerStartY,
+      );
+      const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
+
+      if (
+        wasLine &&
+        screenDragDist > RIGHT_DRAG_PX_THRESHOLD &&
+        startWorld &&
+        pt &&
+        Math.hypot(pt.x - startWorld.x, pt.z - startWorld.z) >= 4.0
+      ) {
         this.cb.onRightDragLine(startWorld, { x: pt.x, z: pt.z });
-      } else if (!wasBannerStart) {
-        const enemyTarget = this.cb.findSquadAt(pt.x, pt.z, 'laterjin');
-        if (enemyTarget) {
-          this.cb.onRightClickAttack(enemyTarget);
-        } else {
-          this.cb.onRightClickMove(
-            { x: pt.x, z: pt.z },
-            { appendWaypoint: ev.shiftKey, preserveFormation: ev.ctrlKey },
+        return;
+      }
+
+      // 1. 优先响应右键点击敌军悬浮旗牌（即使敌军骑兵高速移动导致旗牌漂移或有 <=14px 微抖也能精准锁定）
+      const releaseBannerEl = this.getBannerElement(ev.target);
+      const enemyBannerId =
+        downBannerRole === 'jin' && downBannerId
+          ? downBannerId
+          : releaseBannerEl?.dataset.role === 'jin'
+            ? (releaseBannerEl.dataset.squadId ?? null)
+            : null;
+      if (enemyBannerId) {
+        const enemyByBanner = this.cb
+          .getState()
+          .squads.find(
+            (s) =>
+              s.id === enemyBannerId &&
+              s.faction === 'laterjin' &&
+              !s.evacuated &&
+              s.aliveCount > 0,
           );
+        if (enemyByBanner) {
+          this.cb.onRightClickAttack(enemyByBanner);
+          return;
         }
+      }
+
+      // 2. 3D 战场右键敌军军阵（宽容大方阵半径 + 微抖起点兜底）
+      const enemyTarget =
+        (pt ? this.findSquadNear(pt.x, pt.z, 'laterjin') : null) ??
+        (startWorld ? this.findSquadNear(startWorld.x, startWorld.z, 'laterjin') : null);
+      if (enemyTarget) {
+        this.cb.onRightClickAttack(enemyTarget);
+        return;
+      }
+
+      // 3. 右键空地行军
+      const movePt = pt ?? startWorld;
+      if (movePt) {
+        this.cb.onRightClickMove(
+          { x: movePt.x, z: movePt.z },
+          { appendWaypoint: ev.shiftKey, preserveFormation: ev.ctrlKey },
+        );
       }
     }
   };
@@ -529,10 +663,6 @@ export class RtsInputController {
       case 'KeyN':
         this.cb.onUnlockAudio();
         this.cb.onToggleFireAtWill();
-        break;
-      case 'KeyV':
-        this.cb.onUnlockAudio();
-        this.cb.onToggleInspect();
         break;
       case 'KeyF':
         this.cb.onFocusBookmark('vanguard', this.cb.getScenarioConfig().id);

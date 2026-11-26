@@ -26,7 +26,7 @@ export interface CameraControllerDeps {
 
 /**
  * RTS 轨道与俯冲相机控制器（从 main.ts 抽离）。
- * 管理边界钳制、审模特写切换、太阳纹素对齐阴影投射及冲击微震动。
+ * 管理边界钳制、太阳纹素对齐阴影投射及冲击微震动。
  */
 export class RtsCameraController {
   private readonly camera: THREE.PerspectiveCamera;
@@ -44,21 +44,12 @@ export class RtsCameraController {
   public dist = 64;
   public yaw = -0.58;
   public pitch = 0.56;
-  public inspectMode = false;
 
   private desiredTargetX = 64;
   private desiredTargetZ = -12;
   private desiredDist = 64;
   private desiredYaw = -0.58;
   private desiredPitch = 0.56;
-
-  private savedPose: CameraPoseSnapshot = {
-    x: 64,
-    z: -12,
-    dist: 64,
-    yaw: -0.58,
-    pitch: 0.56,
-  };
 
   private shakeTimeLeft = 0;
   private shakeIntensity = 0;
@@ -82,14 +73,13 @@ export class RtsCameraController {
   }
 
   private clampPitchForDist(pitch: number, dist: number): number {
-    const minP = this.inspectMode ? 0.18 : this.getEffectiveMinPitch(dist);
+    const minP = this.getEffectiveMinPitch(dist);
     return Math.max(minP, Math.min(this.limits.maxPitch, pitch));
   }
 
   public resetToScenario(config: ScenarioConfig): void {
     const d = config.defaultCamera;
     this.limits = config.cameraLimits;
-    this.inspectMode = false;
     this.shakeTimeLeft = 0;
     this.shakeIntensity = 0;
     this.target.set(d.x, sampleTerrainHeight(d.x, d.z), d.z);
@@ -101,7 +91,6 @@ export class RtsCameraController {
     this.desiredDist = this.dist;
     this.desiredYaw = d.yaw;
     this.desiredPitch = this.pitch;
-    this.savedPose = { ...d, dist: this.dist, pitch: this.pitch };
     this.updateTransform();
   }
 
@@ -139,7 +128,7 @@ export class RtsCameraController {
     if (dist !== undefined) {
       const clampedDist = THREE.MathUtils.clamp(
         dist,
-        this.inspectMode ? 4.2 : this.limits.minDist,
+        this.limits.minDist,
         this.limits.maxDist,
       );
       this.dist = clampedDist;
@@ -173,12 +162,10 @@ export class RtsCameraController {
   public applyWheelZoom(deltaY: number): void {
     // 比例阻尼缩放：兼容 Mac 触控板高频微幅双指滑动与传统鼠标滚轮
     const norm = THREE.MathUtils.clamp(deltaY, -140, 140) / 140;
-    const minD = this.inspectMode ? 4.2 : this.limits.minDist;
-    const maxD = this.inspectMode ? 18 : this.limits.maxDist;
     this.desiredDist = THREE.MathUtils.clamp(
       this.desiredDist * Math.pow(1.18, norm),
-      minD,
-      maxD,
+      this.limits.minDist,
+      this.limits.maxDist,
     );
     // 高空压陡 pitch：拉远时自动抬高最小俯角，拉近后仍可自由低俯指挥
     this.desiredPitch = this.clampPitchForDist(this.desiredPitch, this.desiredDist);
@@ -186,7 +173,6 @@ export class RtsCameraController {
   }
 
   public updateSmooth(dt: number): boolean {
-    if (this.inspectMode) return false;
     const alpha = 1 - Math.exp(-13.5 * Math.min(dt, 0.08));
     const dX = this.desiredTargetX - this.target.x;
     const dZ = this.desiredTargetZ - this.target.z;
@@ -254,7 +240,7 @@ export class RtsCameraController {
     if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) right += 1;
     if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) right -= 1;
 
-    if (!this.inspectMode && (fwd !== 0 || right !== 0)) {
+    if (fwd !== 0 || right !== 0) {
       const len = Math.hypot(fwd, right);
       fwd /= len;
       right /= len;
@@ -278,65 +264,9 @@ export class RtsCameraController {
     }
 
     if (moved) {
-      if (this.inspectMode) {
-        this.yaw = this.desiredYaw;
-        this.updateTransform();
-      } else {
-        this.onDirty();
-      }
+      this.onDirty();
     }
     return { moved, pannedDist, rotatedRad };
-  }
-
-  public enterInspect(x: number, y: number, z: number, facing: number, isCavalry: boolean): void {
-    if (!this.inspectMode) {
-      this.savedPose = {
-        x: this.desiredTargetX,
-        z: this.desiredTargetZ,
-        dist: this.desiredDist,
-        yaw: this.desiredYaw,
-        pitch: this.desiredPitch,
-      };
-    }
-    this.inspectMode = true;
-    this.target.set(x, y + 1.15, z);
-    this.dist = isCavalry ? 6.8 : 5.4;
-    this.pitch = 0.28;
-    this.yaw = facing + 0.52;
-    this.desiredTargetX = x;
-    this.desiredTargetZ = z;
-    this.desiredDist = this.dist;
-    this.desiredPitch = this.pitch;
-    this.desiredYaw = this.yaw;
-    this.updateTransform();
-  }
-
-  public followInspectTarget(x: number, y: number, z: number): void {
-    if (!this.inspectMode) return;
-    this.target.set(x, y + 1.1, z);
-    this.desiredTargetX = x;
-    this.desiredTargetZ = z;
-    this.updateTransform();
-  }
-
-  public exitInspect(): boolean {
-    if (!this.inspectMode) return false;
-    this.inspectMode = false;
-    this.desiredTargetX = this.savedPose.x;
-    this.desiredTargetZ = this.savedPose.z;
-    this.desiredDist = this.savedPose.dist;
-    this.desiredYaw = this.savedPose.yaw;
-    this.desiredPitch = this.savedPose.pitch;
-    this.target.set(
-      this.savedPose.x,
-      sampleTerrainHeight(this.savedPose.x, this.savedPose.z),
-      this.savedPose.z,
-    );
-    this.dist = this.savedPose.dist;
-    this.yaw = this.savedPose.yaw;
-    this.pitch = this.savedPose.pitch;
-    this.updateTransform();
-    return true;
   }
 
   public triggerShake(intensity: number, durationSec = 0.16): void {
