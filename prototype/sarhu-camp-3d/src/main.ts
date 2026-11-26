@@ -95,7 +95,7 @@ const SCENARIO_ENV_BUILDERS: Record<
 };
 
 function isValidTier(raw: string | null): raw is PerformanceTier {
-  return raw === 'smooth' || raw === 'standard' || raw === 'ultra';
+  return raw === 'smooth' || raw === 'standard' || raw === 'ultra' || raw === 'grand7000';
 }
 
 function detectInitialTier(): PerformanceTier {
@@ -110,7 +110,10 @@ function detectInitialTier(): PerformanceTier {
 }
 
 function tierToScaleRatio(tier: PerformanceTier): number {
-  return tier === 'smooth' ? 0.25 : tier === 'standard' ? 0.5 : 1.0;
+  if (tier === 'smooth') return 0.25;
+  if (tier === 'standard') return 0.5;
+  if (tier === 'grand7000') return 3.0;
+  return 1.0;
 }
 
 interface InspectRigState {
@@ -1122,7 +1125,14 @@ class SarhuBattleApp {
     const st = this.simClient.getMetaState();
     const scaleChanged = Math.abs(this.simClient.getScaleRatio() - tierToScaleRatio(tier)) > 0.01;
     if (scaleChanged && st.timeSec > 5 && st.outcome === 'ONGOING') {
-      const label = tier === 'smooth' ? '流畅600' : tier === 'standard' ? '千人1200' : '大战2400';
+      const label =
+        tier === 'smooth'
+          ? '流畅600'
+          : tier === 'standard'
+            ? '千人1200'
+            : tier === 'grand7000'
+              ? '大战7000（3000v3000+1000）'
+              : '大战2400';
       this.hud.showConfirmModal(
         `切换至【${label}】档位？`,
         '切换同屏兵力规模需要重开当前战局，现有战果将不会保留。',
@@ -1613,6 +1623,7 @@ class SarhuBattleApp {
       }
     }
     this.armyRenderer.setCastShadow(tier === 'ultra');
+    this.armyRenderer.setLodProfile(tier === 'grand7000' ? 'grand7000' : 'default');
     this.renderer.shadowMap.needsUpdate = true;
     this.cameraCtrl.handleResize(this.renderer, tier, this.dprScale);
   }
@@ -2110,7 +2121,12 @@ class SarhuBattleApp {
 
     if (this.bench && !this.bench.isDone() && !state.paused) {
       const benchDt = Math.max(0.0005, Math.min(rawDt, 2.0));
-      if (this.bench.recordFrame(benchDt, this.simClient.getLastSimMs(), renderMs, this.tier)) {
+      const lod = this.armyRenderer.getLodStats();
+      const extraLine =
+        `DC=${this.renderer.info.render.calls} tris=${(this.renderer.info.render.triangles / 1000).toFixed(0)}k ` +
+        `LOD=${lod.lod0}/${lod.lod1}/${lod.lod2} cull=${lod.culled} u=${this.simClient.getRenderBuffer().count} ` +
+        `dpr=${this.renderer.getPixelRatio().toFixed(2)}`;
+      if (this.bench.recordFrame(benchDt, this.simClient.getLastSimMs(), renderMs, this.tier, extraLine)) {
         this.simClient.setPaused(true);
         this.refreshHudNow();
       }

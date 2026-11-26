@@ -63,6 +63,7 @@ import {
   makeVanguardAmbushDispatch,
 } from '../shared/dispatches';
 import {
+  GRAND7000_EXTRA_JIN_SQUADS,
   INITIAL_JIN_SQUADS,
   LaterJinAIController,
   REINFORCEMENT_WAVES,
@@ -147,6 +148,8 @@ interface InternalSoldier {
   upperYawRad: number;
   attackVariant: number;
   hitFlashTimer: number;
+  sepX: number;
+  sepZ: number;
 }
 
 interface InternalSquad {
@@ -216,6 +219,8 @@ interface InternalSquad {
   shieldScreenedCached: boolean;
   hadFlankPressure: boolean;
   slotUpdateTick: number;
+  isAmbient: boolean;
+  nearestEnemyDist: number;
   members: InternalSoldier[];
 }
 
@@ -298,6 +303,12 @@ export class BattleSimulation {
   private readonly sepForceScratch: Vec2 = { x: 0, z: 0 };
   private readonly unstuckScratch: Vec2 = { x: 0, z: 0 };
   private readonly collisionOutScratch: Vec2 = { x: 0, z: 0 };
+  private readonly nearestIndexScratch = { index: -1, dist: Infinity };
+  private readonly findEnemyOutScratch: { enemy: InternalSoldier | null; dist: number } = {
+    enemy: null,
+    dist: Infinity,
+  };
+  private simTick = 0;
 
   private rngState = 16190301;
 
@@ -322,7 +333,7 @@ export class BattleSimulation {
 
   public reset(scaleRatio?: number, scenario?: ScenarioId): void {
     if (scaleRatio !== undefined) {
-      this.scaleRatio = clamp(scaleRatio, 0.25, 1.0);
+      this.scaleRatio = clamp(scaleRatio, 0.25, 3.0);
     }
     if (scenario !== undefined) {
       this.scenario = scenario;
@@ -332,6 +343,7 @@ export class BattleSimulation {
     invalidateTerrainCache();
 
     this.timeSec = 0;
+    this.simTick = 0;
     this.paused = false;
     this.outcome = 'ONGOING';
     this.trainingCampCapture = 0;
@@ -383,9 +395,10 @@ export class BattleSimulation {
       this.activeDispatches = this.dispatchSource;
       this.spawnInitialForces();
       this.wave1InitialJin = this.jinInitial;
+      const waveScale = this.scaleRatio >= 2.5 ? 1.0 : this.scaleRatio;
       let extraJin = 0;
       for (const w of REINFORCEMENT_WAVES) {
-        extraJin += Math.max(12, Math.round(w.spec.count * this.scaleRatio));
+        extraJin += Math.max(12, Math.round(w.spec.count * waveScale));
       }
       this.totalExpectedJin = this.wave1InitialJin + extraJin;
     }
@@ -842,6 +855,7 @@ export class BattleSimulation {
 
   private stepSarhuInternal(safeDt: number): void {
     this.timeSec += safeDt;
+    this.simTick++;
 
     // 评估目标 1（破敌前哨）与动态触发第 2 波援军
     const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
@@ -915,6 +929,7 @@ export class BattleSimulation {
         if (
           sq.faction === 'ming' &&
           !sq.isVanguardPlayer &&
+          !sq.isAmbient &&
           sq.id !== 'ming-sarhu-camp' &&
           !sq.evacuated &&
           sq.aliveCount >= 10 &&
@@ -1010,6 +1025,7 @@ export class BattleSimulation {
 
   private stepTrainingInternal(safeDt: number): void {
     this.timeSec += safeDt;
+    this.simTick++;
     this.battleStage = 2;
     this.windSandIntensity = 0;
     this.nightTorchIntensity = 0;
@@ -1063,6 +1079,7 @@ export class BattleSimulation {
     out.onWithdrawalPath = sq.onWithdrawalPath;
     out.volleyReady = sq.unitType === 'ming_matchlock' ? clamp(sq.volleyReady, 0, 1) : 0;
     out.isVanguardPlayer = sq.isVanguardPlayer;
+    out.isAmbient = sq.isAmbient;
     return out;
   }
 
@@ -1361,37 +1378,40 @@ export class BattleSimulation {
     const frontShieldT = SARHU_OPENING.frontShieldT;
     const frontSpearT = SARHU_OPENING.frontSpearT;
     const p = (t: number, lateral: number) => sarhuOpeningPoint(t, lateral);
+    const isGrand7000 = this.scaleRatio >= 2.5;
+    const latMul = isGrand7000 ? 1.45 : 1.0;
 
-    // 1. 玩家可指挥的九营（1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25），开局均可立刻下令
-    const shL = p(frontShieldT, -19);
-    const shR = p(frontShieldT, 19);
+    // 1. 玩家可指挥的九营（3,000 @ grand7000 | 1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25），开局均可立刻下令
+    const shL = p(frontShieldT, -19 * latMul);
+    const shR = p(frontShieldT, 19 * latMul);
     this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), shL.x, shL.z, face - 0.04, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), shR.x, shR.z, face + 0.04, 'HOLD_FORMATION', 0, true);
 
-    const spL = p(frontSpearT, -18);
-    const spR = p(frontSpearT, 18);
+    const spL = p(frontSpearT, -18 * latMul);
+    const spR = p(frontSpearT, 18 * latMul);
     this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), spL.x, spL.z, face - 0.06, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), spR.x, spR.z, face + 0.02, 'HOLD_FORMATION', 0, true);
 
     const spRear = p(SARHU_OPENING.rearSpearT, 0);
-    const fireL = p(SARHU_OPENING.rearFireT, -20);
-    const fireR = p(SARHU_OPENING.rearFireT, 20);
-    const cavL = p(SARHU_OPENING.rearCavT, -28);
-    const cavR = p(SARHU_OPENING.rearCavT, 28);
+    const fireL = p(SARHU_OPENING.rearFireT, -20 * latMul);
+    const fireR = p(SARHU_OPENING.rearFireT, 20 * latMul);
+    const cavL = p(SARHU_OPENING.rearCavT, -28 * latMul);
+    const cavR = p(SARHU_OPENING.rearCavT, 28 * latMul);
     this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), spRear.x, spRear.z, face, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), fireL.x, fireL.z, face - 0.02, 'HOLD_FORMATION', 0.9, true);
     this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), fireR.x, fireR.z, face + 0.04, 'HOLD_FORMATION', 0.9, true);
     this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavL.x, cavL.z, face - 0.08, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavR.x, cavR.z, face + 0.08, 'HOLD_FORMATION', 0, true);
 
-    // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（3 队 = 240 @ 1.0 | 120 @ 0.5）
+    // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（grand7000 为 480 + 520 散兵/溃兵/外围友军 = 1,000）
     const fordC = WORLD.suziConfluenceFord;
+    const allyCount = Math.max(10, Math.round(80 * (isGrand7000 ? 2.0 : this.scaleRatio)));
     this.createSquad(
       'ming-half-north',
       '苏子河半渡后继步营',
       'ming',
       'ming_spearman',
-      this.scaledCount(80),
+      allyCount,
       fordC.x - 16,
       fordC.z + 20,
       1.32,
@@ -1406,7 +1426,7 @@ export class BattleSimulation {
       '河西涉渡车步营',
       'ming',
       'ming_matchlock',
-      this.scaledCount(80),
+      allyCount,
       fordC.x - 62,
       fordC.z + 8,
       1.42,
@@ -1421,7 +1441,7 @@ export class BattleSimulation {
       '萨尔浒山南岸大营',
       'ming',
       'ming_shield_guard',
-      this.scaledCount(80),
+      allyCount,
       WORLD.campCenter.x,
       WORLD.campCenter.z,
       2.15,
@@ -1430,12 +1450,106 @@ export class BattleSimulation {
       false,
     );
 
-    // 3. 后金八旗初始 7 支大军（ADR-044 方案 A：840 @ 1.0 | 420 @ 0.5；四波次累计 1,840 @ 1.0 | 920 @ 0.5）
+    if (isGrand7000) {
+      this.createSquad(
+        'amb-ming-straggler-1',
+        '浑河西岸散卒',
+        'ming',
+        'ming_spearman',
+        120,
+        fordC.x - 100,
+        fordC.z - 28,
+        1.48,
+        'MOVE',
+        0,
+        false,
+        fordC.x - 28,
+        fordC.z + 6,
+        true,
+      );
+      this.createSquad(
+        'amb-ming-straggler-2',
+        '苏子河涉渡辎重护兵',
+        'ming',
+        'ming_shield_guard',
+        110,
+        fordC.x - 78,
+        fordC.z + 44,
+        1.3,
+        'MOVE',
+        0,
+        false,
+        fordC.x - 12,
+        fordC.z + 24,
+        true,
+      );
+      this.createSquad(
+        'amb-ming-routed-1',
+        '河滩溃散残兵',
+        'ming',
+        'ming_spearman',
+        90,
+        fordC.x - 32,
+        fordC.z + 96,
+        -2.2,
+        'WITHDRAW',
+        0,
+        false,
+        WORLD.evacZone.x,
+        WORLD.evacZone.z,
+        true,
+      );
+      const routedSq = this.squadMap.get('amb-ming-routed-1');
+      if (routedSq) {
+        routedSq.orderState = 'ROUTED';
+        routedSq.morale = 24;
+      }
+      this.createSquad(
+        'amb-ming-camp-east',
+        '萨尔浒营外哨步卒',
+        'ming',
+        'ming_matchlock',
+        100,
+        WORLD.campCenter.x + 28,
+        WORLD.campCenter.z - 22,
+        1.8,
+        'HOLD_FORMATION',
+        0.7,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+      this.createSquad(
+        'amb-ming-rear-cav',
+        '抚顺关西路游哨散骑',
+        'ming',
+        'ming_cavalry',
+        100,
+        fordC.x - 125,
+        fordC.z + 12,
+        1.52,
+        'MOVE',
+        0,
+        false,
+        fordC.x - 42,
+        fordC.z + 8,
+        true,
+      );
+    }
+
+    // 3. 后金八旗主力（grand7000 开局 7 队×2.5 + 4 追加营 = 3,000；标准 840 @ 1.0 | 420 @ 0.5）
+    const jinScale = isGrand7000 ? 2.5 : this.scaleRatio;
     for (const spec of INITIAL_JIN_SQUADS) {
       this.spawnJinSquad({
         ...spec,
-        count: this.scaledCount(spec.count),
+        count: Math.max(10, Math.round(spec.count * jinScale)),
       });
+    }
+    if (isGrand7000) {
+      for (const spec of GRAND7000_EXTRA_JIN_SQUADS) {
+        this.spawnJinSquad({ ...spec });
+      }
     }
 
     this.refreshSquadStats();
@@ -1471,6 +1585,7 @@ export class BattleSimulation {
     isVanguardPlayer = true,
     overrideTargetX?: number,
     overrideTargetZ?: number,
+    isAmbient = false,
   ): void {
     const isCav = isCavalryUnit(unitType);
     const safeCenter = nudgeToSafeTerrain(x, z, 0.8, isCav);
@@ -1550,6 +1665,8 @@ export class BattleSimulation {
       shieldScreenedCached: false,
       hadFlankPressure: false,
       slotUpdateTick: this.squads.length & 3,
+      isAmbient,
+      nearestEnemyDist: 999,
       members: [],
     };
 
@@ -1634,6 +1751,8 @@ export class BattleSimulation {
         upperYawRad: 0,
         attackVariant: braceInit ? 2 : 0,
         hitFlashTimer: 0,
+        sepX: 0,
+        sepZ: 0,
       };
       this.soldiers.push(soldier);
       squad.members.push(soldier);
@@ -2095,6 +2214,12 @@ export class BattleSimulation {
         }
         const halfAlive = (sq.aliveCount + 1) >> 1;
         if (hypot(sq.centerX - evac.x, sq.centerZ - evac.z) <= evac.radius * 0.92 || inEvac >= halfAlive) {
+          if (!sq.isVanguardPlayer || sq.isAmbient) {
+            sq.command = 'STOP';
+            sq.targetX = sq.centerX;
+            sq.targetZ = sq.centerZ;
+            continue;
+          }
           sq.evacuated = true;
           sq.selected = false;
           this.evacuatedSquads += 1;
@@ -2125,8 +2250,35 @@ export class BattleSimulation {
     return buf;
   }
 
+  private updateSquadNearestEnemyDistances(): void {
+    const nSq = this.squads.length;
+    for (let i = 0; i < nSq; i++) {
+      const a = this.squads[i];
+      if (a.evacuated || a.aliveCount <= 0) {
+        a.nearestEnemyDist = 999;
+        continue;
+      }
+      let bestSqDist = 999 * 999;
+      for (let j = 0; j < nSq; j++) {
+        const b = this.squads[j];
+        if (b.faction === a.faction || b.evacuated || b.aliveCount <= 0) continue;
+        const dx = b.centerX - a.centerX;
+        const dz = b.centerZ - a.centerZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestSqDist) bestSqDist = dSq;
+      }
+      a.nearestEnemyDist = Math.sqrt(bestSqDist);
+    }
+  }
+
   private updateSoldiersMovement(dt: number): void {
-    // 1. 编队槽位计算（每 4 帧分摊，命令/生成帧立刻更新）
+    this.updateSquadNearestEnemyDistances();
+    const nSoldiers = this.soldiers.length;
+    const isGrandCrowd = nSoldiers > 3000;
+    const tierARadius = isGrandCrowd ? 58 : 88;
+    const isTraining = this.scenario === 'training';
+
+    // 1. 编队槽位计算（千人档每 4 帧分摊；万人/7000人档静止营放宽至每 12 帧、机动营每 6 帧）
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i];
       if (sq.evacuated || sq.aliveCount <= 0) continue;
@@ -2174,7 +2326,15 @@ export class BattleSimulation {
         continue;
       }
 
-      if ((sq.slotUpdateTick++ & 3) === 0) {
+      const slotPeriod = isGrandCrowd
+        ? sq.command === 'HOLD_FORMATION' || sq.command === 'STOP'
+          ? 12
+          : 6
+        : 4;
+      const tickMod = sq.slotUpdateTick++;
+      const shouldRecomputeSlots =
+        slotPeriod === 4 ? (tickMod & 3) === 0 : tickMod % slotPeriod === 0;
+      if (shouldRecomputeSlots) {
         let refX = sq.centerX;
         let refZ = sq.centerZ;
         if (
@@ -2264,7 +2424,6 @@ export class BattleSimulation {
     }
 
     // 2. 构建严格 1:1 对齐的零 GC 空间哈希网格（含质量与实时速度）
-    const nSoldiers = this.soldiers.length;
     if (this.separationBodiesBuffer.length !== nSoldiers) {
       this.separationBodiesBuffer.length = nSoldiers;
     }
@@ -2347,7 +2506,8 @@ export class BattleSimulation {
       const prevX = s.x;
       const prevZ = s.z;
 
-      const engageRadius = this.computeEngageRadius(sq, s.unitType);
+      const isTierA = isTraining || sq.nearestEnemyDist <= tierARadius || sq.meleeRatio > 0;
+      const engageRadius = isTierA ? this.computeEngageRadius(sq, s.unitType) : 0;
       let nearbyEnemy: InternalSoldier | null = null;
       let nearbyDist = Infinity;
       if (engageRadius > 0) {
@@ -2424,11 +2584,21 @@ export class BattleSimulation {
         dirZ = toGoalZ * invGoalDist * pullScale;
       }
 
-      this.separationGrid.computeSeparationForceInto(
-        this.separationBodiesBuffer[i],
-        this.separationBodiesBuffer,
-        this.sepForceScratch,
-      );
+      const needSepNow = isGrandCrowd
+        ? s.inMelee || ((i + this.simTick) & 1) === 0
+        : isTierA || ((i + this.simTick) & 1) === 0;
+      if (needSepNow) {
+        this.separationGrid.computeSeparationForceInto(
+          this.separationBodiesBuffer[i],
+          this.separationBodiesBuffer,
+          this.sepForceScratch,
+        );
+        s.sepX = this.sepForceScratch.x;
+        s.sepZ = this.sepForceScratch.z;
+      } else {
+        this.sepForceScratch.x = s.sepX;
+        this.sepForceScratch.z = s.sepZ;
+      }
       const sepWeight = s.isCavalry ? 0.65 : 0.6;
       computeUnstuckNudgeInto(dirX, dirZ, s.stuckTimer, goalDist, i, this.unstuckScratch);
 
@@ -2450,7 +2620,7 @@ export class BattleSimulation {
 
       const vMag = hypot(vx, vz);
       let dirSlope = 0;
-      if (vMag > 0.08) {
+      if (vMag > 0.08 && (!isGrandCrowd || s.inMelee)) {
         const ux = vx / vMag;
         const uz = vz / vMag;
         dirSlope =
@@ -2604,10 +2774,14 @@ export class BattleSimulation {
         s.stuckTimer = Math.max(0, s.stuckTimer - dt * 2.0);
       }
 
-      s.y = sampleTerrainHeight(s.x, s.z);
-      s.slope = fastSampleSlope(s.x, s.z);
-      s.inForest = fastIsInForest(s.x, s.z);
-      s.inFord = isInRiverFord(s.x, s.z);
+      if (actualSpeed > 0.01) {
+        s.y = sampleTerrainHeight(s.x, s.z);
+        s.slope = fastSampleSlope(s.x, s.z);
+        if (!isGrandCrowd || ((i + this.simTick) & 1) === 0) {
+          s.inForest = fastIsInForest(s.x, s.z);
+          s.inFord = isInRiverFord(s.x, s.z);
+        }
+      }
 
       let desiredFacing = sq.facing;
       const isJinCavSkirmishing =
@@ -3178,6 +3352,9 @@ export class BattleSimulation {
       }
     }
 
+    const meleeSkipDist = this.soldiers.length > 3000 ? 58 : 88;
+    const allowMeleeSkip = this.scenario !== 'training';
+
     for (let i = 0; i < this.soldiers.length; i++) {
       const attacker = this.soldiers[i];
       if (!attacker.alive) continue;
@@ -3211,6 +3388,10 @@ export class BattleSimulation {
 
       if (attacker.meleeCooldown > 0) {
         attacker.meleeCooldown -= dt;
+        continue;
+      }
+
+      if (allowMeleeSkip && atkSq.nearestEnemyDist > meleeSkipDist && atkSq.meleeRatio === 0) {
         continue;
       }
 
@@ -4148,20 +4329,26 @@ export class BattleSimulation {
     maxRange: number,
   ): { enemy: InternalSoldier | null; dist: number } {
     if (this.separationBodiesBuffer.length === this.soldiers.length && maxRange <= 32.0) {
-      const found = this.separationGrid.findNearestEnemyIndex(
+      this.separationGrid.findNearestEnemyIndexInto(
         self.x,
         self.z,
         self.faction,
         maxRange,
         this.separationBodiesBuffer,
+        this.nearestIndexScratch,
       );
-      if (found.index >= 0 && found.index < this.soldiers.length) {
-        const enemy = this.soldiers[found.index];
+      const foundIdx = this.nearestIndexScratch.index;
+      if (foundIdx >= 0 && foundIdx < this.soldiers.length) {
+        const enemy = this.soldiers[foundIdx];
         if (enemy.alive && enemy.faction !== self.faction) {
-          return { enemy, dist: found.dist };
+          this.findEnemyOutScratch.enemy = enemy;
+          this.findEnemyOutScratch.dist = this.nearestIndexScratch.dist;
+          return this.findEnemyOutScratch;
         }
       }
-      return { enemy: null, dist: Infinity };
+      this.findEnemyOutScratch.enemy = null;
+      this.findEnemyOutScratch.dist = Infinity;
+      return this.findEnemyOutScratch;
     }
 
     let best: InternalSoldier | null = null;
@@ -4178,10 +4365,9 @@ export class BattleSimulation {
         best = other;
       }
     }
-    return {
-      enemy: best,
-      dist: best ? Math.sqrt(bestDistSq) : Infinity,
-    };
+    this.findEnemyOutScratch.enemy = best;
+    this.findEnemyOutScratch.dist = best ? Math.sqrt(bestDistSq) : Infinity;
+    return this.findEnemyOutScratch;
   }
 
   private nextRand(): number {

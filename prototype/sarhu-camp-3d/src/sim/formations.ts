@@ -209,7 +209,7 @@ export class SpatialSeparationGrid {
   private static readonly ORIGIN_OFFSET = 240 * 4.2 * 0.5;
 
   private readonly cellHeads = new Int32Array(SpatialSeparationGrid.TOTAL_CELLS);
-  private nextIndices = new Int32Array(4096);
+  private nextIndices = new Int32Array(8192);
   private readonly touchedCells = new Int32Array(SpatialSeparationGrid.TOTAL_CELLS);
   private touchedCount = 0;
 
@@ -249,16 +249,21 @@ export class SpatialSeparationGrid {
     }
   }
 
-  /** O(1) 邻域索敌（返回最近的敌方存活索引与距离；若无返回 -1） */
-  public findNearestEnemyIndex(
+  /** 零分配 O(1) 邻域索敌（结果写入 out） */
+  public findNearestEnemyIndexInto(
     x: number,
     z: number,
     selfFaction: Faction,
     maxRange: number,
     bodies: readonly SeparationBody[],
-  ): { index: number; dist: number } {
+    out: { index: number; dist: number },
+  ): void {
     const count = bodies.length;
-    if (count === 0) return { index: -1, dist: Infinity };
+    if (count === 0) {
+      out.index = -1;
+      out.dist = Infinity;
+      return;
+    }
 
     const baseCx = this.coordToCell(x);
     const baseCz = this.coordToCell(z);
@@ -294,10 +299,21 @@ export class SpatialSeparationGrid {
       }
     }
 
-    return {
-      index: bestIdx,
-      dist: bestIdx !== -1 ? Math.sqrt(bestDistSq) : Infinity,
-    };
+    out.index = bestIdx;
+    out.dist = bestIdx !== -1 ? Math.sqrt(bestDistSq) : Infinity;
+  }
+
+  /** O(1) 邻域索敌（返回最近的敌方存活索引与距离；若无返回 -1） */
+  public findNearestEnemyIndex(
+    x: number,
+    z: number,
+    selfFaction: Faction,
+    maxRange: number,
+    bodies: readonly SeparationBody[],
+  ): { index: number; dist: number } {
+    const out = { index: -1, dist: Infinity };
+    this.findNearestEnemyIndexInto(x, z, selfFaction, maxRange, bodies, out);
+    return out;
   }
 
   public computeSeparationForceInto(
@@ -1402,6 +1418,10 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
   let baseRowSpacing: number;
   let crescentCurve = 0;
 
+  const isGrandCount = p.count > 180;
+  const infMaxColCap = isGrandCount ? 30 : 22;
+  const cavMaxColCap = isGrandCount ? 22 : 16;
+
   switch (p.unitType) {
     case 'ming_cavalry':
     case 'laterjin_cavalry':
@@ -1412,12 +1432,12 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       } else if (p.command === 'HOLD_FORMATION') {
         maxCols =
           p.count > 30
-            ? clamp(Math.round(Math.sqrt(p.count * 2.6)), 10, 16)
+            ? clamp(Math.round(Math.sqrt(p.count * 2.6)), 10, cavMaxColCap)
             : Math.max(1, (p.count + 1) >> 1);
       } else {
         maxCols =
           p.count > 30
-            ? clamp(Math.round(Math.sqrt(p.count * 2.4)), 10, 15)
+            ? clamp(Math.round(Math.sqrt(p.count * 2.4)), 10, isGrandCount ? 20 : 15)
             : p.count >= 14
               ? 8
               : Math.min(7, p.count);
@@ -1434,7 +1454,7 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
             ? 8
             : 4
           : p.count > 35
-            ? clamp(Math.round(Math.sqrt(p.count * 3.4)), 14, 22)
+            ? clamp(Math.round(Math.sqrt(p.count * 3.4)), 14, infMaxColCap)
             : Math.min(10, p.count);
       break;
 
@@ -1447,7 +1467,7 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
             ? 8
             : 4
           : p.count > 35
-            ? clamp(Math.round(Math.sqrt(p.count * 2.8)), 12, 18)
+            ? clamp(Math.round(Math.sqrt(p.count * 2.8)), 12, isGrandCount ? 26 : 18)
             : Math.min(6, p.count);
       break;
 
@@ -1460,7 +1480,7 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
             ? 8
             : 4
           : p.count > 35
-            ? clamp(Math.round(Math.sqrt(p.count * 3.2)), 14, 22)
+            ? clamp(Math.round(Math.sqrt(p.count * 3.2)), 14, infMaxColCap)
             : p.count >= 18
               ? 8
               : Math.min(7, p.count);
@@ -1475,7 +1495,7 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
             ? 8
             : 4
           : p.count > 35
-            ? clamp(Math.round(Math.sqrt(p.count * 3.6)), 15, 22)
+            ? clamp(Math.round(Math.sqrt(p.count * 3.6)), 15, infMaxColCap)
             : Math.min(8, p.count);
       break;
 
@@ -1483,11 +1503,15 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       baseColSpacing = p.count > 35 ? 1.45 : 1.8;
       baseRowSpacing = p.count > 35 ? 1.46 : 1.72;
       maxCols =
-        p.count > 35
-          ? clamp(Math.round(Math.sqrt(p.count * 3.2)), 14, 20)
-          : p.count >= 14
-            ? 9
-            : Math.min(8, p.count);
+        p.command === 'WITHDRAW'
+          ? p.count > 35
+            ? 8
+            : 4
+          : p.count > 35
+            ? clamp(Math.round(Math.sqrt(p.count * 3.2)), 14, isGrandCount ? 28 : 20)
+            : p.count >= 14
+              ? 9
+              : Math.min(8, p.count);
       crescentCurve = p.count > 35 ? 0.04 : 0.1;
       break;
   }
@@ -1521,8 +1545,18 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       const rawZ =
         p.centerZ + rightZ * (lateralOffset + jLat) + fwdZ * (rankForwardOffset + curveForward + jFwd);
 
-      const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35, isCavalryUnit(p.unitType));
-      output.push({ x: safe.x, z: safe.z, rank, file });
+      const isCav = isCavalryUnit(p.unitType);
+      if (
+        p.count > 120 &&
+        !isDeepWater(rawX, rawZ) &&
+        isTraversableTarget(rawX, rawZ, isCav) &&
+        !isBlockedByPalisade(rawX, rawZ, 0.35)
+      ) {
+        output.push({ x: rawX, z: rawZ, rank, file });
+      } else {
+        const safe = nudgeToSafeTerrain(rawX, rawZ, 0.35, isCav);
+        output.push({ x: safe.x, z: safe.z, rank, file });
+      }
       idx++;
     }
   }

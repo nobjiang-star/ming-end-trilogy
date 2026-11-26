@@ -123,6 +123,7 @@ export class BenchmarkController {
   private minFps = Infinity;
   private done = false;
   private tier: string;
+  private extraLine = '';
   private lastUiUpdateMs = 0;
 
   constructor(durationSec = 60, tier = 'standard') {
@@ -147,8 +148,15 @@ export class BenchmarkController {
     return this.done;
   }
 
-  public recordFrame(frameDtSec: number, simMs: number, renderMs: number, tier: string): boolean {
+  public recordFrame(
+    frameDtSec: number,
+    simMs: number,
+    renderMs: number,
+    tier: string,
+    extraLine = '',
+  ): boolean {
     this.tier = tier;
+    if (extraLine) this.extraLine = extraLine;
     if (this.done) return false;
 
     const clampedDt = Math.max(0.001, frameDtSec);
@@ -214,10 +222,11 @@ export class BenchmarkController {
   private renderOverlay(): void {
     const r = this.getResult();
     const tag = r.done ? '[DONE]' : '[BENCH]';
-    this.overlayEl.textContent =
+    const baseText =
       `${tag} ${Math.min(r.elapsedSec, r.durationSec).toFixed(1)}/${r.durationSec.toFixed(0)}s | tier=${r.tier}\n` +
       `FPS avg=${r.avgFps.toFixed(1)} min=${r.minFps.toFixed(1)} 1%low=${r.low1PctFps.toFixed(1)}\n` +
       `CPU sim=${r.avgSimMs.toFixed(2)}ms render=${r.avgRenderMs.toFixed(2)}ms frame=${r.avgFrameMs.toFixed(1)}ms`;
+    this.overlayEl.textContent = this.extraLine ? `${baseText}\n${this.extraLine}` : baseText;
   }
 
   public dispose(): void {

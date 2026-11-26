@@ -151,8 +151,8 @@ const MAX_ARROWS = 360;
 const MAX_STAINS = 320;
 const MAX_PULSES = 16;
 const MAX_SLASHES = 256;
-const MAX_OVERLAY_LINE_VERTS = 32768;
-const MAX_SQUAD_BANNERS = 96;
+const MAX_OVERLAY_LINE_VERTS = 65536;
+const MAX_SQUAD_BANNERS = 128;
 
 const RING_SEGMENTS = 28;
 const FRONT_ARC_STEPS = 16;
@@ -1824,6 +1824,7 @@ transformed.y -= fx * fx * 0.055;`,
       const showCmd =
         isMing &&
         sq.isVanguardPlayer &&
+        !sq.isAmbient &&
         (sq.selected || sq.command === 'WITHDRAW' || isOffensive) &&
         (sq.command === 'MOVE' || sq.command === 'WITHDRAW' || isOffensive) &&
         dist > 2.2;

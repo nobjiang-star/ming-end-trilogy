@@ -1,11 +1,12 @@
 /**
- * 模块：instancedArmy（第 2 阶段：分部件 PBR 着色器、双装备变体、个体随机化与 Morph 连续动画大军团渲染器）
+ * 模块：instancedArmy（Milestone P2：9 批次 GPU VAT 顶点动画大军团渲染器 + 硬 LOD 预算 + 4 向 LOD2 图集）
  * 职责：
- *  1. 7 兵种 × 2 装备变体 × 4 动作桶 = 56 个硬件实例化批次，仅 1 个共享 PBR 材质 + onBeforeCompile；
- *  2. 保留真实平滑法线（禁止对非索引网格重算面法线），按顶点烘焙 aRoughMetal（粗糙度/金属度）与 aPartMask（队色/马皮/微晃权重）；
- *  3. 基于实例属性 aInstParams 实现：仅队色衣甲色相/明度微变、战马 4 种毛色、模型空间织物/锻铁微纹理与脚踝雪泥风化；
- *  4. 步行/骑乘 8 帧、近战 4 帧、骑兵冲锋 4 帧与远程瞄/射/装 3 姿态 Morph Targets 连续插值；
- *  5. 站位/朝向/体态个体抖动贴地，以及 0.48–0.62s 平滑死亡倒地贴坡过渡。
+ *  1. 用 9 个静态 VAT（Vertex Animation Texture）网格彻底替代 84 个 MorphTarget 桶：
+ *     7 兵种主武器态（0..6）+ 后金弓步/弓骑拔刀副武器态（7..8），1 个共享 GLSL 程序（customProgramCacheKey）;
+ *  2. 20 帧统一动作纹理（RGBA Float32, texelFetch 双帧线性插值），零逐帧 morphTexture 上传；
+ *  3. 基于实例属性 aInstParams / aInstParams2 实现队色微变、战马 4 毛色、三平面微纹理、上身骑射扭转与受击闪边；
+ *  4. 3 级 LOD + 硬上限预算（default / grand7000）+ 视锥早剔除 + LOD1 手写 16-float Y 轴矩阵零 compose；
+ *  5. LOD2 升级为 512×512 四方向视角（正/右/背/左）公告牌精灵图集（严禁任何马铠）。
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -50,22 +51,35 @@ const UNIT_TYPES: readonly UnitType[] = [
   'laterjin_cavalry',
 ];
 
-const VARIANT_COUNT = 2;
-const ACTION_BUCKETS = 6; // 0..5 按兵种角色化动作桶（84 批次）
-const BUCKET_COUNT = UNIT_TYPES.length * VARIANT_COUNT * ACTION_BUCKETS; // 84
-const INITIAL_BUCKET_CAPACITY = 128;
+const VAT_MESH_COUNT = 9; // 0..6 主武器态；7=laterjin_archer 拔刀；8=laterjin_cavalry 拔刀
+const VAT_ROW_WIDTH = 1024;
+const VAT_FRAME_COUNT = 20;
+
+const INITIAL_VAT_CAPACITY = 160;
 const INITIAL_LOD1_CAPACITY = 512;
-const INITIAL_LOD2_CAPACITY = 2048;
+const INITIAL_LOD2_CAPACITY = 4096;
 const INITIAL_SHADOW_CAPACITY = 1024;
-const LOD0_DIST_SQ = 52 * 52;
-const LOD1_DIST_SQ = 135 * 135;
-const CONTACT_SHADOW_DIST_SQ = 95 * 95;
+const INITIAL_TRACKER_CAPACITY = 8192;
 
 export interface ArmyLodStats {
   lod0: number;
   lod1: number;
   lod2: number;
   culled: number;
+}
+
+interface VatMeshSlot {
+  unitType: UnitType;
+  weaponState: 0 | 1;
+  mesh: THREE.InstancedMesh;
+  material: THREE.MeshStandardMaterial;
+  vatTexture: THREE.DataTexture;
+  rowsPerFrame: number;
+  instParamsAttr: THREE.InstancedBufferAttribute;
+  instParams2Attr: THREE.InstancedBufferAttribute;
+  vatAnimAttr: THREE.InstancedBufferAttribute;
+  count: number;
+  capacity: number;
 }
 
 const texAvgColorCache = new Map<string, THREE.Color>();
@@ -248,7 +262,7 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
     const horseCol = isMing ? 0x6f4b32 : 0x4f3a2c;
     const coatCol = isMing ? 0x9c2e24 : 0x2f4b6e;
     const trimCol = isMing ? 0x707780 : 0xc29346;
-    // 无马铠战马身躯 + 颈头 + 四腿抽象块（严禁任何马铠片）
+    // 无马铠战马身躯 + 颈头 + 四腿（严禁任何马铠）
     parts.push(makeColoredBox(0.56, 0.56, 1.56, 0, 1.08, 0, horseCol));
     parts.push(makeColoredBox(0.28, 0.58, 0.42, 0, 1.5, 0.78, horseCol, 0.42));
     parts.push(makeColoredBox(0.22, 0.24, 0.46, 0, 1.72, 1.02, horseCol, 0.3));
@@ -256,7 +270,6 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
     parts.push(makeColoredBox(0.14, 0.85, 0.14, 0.18, 0.44, 0.56, horseCol));
     parts.push(makeColoredBox(0.14, 0.85, 0.14, -0.18, 0.44, -0.56, horseCol));
     parts.push(makeColoredBox(0.14, 0.85, 0.14, 0.18, 0.44, -0.56, horseCol));
-    // 骑手躯干与盔
     parts.push(makeColoredBox(0.46, 0.68, 0.3, 0, 1.68, -0.05, coatCol));
     parts.push(makeColoredCyl(0.14, 0.17, 0.28, 6, 0, 2.16, -0.04, trimCol));
     if (isMing) {
@@ -289,7 +302,6 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
     } else if (unitType === 'laterjin_archer') {
       parts.push(makeColoredBox(0.07, 0.82, 0.16, -0.28, 1.2, 0.22, 0x8f6b3e, 0.15));
     } else {
-      // laterjin_heavy_melee 长柄战刀
       parts.push(makeColoredCyl(0.03, 0.035, 2.25, 5, 0.32, 1.38, 0.24, 0x62472d, 0.22));
       parts.push(makeColoredBox(0.08, 0.52, 0.16, 0.32, 2.55, 0.48, 0xbec5cc, 0.22));
     }
@@ -305,12 +317,14 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
 }
 
 /**
- * 程序化生成 512×128（8 栏，每栏 64×128）LOD2 远景兵种精灵图集，严格符合 1619 明代与后金服饰剪影。
+ * 程序化生成 512×512 四方向远景精灵图集（8 列兵种 × 4 行朝向：0=正面, 1=右侧, 2=背面, 3=左侧）
+ * 严格符合 1619 明代与后金服饰剪影（无任何马铠、无后期清廷装束）。
  */
 function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
   const width = 512;
-  const height = 128;
+  const height = 512;
   const colW = 64;
+  const rowH = 128;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -318,7 +332,8 @@ function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
 
   if (ctx) {
     ctx.clearRect(0, 0, width, height);
-    const drawMan = (
+
+    const drawFrontBackMan = (
       cx: number,
       coat: string,
       helm: string,
@@ -340,90 +355,197 @@ function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
       ctx.fill();
     };
 
-    const drawHorse = (cx: number, bodyCol: string, legCol: string) => {
-      ctx.fillStyle = legCol;
-      ctx.fillRect(cx - 16, 86, 5, 36);
-      ctx.fillRect(cx - 8, 86, 5, 36);
-      ctx.fillRect(cx + 4, 86, 5, 36);
-      ctx.fillRect(cx + 12, 86, 5, 36);
-      ctx.fillStyle = bodyCol;
+    const drawSideMan = (
+      cx: number,
+      dir: 1 | -1,
+      coat: string,
+      helm: string,
+      pants: string,
+      topY: number,
+      scale = 1.0,
+    ) => {
+      ctx.fillStyle = pants;
+      ctx.fillRect(cx - 4 * scale, topY + 34 * scale, 8 * scale, 26 * scale);
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 7 * scale, topY + 13 * scale, 14 * scale, 23 * scale);
+      ctx.fillStyle = helm;
       ctx.beginPath();
-      ctx.ellipse(cx, 77, 21, 12, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // 马颈与头（无任何马铠）
-      ctx.beginPath();
-      ctx.moveTo(cx + 11, 74);
-      ctx.lineTo(cx + 22, 48);
-      ctx.lineTo(cx + 30, 54);
-      ctx.lineTo(cx + 20, 80);
+      ctx.arc(cx + dir * 1 * scale, topY + 7 * scale, 6.8 * scale, Math.PI, 0);
+      ctx.lineTo(cx + 7 * scale, topY + 12 * scale);
+      ctx.lineTo(cx - 7 * scale, topY + 12 * scale);
       ctx.closePath();
       ctx.fill();
     };
 
-    for (let u = 0; u < UNIT_TYPES.length; u++) {
-      const ut = UNIT_TYPES[u];
-      const cx = u * colW + colW * 0.5;
-      if (ut === 'ming_spearman') {
-        drawMan(cx, '#9e2c22', '#7d858e', '#3a332d', 58);
-        ctx.strokeStyle = '#785a38';
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.moveTo(cx + 11, 118);
-        ctx.lineTo(cx + 13, 12);
-        ctx.stroke();
-        ctx.fillStyle = '#d3d9df';
-        ctx.fillRect(cx + 11, 6, 4, 9);
-      } else if (ut === 'ming_shield_guard') {
-        drawMan(cx, '#a53024', '#79818a', '#3a332d', 58);
-        ctx.fillStyle = '#c8a056';
-        ctx.beginPath();
-        ctx.arc(cx - 8, 84, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#6f5129';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      } else if (ut === 'ming_matchlock') {
-        drawMan(cx, '#9a2f24', '#7d858e', '#3a332d', 58);
-        ctx.strokeStyle = '#4a3522';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(cx - 8, 86);
-        ctx.lineTo(cx + 24, 62);
-        ctx.stroke();
-      } else if (ut === 'ming_cavalry') {
-        drawHorse(cx, '#6f4b32', '#523622');
-        drawMan(cx - 1, '#9e2e24', '#7d858e', '#3a332d', 26, 0.84);
-        ctx.strokeStyle = '#7a5a3a';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.moveTo(cx + 10, 82);
-        ctx.lineTo(cx + 16, 4);
-        ctx.stroke();
-      } else if (ut === 'laterjin_archer') {
-        drawMan(cx, '#2f4e73', '#565e68', '#2a3038', 58);
-        ctx.strokeStyle = '#9c7844';
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.arc(cx - 11, 78, 16, Math.PI * 0.65, Math.PI * 1.35);
-        ctx.stroke();
-      } else if (ut === 'laterjin_heavy_melee') {
-        drawMan(cx, '#46505c', '#c89748', '#2a3038', 54, 1.06);
-        ctx.strokeStyle = '#64482e';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(cx + 12, 118);
-        ctx.lineTo(cx + 15, 22);
-        ctx.stroke();
-        ctx.fillStyle = '#cfd6de';
-        ctx.fillRect(cx + 12, 14, 6, 16);
-      } else if (ut === 'laterjin_cavalry') {
-        drawHorse(cx, '#4d3a2c', '#382a20');
-        drawMan(cx - 1, '#2f4e73', '#c29244', '#2a3038', 26, 0.84);
-        ctx.strokeStyle = '#a4804a';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(cx - 10, 48, 13, Math.PI * 0.65, Math.PI * 1.35);
-        ctx.stroke();
+    const drawSideHorse = (
+      cx: number,
+      y0: number,
+      dir: 1 | -1,
+      bodyCol: string,
+      legCol: string,
+    ) => {
+      ctx.fillStyle = legCol;
+      ctx.fillRect(cx - 16, y0 + 86, 5, 34);
+      ctx.fillRect(cx - 8, y0 + 86, 5, 34);
+      ctx.fillRect(cx + 4, y0 + 86, 5, 34);
+      ctx.fillRect(cx + 12, y0 + 86, 5, 34);
+      ctx.fillStyle = bodyCol;
+      ctx.beginPath();
+      ctx.ellipse(cx, y0 + 77, 21, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 无马铠马颈与头（按左右侧面朝向）
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * 11, y0 + 74);
+      ctx.lineTo(cx + dir * 22, y0 + 48);
+      ctx.lineTo(cx + dir * 29, y0 + 54);
+      ctx.lineTo(cx + dir * 20, y0 + 80);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const drawFrontBackHorse = (
+      cx: number,
+      y0: number,
+      isFront: boolean,
+      bodyCol: string,
+      legCol: string,
+    ) => {
+      ctx.fillStyle = legCol;
+      ctx.fillRect(cx - 9, y0 + 82, 5, 38);
+      ctx.fillRect(cx + 4, y0 + 82, 5, 38);
+      ctx.fillStyle = bodyCol;
+      ctx.beginPath();
+      ctx.ellipse(cx, y0 + 74, 12, 16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (isFront) {
+        ctx.fillRect(cx - 5, y0 + 48, 10, 22);
+      } else {
+        ctx.fillStyle = '#241c16';
+        ctx.fillRect(cx - 3, y0 + 76, 6, 26);
+      }
+    };
+
+    // viewRow: 0=正面, 1=右侧, 2=背面, 3=左侧
+    for (let viewRow = 0; viewRow < 4; viewRow++) {
+      const y0 = viewRow * rowH;
+      const isSide = viewRow === 1 || viewRow === 3;
+      const sideDir: 1 | -1 = viewRow === 1 ? 1 : -1;
+      const isBack = viewRow === 2;
+
+      for (let u = 0; u < UNIT_TYPES.length; u++) {
+        const ut = UNIT_TYPES[u];
+        const cx = u * colW + colW * 0.5;
+        const isCav = ut === 'ming_cavalry' || ut === 'laterjin_cavalry';
+
+        if (!isCav) {
+          const isMing = ut.startsWith('ming_');
+          const coat =
+            ut === 'laterjin_heavy_melee'
+              ? '#46505c'
+              : isMing
+                ? '#9e2c22'
+                : '#2f4e73';
+          const helm =
+            ut === 'laterjin_heavy_melee'
+              ? '#c89748'
+              : isMing
+                ? '#7d858e'
+                : '#565e68';
+          const pants = isMing ? '#3a332d' : '#2a3038';
+          const manScale = ut === 'laterjin_heavy_melee' ? 1.06 : 1.0;
+          const manTop = y0 + (ut === 'laterjin_heavy_melee' ? 54 : 58);
+
+          if (isSide) {
+            drawSideMan(cx, sideDir, coat, helm, pants, manTop, manScale);
+          } else {
+            drawFrontBackMan(cx, coat, helm, pants, manTop, manScale);
+          }
+
+          if (ut === 'ming_spearman') {
+            const sx = isSide ? cx + sideDir * 9 : isBack ? cx - 11 : cx + 11;
+            ctx.strokeStyle = '#785a38';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.moveTo(sx, y0 + 118);
+            ctx.lineTo(sx + (isSide ? sideDir * 4 : 2), y0 + 12);
+            ctx.stroke();
+            ctx.fillStyle = '#d3d9df';
+            ctx.fillRect(sx - 1 + (isSide ? sideDir * 4 : 0), y0 + 6, 4, 9);
+          } else if (ut === 'ming_shield_guard') {
+            ctx.fillStyle = '#c8a056';
+            if (isSide) {
+              ctx.fillRect(cx + sideDir * 7 - 3, y0 + 72, 6, 24);
+            } else {
+              ctx.beginPath();
+              ctx.arc(isBack ? cx + 8 : cx - 8, y0 + 84, isBack ? 10 : 13, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = '#6f5129';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+          } else if (ut === 'ming_matchlock') {
+            ctx.strokeStyle = '#4a3522';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            if (isSide) {
+              ctx.moveTo(cx - sideDir * 4, y0 + 84);
+              ctx.lineTo(cx + sideDir * 24, y0 + 68);
+            } else {
+              ctx.moveTo(cx - 8, y0 + 86);
+              ctx.lineTo(cx + (isBack ? 16 : 24), y0 + 62);
+            }
+            ctx.stroke();
+          } else if (ut === 'laterjin_archer') {
+            ctx.strokeStyle = '#9c7844';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            const bowX = isSide ? cx + sideDir * 10 : cx - 11;
+            ctx.arc(bowX, y0 + 78, 15, Math.PI * 0.65, Math.PI * 1.35);
+            ctx.stroke();
+          } else if (ut === 'laterjin_heavy_melee') {
+            const wx = isSide ? cx + sideDir * 10 : isBack ? cx - 12 : cx + 12;
+            ctx.strokeStyle = '#64482e';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(wx, y0 + 118);
+            ctx.lineTo(wx + (isSide ? sideDir * 3 : 3), y0 + 22);
+            ctx.stroke();
+            ctx.fillStyle = '#cfd6de';
+            ctx.fillRect(wx - 1 + (isSide ? sideDir * 3 : 0), y0 + 14, 6, 16);
+          }
+        } else {
+          const isMing = ut === 'ming_cavalry';
+          const hBody = isMing ? '#6f4b32' : '#4d3a2c';
+          const hLeg = isMing ? '#523622' : '#382a20';
+          const coat = isMing ? '#9e2e24' : '#2f4e73';
+          const helm = isMing ? '#7d858e' : '#c29244';
+          const pants = isMing ? '#3a332d' : '#2a3038';
+
+          if (isSide) {
+            drawSideHorse(cx, y0, sideDir, hBody, hLeg);
+            drawSideMan(cx - sideDir, sideDir, coat, helm, pants, y0 + 26, 0.84);
+          } else {
+            drawFrontBackHorse(cx, y0, !isBack, hBody, hLeg);
+            drawFrontBackMan(cx, coat, helm, pants, y0 + 24, 0.84);
+          }
+
+          if (isMing) {
+            const lx = isSide ? cx + sideDir * 8 : isBack ? cx - 10 : cx + 10;
+            ctx.strokeStyle = '#7a5a3a';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(lx, y0 + 82);
+            ctx.lineTo(lx + (isSide ? sideDir * 6 : 6), y0 + 6);
+            ctx.stroke();
+          } else {
+            ctx.strokeStyle = '#a4804a';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            const bx = isSide ? cx + sideDir * 9 : cx - 10;
+            ctx.arc(bx, y0 + 48, 12, Math.PI * 0.65, Math.PI * 1.35);
+            ctx.stroke();
+          }
+        }
       }
     }
   }
@@ -433,20 +555,9 @@ function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
+  tex.flipY = true;
   tex.needsUpdate = true;
   return tex;
-}
-
-function isRangedUnit(unitType: UnitType): boolean {
-  return (
-    unitType === 'ming_matchlock' ||
-    unitType === 'laterjin_archer' ||
-    unitType === 'laterjin_cavalry'
-  );
-}
-
-function bucketIndex(uIdx: number, variant: number, actionIdx: number): number {
-  return (uIdx * VARIANT_COUNT + variant) * ACTION_BUCKETS + actionIdx;
 }
 
 function buildSnapshotForAnim(
@@ -491,7 +602,7 @@ function settleRigPose(rig: SoldierRig, snap: SoldierSnapshot): void {
  * 烘焙当前骨骼姿态为合并几何，严格保留原始平滑法线，并写入：
  *  - color（贴图均色 + 高度 AO + 顶底微腔体）
  *  - aRoughMetal（粗糙度、金属度）
- *  - aPartMask（队色掩码、战马毛皮掩码、微晃权重）
+ *  - aPartMask（队色掩码、战马毛皮掩码、微晃权重、上身扭转区）
  */
 function bakeRigToMergedGeometry(
   root: THREE.Object3D,
@@ -533,7 +644,6 @@ function bakeRigToMergedGeometry(
       meshColor.multiply(getTextureAverageColor(stdMat.map));
     }
 
-    // 保留平滑顶点法线：仅在原几何缺失法线时才在展开非索引之前计算
     let workingSrc = srcGeo;
     let clonedForNormal = false;
     if (!srcGeo.attributes.normal) {
@@ -641,189 +751,237 @@ function bakeRigToMergedGeometry(
   return merged;
 }
 
-function buildMultiFrameBucketGeometry(
-  rig: SoldierRig,
-  maxHeight: number,
-  frames: readonly SoldierSnapshot[],
-): THREE.BufferGeometry {
-  settleRigPose(rig, frames[0]);
-  const baseGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
-  if (frames.length <= 1) return baseGeo;
-
-  const baseCount = baseGeo.attributes.position.count;
-  const morphPos: THREE.BufferAttribute[] = [];
-
-  for (let f = 1; f < frames.length; f++) {
-    settleRigPose(rig, frames[f]);
-    const frameGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
-    if (frameGeo.attributes.position.count !== baseCount) {
-      console.warn(
-        `[InstancedArmy] Morph frame ${f} vertex count mismatch (${frameGeo.attributes.position.count} !== ${baseCount}), skipping remaining morph targets.`,
-      );
-      frameGeo.dispose();
-      break;
-    }
-    const posCopy = new Float32Array((frameGeo.attributes.position as THREE.BufferAttribute).array);
-    morphPos.push(new THREE.BufferAttribute(posCopy, 3));
-    frameGeo.dispose();
-  }
-
-  if (morphPos.length > 0) {
-    baseGeo.morphAttributes.position = morphPos;
-    baseGeo.morphTargetsRelative = false;
-  }
-  baseGeo.computeBoundingSphere();
-  return baseGeo;
-}
-
-function buildActionBucketFrames(unitType: UnitType, actionIdx: number): SoldierSnapshot[] {
+/**
+ * 为单一 (unitType, weaponState) 构造固定 20 帧动画快照：
+ *  0      : idle
+ *  1..4   : march (4)
+ *  5..8   : melee (4)
+ *  9..12  : charge (4)
+ *  13..16 : rout (4)
+ *  17     : aim / brace
+ *  18     : fire / hit_stagger
+ *  19     : reload / draw_saber / hit_stagger
+ */
+function buildVat20Frames(unitType: UnitType, weaponState: 0 | 1): SoldierSnapshot[] {
   const isCav = isCavalryUnit(unitType);
-  const ranged = isRangedUnit(unitType);
+  const ranged =
+    unitType === 'ming_matchlock' ||
+    unitType === 'laterjin_archer' ||
+    unitType === 'laterjin_cavalry';
 
-  // 后金八旗弓骑兵专属 6 桶（奔马驰射拉弓 / 奔马驰射撒放 / 拔刀冲锋 / 伏鞍斜劈）
-  if (unitType === 'laterjin_cavalry') {
-    const gallopPeriod = (Math.PI * 2) / 10.5;
-    switch (actionIdx) {
-      case 0:
-        return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false, 0)];
-      case 1: {
-        const frames: SoldierSnapshot[] = [];
-        for (let k = 0; k < 4; k++) {
-          frames.push(buildSnapshotForAnim(unitType, 'aim', (k / 4) * gallopPeriod, 1.15, false, 0));
-        }
-        return frames;
-      }
-      case 2: {
-        return [
-          buildSnapshotForAnim(unitType, 'fire', 0.04, 1.15, false, 0),
-          buildSnapshotForAnim(unitType, 'fire', 0.25 * gallopPeriod, 1.15, false, 0),
-          buildSnapshotForAnim(unitType, 'reload', 0.5 * gallopPeriod, 1.15, false, 0),
-          buildSnapshotForAnim(unitType, 'reload', 0.75 * gallopPeriod, 1.15, false, 0),
-        ];
-      }
-      case 3: {
-        const frames: SoldierSnapshot[] = [];
-        for (let k = 0; k < 4; k++) {
-          frames.push(buildSnapshotForAnim(unitType, 'charge', (k / 4) * gallopPeriod, 1.45, false, 1));
-        }
-        return frames;
-      }
-      case 4:
-        return MELEE_TIME_STOPS.map((stop) =>
-          buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0.85, true, 1),
-        );
-      default: {
-        const frames: SoldierSnapshot[] = [];
-        for (let k = 0; k < 4; k++) {
-          frames.push(buildSnapshotForAnim(unitType, 'rout', (k / 4) * gallopPeriod, 1.35, false, 0));
-        }
-        return frames;
-      }
-    }
-  }
-
-  // 明军辽东骑兵 6 桶
-  if (unitType === 'ming_cavalry') {
-    const trotPeriod = (Math.PI * 2) / 7.2;
-    const gallopPeriod = (Math.PI * 2) / 10.5;
-    switch (actionIdx) {
-      case 0:
-        return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false)];
-      case 1:
-        return [0, 1, 2, 3].map((k) =>
-          buildSnapshotForAnim(unitType, 'march', (k / 4) * trotPeriod, 1.0, false),
-        );
-      case 2:
-        return MELEE_TIME_STOPS.map((stop) =>
-          buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0.75, true),
-        );
-      case 3:
-        return [0, 1, 2, 3].map((k) =>
-          buildSnapshotForAnim(unitType, 'charge', (k / 4) * gallopPeriod, 1.35, false),
-        );
-      case 4:
-        return [
-          buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false),
-          buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false),
-        ];
-      default:
-        return [0, 1, 2, 3].map((k) =>
-          buildSnapshotForAnim(unitType, 'rout', (k / 4) * gallopPeriod, 1.3, false),
-        );
-    }
-  }
-
-  // 步兵（远程 / 近战）通用 6 桶
   const walkPeriod = (Math.PI * 2) / 6.6;
   const runPeriod = (Math.PI * 2) / 11.2;
-  switch (actionIdx) {
-    case 0:
-      return [buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false)];
-    case 1:
-      return [0, 1, 2, 3].map((k) =>
-        buildSnapshotForAnim(unitType, 'march', (k / 4) * walkPeriod, 1.0, false),
+  const trotPeriod = (Math.PI * 2) / 7.2;
+  const gallopPeriod = (Math.PI * 2) / 10.5;
+
+  const frames: SoldierSnapshot[] = new Array(VAT_FRAME_COUNT);
+
+  // 0: idle
+  frames[0] = buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false, weaponState);
+
+  // 1..4: march (对 laterjin_cavalry: w=0 为奔马驰射持弓姿态，w=1 为举刀推进)
+  for (let k = 0; k < 4; k++) {
+    if (unitType === 'laterjin_cavalry') {
+      frames[1 + k] = buildSnapshotForAnim(
+        unitType,
+        weaponState === 1 ? 'charge' : 'aim',
+        (k / 4) * gallopPeriod,
+        1.15,
+        false,
+        weaponState,
       );
-    case 2: {
-      const ws: 0 | 1 = unitType === 'laterjin_archer' ? 1 : 0;
-      return MELEE_TIME_STOPS.map((stop) =>
-        buildSnapshotForAnim(unitType, 'melee', stop * MELEE_CYCLE_SEC, 0, true, ws),
+    } else if (isCav) {
+      frames[1 + k] = buildSnapshotForAnim(
+        unitType,
+        'march',
+        (k / 4) * trotPeriod,
+        1.0,
+        false,
+        weaponState,
+      );
+    } else {
+      frames[1 + k] = buildSnapshotForAnim(
+        unitType,
+        'march',
+        (k / 4) * walkPeriod,
+        1.0,
+        false,
+        weaponState,
       );
     }
-    case 3:
-      if (ranged) {
-        return [
-          buildSnapshotForAnim(unitType, 'aim', 0.2, 0, false, 0),
-          buildSnapshotForAnim(unitType, 'fire', 0.05, 0, false, 0),
-          buildSnapshotForAnim(unitType, 'reload', 0.35, 0, false, 0),
-        ];
-      }
-      return [
-        buildSnapshotForAnim(unitType, 'brace', 0.2, 0, false),
-        buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false),
-      ];
-    case 4:
-      if (ranged) {
-        return [
-          buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, 0),
-          buildSnapshotForAnim(unitType, 'draw_saber', 0.15, 0, false, 0),
-        ];
-      }
-      return [0, 1, 2, 3].map((k) =>
-        buildSnapshotForAnim(unitType, 'charge', (k / 4) * runPeriod, 1.2, false),
-      );
-    default:
-      return [0, 1, 2, 3].map((k) =>
-        buildSnapshotForAnim(unitType, 'rout', (k / 4) * runPeriod, isCav ? 1.3 : 1.25, false),
-      );
   }
+
+  // 5..8: melee (4 非均匀停止帧)
+  for (let k = 0; k < 4; k++) {
+    const stop = MELEE_TIME_STOPS[k] ?? 0;
+    frames[5 + k] = buildSnapshotForAnim(
+      unitType,
+      'melee',
+      stop * MELEE_CYCLE_SEC,
+      isCav ? 0.8 : 0,
+      true,
+      weaponState,
+    );
+  }
+
+  // 9..12: charge (4)
+  for (let k = 0; k < 4; k++) {
+    frames[9 + k] = buildSnapshotForAnim(
+      unitType,
+      'charge',
+      (k / 4) * (isCav ? gallopPeriod : runPeriod),
+      isCav ? 1.4 : 1.2,
+      false,
+      weaponState,
+    );
+  }
+
+  // 13..16: rout (4)
+  for (let k = 0; k < 4; k++) {
+    frames[13 + k] = buildSnapshotForAnim(
+      unitType,
+      'rout',
+      (k / 4) * (isCav ? gallopPeriod : runPeriod),
+      isCav ? 1.35 : 1.25,
+      false,
+      weaponState,
+    );
+  }
+
+  // 17..19: 专态单帧
+  if (unitType === 'laterjin_cavalry') {
+    frames[17] = buildSnapshotForAnim(unitType, 'aim', 0.1, 1.15, false, weaponState);
+    frames[18] = buildSnapshotForAnim(unitType, 'fire', 0.05, 1.15, false, weaponState);
+    frames[19] = buildSnapshotForAnim(
+      unitType,
+      weaponState === 1 ? 'draw_saber' : 'reload',
+      0.35,
+      1.15,
+      false,
+      weaponState,
+    );
+  } else if (ranged) {
+    frames[17] = buildSnapshotForAnim(unitType, 'aim', 0.2, 0, false, weaponState);
+    frames[18] = buildSnapshotForAnim(unitType, 'fire', 0.05, 0, false, weaponState);
+    frames[19] = buildSnapshotForAnim(
+      unitType,
+      weaponState === 1 ? 'draw_saber' : 'reload',
+      0.3,
+      0,
+      false,
+      weaponState,
+    );
+  } else if (unitType === 'ming_cavalry') {
+    frames[17] = buildSnapshotForAnim(unitType, 'idle', 0.2, 0, false, weaponState);
+    frames[18] = buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, weaponState);
+    frames[19] = buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, weaponState);
+  } else {
+    frames[17] = buildSnapshotForAnim(unitType, 'brace', 0.2, 0, false, weaponState);
+    frames[18] = buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, weaponState);
+    frames[19] = buildSnapshotForAnim(unitType, 'hit_stagger', 0.1, 0, false, weaponState);
+  }
+
+  return frames;
+}
+
+function stabilizeRigVisibilityForVat(rig: SoldierRig, weaponState: 0 | 1): void {
+  if (rig.drawnArrow) rig.drawnArrow.visible = false;
+  if (rig.emberSprite) rig.emberSprite.visible = false;
+  const wantSaber = weaponState === 1;
+  if (rig.meleeSaber) rig.meleeSaber.visible = wantSaber;
+  if (rig.bowGroup) rig.bowGroup.visible = !wantSaber;
+  if (rig.sheathedSaberHilt) rig.sheathedSaberHilt.visible = !wantSaber;
+  if (rig.stowedBowTips) rig.stowedBowTips.visible = wantSaber;
+}
+
+function bakeVatUnitMesh(
+  rig: SoldierRig,
+  unitType: UnitType,
+  weaponState: 0 | 1,
+  maxHeight: number,
+): {
+  baseGeo: THREE.BufferGeometry;
+  vatTexture: THREE.DataTexture;
+  rowsPerFrame: number;
+} {
+  const frames = buildVat20Frames(unitType, weaponState);
+  settleRigPose(rig, frames[0]);
+  stabilizeRigVisibilityForVat(rig, weaponState);
+  const baseGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
+  const vCount = baseGeo.attributes.position.count;
+
+  const vIds = new Float32Array(vCount);
+  for (let i = 0; i < vCount; i++) vIds[i] = i;
+  baseGeo.setAttribute('aVertexId', new THREE.BufferAttribute(vIds, 1));
+
+  const rowsPerFrame = Math.max(1, Math.ceil(vCount / VAT_ROW_WIDTH));
+  const totalHeight = rowsPerFrame * VAT_FRAME_COUNT;
+  const texData = new Float32Array(VAT_ROW_WIDTH * totalHeight * 4);
+
+  const writeFrameToData = (frameIdx: number, posArr: Float32Array) => {
+    const rowBase = frameIdx * rowsPerFrame;
+    for (let v = 0; v < vCount; v++) {
+      const ty = rowBase + (v >> 10);
+      const tx = v & (VAT_ROW_WIDTH - 1);
+      const outIdx = (ty * VAT_ROW_WIDTH + tx) * 4;
+      const pBase = v * 3;
+      texData[outIdx] = posArr[pBase];
+      texData[outIdx + 1] = posArr[pBase + 1];
+      texData[outIdx + 2] = posArr[pBase + 2];
+      texData[outIdx + 3] = 1;
+    }
+  };
+
+  const basePosArr = (baseGeo.attributes.position as THREE.BufferAttribute).array as Float32Array;
+  writeFrameToData(0, basePosArr);
+
+  for (let f = 1; f < VAT_FRAME_COUNT; f++) {
+    settleRigPose(rig, frames[f]);
+    stabilizeRigVisibilityForVat(rig, weaponState);
+    const fGeo = bakeRigToMergedGeometry(rig.root, maxHeight);
+    if (fGeo.attributes.position.count === vCount) {
+      const arr = (fGeo.attributes.position as THREE.BufferAttribute).array as Float32Array;
+      writeFrameToData(f, arr);
+    } else {
+      writeFrameToData(f, basePosArr);
+    }
+    fGeo.dispose();
+  }
+
+  const vatTexture = new THREE.DataTexture(
+    texData,
+    VAT_ROW_WIDTH,
+    totalHeight,
+    THREE.RGBAFormat,
+    THREE.FloatType,
+  );
+  vatTexture.minFilter = THREE.NearestFilter;
+  vatTexture.magFilter = THREE.NearestFilter;
+  vatTexture.generateMipmaps = false;
+  vatTexture.flipY = false;
+  vatTexture.colorSpace = THREE.NoColorSpace;
+  vatTexture.needsUpdate = true;
+
+  return { baseGeo, vatTexture, rowsPerFrame };
 }
 
 /**
- * 7 兵种 × 2 变体 × 6 动作桶 = 84 批次分材质硬件实例化大军团渲染器
+ * 9 批次 GPU VAT 大军团渲染器（7 兵种主态 + 2 副武器态）+ LOD1(7) + LOD2(1)
  */
 export class InstancedArmyRenderer {
   public readonly group = new THREE.Group();
   private readonly detailTexture: THREE.DataTexture;
-  private readonly sharedMaterial: THREE.MeshStandardMaterial;
-  private readonly shaderUniforms = {
+  private readonly sharedUniforms = {
     uTime: { value: 0 },
     uDetailMap: { value: null as THREE.Texture | null },
   };
 
-  private readonly buckets: THREE.InstancedMesh[] = new Array(BUCKET_COUNT);
-  private readonly bucketInstAttrs: THREE.InstancedBufferAttribute[] = new Array(BUCKET_COUNT);
-  private readonly bucketInstAttrs2: THREE.InstancedBufferAttribute[] = new Array(BUCKET_COUNT);
-  private readonly bucketMorphCounts = new Int32Array(BUCKET_COUNT);
-  private readonly bucketCounts = new Int32Array(BUCKET_COUNT);
-  private readonly bucketCapacities = new Int32Array(BUCKET_COUNT).fill(INITIAL_BUCKET_CAPACITY);
-  private readonly morphInfluencePool: number[][] = Array.from({ length: 8 }, (_, len) =>
-    new Array<number>(len).fill(0),
-  );
+  private readonly vatSlots: VatMeshSlot[] = new Array(VAT_MESH_COUNT);
   private castShadowEnabled = false;
   private readonly initColor = new THREE.Color(1, 1, 1);
   private readonly initMat = new THREE.Matrix4();
 
-  // LOD1 极简低模（7 兵种 = 7 DrawCalls，零 Morph、零三平面贴图）
+  // LOD1 极简低模（7 兵种 = 7 DrawCalls，零 Morph、MeshLambertMaterial）
   private readonly lod1Material: THREE.MeshLambertMaterial;
   private readonly lod1Meshes: THREE.InstancedMesh[] = new Array(UNIT_TYPES.length);
   private readonly lod1AnimAttrs: THREE.InstancedBufferAttribute[] = new Array(UNIT_TYPES.length);
@@ -831,7 +989,7 @@ export class InstancedArmyRenderer {
   private readonly lod1Capacities = new Int32Array(UNIT_TYPES.length).fill(INITIAL_LOD1_CAPACITY);
   private readonly lod1TimeUniform = { value: 0 };
 
-  // LOD2 远景合批公告牌（全军 1 DrawCall，每兵 2 三角形）
+  // LOD2 远景 4 向图集合批公告牌（全军 1 DrawCall）
   private readonly lod2AtlasTexture: THREE.CanvasTexture;
   private readonly lod2Geo: THREE.InstancedBufferGeometry;
   private readonly lod2Mat: THREE.ShaderMaterial;
@@ -841,12 +999,20 @@ export class InstancedArmyRenderer {
   private lod2Capacity = INITIAL_LOD2_CAPACITY;
   private lod2Count = 0;
 
-  // 脚底接地接触影 InstancedMesh（1 DrawCall，替代全军实时阴影贴图）
+  // 脚底接地接触影 InstancedMesh（1 DrawCall）
   private readonly shadowTexture: THREE.CanvasTexture;
   private readonly shadowMaterial: THREE.MeshBasicMaterial;
   private readonly shadowGeo: THREE.PlaneGeometry;
   private shadowMesh: THREE.InstancedMesh;
   private shadowCapacity = INITIAL_SHADOW_CAPACITY;
+
+  // LOD 距离阈值与实例预算
+  private lod0DistSq = 46 * 46;
+  private lod1DistSq = 125 * 125;
+  private maxLod0 = 480;
+  private maxLod1 = 2200;
+  private maxContactShadows = 900;
+  private contactShadowDistSq = 85 * 85;
 
   // 视锥剔除缓存
   private readonly frustum = new THREE.Frustum();
@@ -857,10 +1023,10 @@ export class InstancedArmyRenderer {
   private camZ = 0;
   private lodStats: ArmyLodStats = { lod0: 0, lod1: 0, lod2: 0, culled: 0 };
 
-  // 零 GC 插值映射与平滑死亡倒地状态跟踪
-  private prevKeyToSlot = new Int32Array(2800).fill(-1);
-  private seenAlive = new Uint8Array(2800);
-  private deathTimers = new Float32Array(2800).fill(-1);
+  // 零 GC 插值映射与平滑死亡倒地状态跟踪（初始容量 8,192）
+  private prevKeyToSlot = new Int32Array(INITIAL_TRACKER_CAPACITY).fill(-1);
+  private seenAlive = new Uint8Array(INITIAL_TRACKER_CAPACITY);
+  private deathTimers = new Float32Array(INITIAL_TRACKER_CAPACITY).fill(-1);
   private readonly tmpTerrainNormal = { x: 0, y: 1, z: 0 };
 
   // 零堆分配复用的数学临时对象
@@ -874,19 +1040,11 @@ export class InstancedArmyRenderer {
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpScale = new THREE.Vector3(1, 1, 1);
   private readonly tmpColor = new THREE.Color();
-  private readonly morphDummy = { morphTargetInfluences: [] as number[] };
 
   constructor(textures: AssetTextureSet) {
     this.group.name = 'instanced_army_layer';
     this.detailTexture = createArmyDetailTexture();
-    this.shaderUniforms.uDetailMap.value = this.detailTexture;
-
-    this.sharedMaterial = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 1.0,
-      metalness: 1.0,
-      side: THREE.FrontSide,
-    });
+    this.sharedUniforms.uDetailMap.value = this.detailTexture;
 
     this.shadowTexture = createContactShadowTexture();
     this.shadowGeo = new THREE.PlaneGeometry(1, 1);
@@ -912,20 +1070,255 @@ export class InstancedArmyRenderer {
     this.shadowMesh.setMatrixAt(0, this.initMat);
     this.shadowMesh.count = 0;
     this.group.add(this.shadowMesh);
-    this.sharedMaterial.customProgramCacheKey = () => 'sarhu_army_pbr_v3';
-    this.sharedMaterial.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.shaderUniforms.uTime;
-      shader.uniforms.uDetailMap = this.shaderUniforms.uDetailMap;
+
+    const slotDefs: { unitType: UnitType; weaponState: 0 | 1 }[] = [
+      ...UNIT_TYPES.map((unitType) => ({ unitType, weaponState: 0 as const })),
+      { unitType: 'laterjin_archer', weaponState: 1 },
+      { unitType: 'laterjin_cavalry', weaponState: 1 },
+    ];
+
+    for (let sIdx = 0; sIdx < slotDefs.length; sIdx++) {
+      const def = slotDefs[sIdx];
+      const maxH = isCavalryUnit(def.unitType) ? 2.4 : 1.75;
+      const rig = createSoldierRig(def.unitType, 0, textures, 'army');
+      const { baseGeo, vatTexture, rowsPerFrame } = bakeVatUnitMesh(
+        rig,
+        def.unitType,
+        def.weaponState,
+        maxH,
+      );
+
+      const instParamsAttr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 4),
+        4,
+      );
+      instParamsAttr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aInstParams', instParamsAttr);
+
+      const instParams2Attr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 3),
+        3,
+      );
+      instParams2Attr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aInstParams2', instParams2Attr);
+
+      const vatAnimAttr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 4),
+        4,
+      );
+      vatAnimAttr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aVatAnim', vatAnimAttr);
+
+      const mat = this.createVatMaterial(vatTexture, rowsPerFrame);
+      const instMesh = new THREE.InstancedMesh(baseGeo, mat, INITIAL_VAT_CAPACITY);
+      instMesh.name = `army_vat_${def.unitType}_w${def.weaponState}`;
+      instMesh.frustumCulled = false;
+      instMesh.castShadow = this.castShadowEnabled;
+      instMesh.receiveShadow = true;
+      instMesh.setMatrixAt(0, this.initMat);
+      instMesh.setColorAt(0, this.initColor);
+      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+      instMesh.count = 0;
+
+      this.vatSlots[sIdx] = {
+        unitType: def.unitType,
+        weaponState: def.weaponState,
+        mesh: instMesh,
+        material: mat,
+        vatTexture,
+        rowsPerFrame,
+        instParamsAttr,
+        instParams2Attr,
+        vatAnimAttr,
+        count: 0,
+        capacity: INITIAL_VAT_CAPACITY,
+      };
+      this.group.add(instMesh);
+    }
+
+    // 初始化 LOD1（7 兵种各 1 个低模 InstancedMesh，零 Morph、MeshLambertMaterial）
+    this.lod1Material = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v1';
+    this.lod1Material.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.lod1TimeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <color_pars_vertex>',
+          `#include <color_pars_vertex>
+attribute vec3 aLod1Params;
+uniform float uTime;
+varying float vLod1Tint;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vLod1Tint = aLod1Params.z;
+if (aLod1Params.y > 0.5) {
+  float bob = abs(sin(uTime * 7.2 + aLod1Params.x * 6.2831853)) * 0.09;
+  transformed.y += bob;
+}`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <color_pars_fragment>',
+          `#include <color_pars_fragment>
+varying float vLod1Tint;`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+diffuseColor.rgb *= vLod1Tint;`,
+        );
+    };
+
+    for (let u = 0; u < UNIT_TYPES.length; u++) {
+      const unitType = UNIT_TYPES[u];
+      const geo = buildLod1UnitGeometry(unitType);
+      const animAttr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_LOD1_CAPACITY * 3),
+        3,
+      );
+      animAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aLod1Params', animAttr);
+
+      const mesh = new THREE.InstancedMesh(geo, this.lod1Material, INITIAL_LOD1_CAPACITY);
+      mesh.name = `army_lod1_${unitType}`;
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mesh.setMatrixAt(0, this.initMat);
+      mesh.count = 0;
+
+      this.lod1Meshes[u] = mesh;
+      this.lod1AnimAttrs[u] = animAttr;
+      this.group.add(mesh);
+    }
+
+    // 初始化 LOD2（全 7 兵种 4 向图集合批为 1 个 Y 轴竖直公告牌 DrawCall）
+    this.lod2AtlasTexture = createLod2UnitAtlasTexture();
+    const baseQuad = new THREE.PlaneGeometry(1, 1);
+    baseQuad.translate(0, 0.5, 0);
+    this.lod2Geo = new THREE.InstancedBufferGeometry();
+    this.lod2Geo.index = baseQuad.index;
+    this.lod2Geo.attributes.position = baseQuad.attributes.position;
+    this.lod2Geo.attributes.uv = baseQuad.attributes.uv;
+    this.lod2Geo.instanceCount = 0;
+
+    this.lod2PosScaleAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(INITIAL_LOD2_CAPACITY * 4),
+      4,
+    );
+    this.lod2MetaAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(INITIAL_LOD2_CAPACITY * 4),
+      4,
+    );
+    this.lod2PosScaleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.lod2MetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.lod2Geo.setAttribute('aPosScale', this.lod2PosScaleAttr);
+    this.lod2Geo.setAttribute('aMeta', this.lod2MetaAttr);
+
+    this.lod2Mat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uAtlas: { value: this.lod2AtlasTexture },
+          uTime: this.lod1TimeUniform,
+        },
+      ]),
+      fog: true,
+      transparent: false,
+      depthWrite: true,
+      side: THREE.DoubleSide,
+      toneMapped: true,
+      vertexShader: /* glsl */ `
+        #include <fog_pars_vertex>
+        attribute vec4 aPosScale;
+        attribute vec4 aMeta;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying float vTint;
+        void main() {
+          vec2 toCam = cameraPosition.xz - aPosScale.xz;
+          float camLen = length(toCam);
+          vec2 dirCam = camLen > 0.001 ? toCam / camLen : vec2(0.0, 1.0);
+          float facing = aMeta.z;
+          vec2 fwd = vec2(sin(facing), cos(facing));
+          vec2 rightV = vec2(fwd.y, -fwd.x);
+          float dF = dot(dirCam, fwd);
+          float dR = dot(dirCam, rightV);
+          float viewRow = dF >= 0.7071 ? 0.0 : (dF <= -0.7071 ? 2.0 : (dR >= 0.0 ? 1.0 : 3.0));
+          float uvRow = 3.0 - viewRow;
+          vUv = vec2((aMeta.x + uv.x) / 8.0, (uvRow + uv.y) / 4.0);
+          vTint = aMeta.y;
+          vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          float h = abs(aPosScale.w);
+          float moving = aPosScale.w > 0.0 ? 1.0 : 0.0;
+          float phase = fract(aPosScale.x * 0.37 + aPosScale.z * 0.53);
+          float bob = moving > 0.5 ? abs(sin(uTime * 7.2 + phase * 6.2831853)) * 0.08 : 0.0;
+          vec3 worldPos = aPosScale.xyz + camRight * (position.x * aMeta.w) + vec3(0.0, position.y * h + bob, 0.0);
+          vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <fog_pars_fragment>
+        uniform sampler2D uAtlas;
+        varying vec2 vUv;
+        varying float vTint;
+        void main() {
+          vec4 tex = texture2D(uAtlas, vUv);
+          if (tex.a < 0.42) discard;
+          gl_FragColor = vec4(tex.rgb * vTint, 1.0);
+          #include <fog_fragment>
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    this.lod2Mesh = new THREE.Mesh(this.lod2Geo, this.lod2Mat);
+    this.lod2Mesh.name = 'army_lod2_billboards';
+    this.lod2Mesh.frustumCulled = false;
+    this.lod2Mesh.userData.excludeFromAO = true;
+    this.group.add(this.lod2Mesh);
+  }
+
+  private createVatMaterial(
+    vatTexture: THREE.DataTexture,
+    rowsPerFrame: number,
+  ): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 1.0,
+      metalness: 1.0,
+      side: THREE.FrontSide,
+    });
+    const uVatPosTex = { value: vatTexture };
+    const uVatRowsPerFrame = { value: rowsPerFrame };
+
+    mat.customProgramCacheKey = () => 'sarhu_army_vat_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.sharedUniforms.uTime;
+      shader.uniforms.uDetailMap = this.sharedUniforms.uDetailMap;
+      shader.uniforms.uVatPosTex = uVatPosTex;
+      shader.uniforms.uVatRowsPerFrame = uVatRowsPerFrame;
 
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <color_pars_vertex>',
           `#include <color_pars_vertex>
+attribute float aVertexId;
+attribute vec4 aVatAnim;
 attribute vec2 aRoughMetal;
 attribute vec4 aPartMask;
 attribute vec4 aInstParams;
 attribute vec3 aInstParams2;
 uniform float uTime;
+uniform highp sampler2D uVatPosTex;
+uniform int uVatRowsPerFrame;
 varying vec3 vLocalPos;
 varying vec2 vRoughMetal;
 varying vec4 vPartMask;
@@ -945,8 +1338,16 @@ if (aInstParams2.y >= -0.5 && aPartMask.w > 0.5 && aPartMask.w < 2.5 && abs(aIns
 }`,
         )
         .replace(
-          '#include <morphtarget_vertex>',
-          `#include <morphtarget_vertex>
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+int vatVId = int(aVertexId + 0.5);
+int vatTx = vatVId & 1023;
+int vatTy = vatVId >> 10;
+int vatF0 = int(aVatAnim.x + 0.5);
+int vatF1 = int(aVatAnim.y + 0.5);
+vec3 vatP0 = texelFetch(uVatPosTex, ivec2(vatTx, vatF0 * uVatRowsPerFrame + vatTy), 0).xyz;
+vec3 vatP1 = texelFetch(uVatPosTex, ivec2(vatTx, vatF1 * uVatRowsPerFrame + vatTy), 0).xyz;
+transformed = mix(vatP0, vatP1, aVatAnim.z);
 vLocalPos = transformed;
 vRoughMetal = aRoughMetal;
 vPartMask = aPartMask;
@@ -1047,238 +1448,56 @@ if (vInstParams2.y > 0.05) {
         );
     };
 
-    for (let u = 0; u < UNIT_TYPES.length; u++) {
-      const unitType = UNIT_TYPES[u];
-      const maxH = isCavalryUnit(unitType) ? 2.4 : 1.75;
-
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        const rig = createSoldierRig(unitType, v, textures, 'army');
-
-        for (let a = 0; a < ACTION_BUCKETS; a++) {
-          const bIdx = bucketIndex(u, v, a);
-          const frames = buildActionBucketFrames(unitType, a);
-          const geo = buildMultiFrameBucketGeometry(rig, maxH, frames);
-          const morphCount = geo.morphAttributes.position?.length ?? 0;
-
-          const instParams = new THREE.InstancedBufferAttribute(
-            new Float32Array(INITIAL_BUCKET_CAPACITY * 4),
-            4,
-          );
-          instParams.setUsage(THREE.DynamicDrawUsage);
-          geo.setAttribute('aInstParams', instParams);
-
-          const instParams2 = new THREE.InstancedBufferAttribute(
-            new Float32Array(INITIAL_BUCKET_CAPACITY * 3),
-            3,
-          );
-          instParams2.setUsage(THREE.DynamicDrawUsage);
-          geo.setAttribute('aInstParams2', instParams2);
-
-          const instMesh = new THREE.InstancedMesh(
-            geo,
-            this.sharedMaterial,
-            INITIAL_BUCKET_CAPACITY,
-          );
-          instMesh.name = `army_${unitType}_v${v}_a${a}`;
-          instMesh.frustumCulled = false;
-          instMesh.castShadow = this.castShadowEnabled;
-          instMesh.receiveShadow = true;
-          instMesh.setMatrixAt(0, this.initMat);
-          instMesh.setColorAt(0, this.initColor);
-          if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-
-          // 在 count=0 之前预分配完整 capacity 高度的 morphTexture
-          if (morphCount > 0) {
-            this.morphDummy.morphTargetInfluences = this.getMorphInfluenceBuf(morphCount);
-            instMesh.setMorphAt(0, this.morphDummy as unknown as THREE.Mesh);
-            if (instMesh.morphTexture) instMesh.morphTexture.needsUpdate = true;
-          }
-          instMesh.count = 0;
-
-          this.buckets[bIdx] = instMesh;
-          this.bucketInstAttrs[bIdx] = instParams;
-          this.bucketInstAttrs2[bIdx] = instParams2;
-          this.bucketMorphCounts[bIdx] = morphCount;
-          this.group.add(instMesh);
-        }
-      }
-    }
-
-    // 初始化 LOD1（7 兵种各 1 个低模 InstancedMesh，零 Morph、MeshLambertMaterial）
-    this.lod1Material = new THREE.MeshLambertMaterial({
-      vertexColors: true,
-      side: THREE.FrontSide,
-    });
-    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v1';
-    this.lod1Material.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.lod1TimeUniform;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <color_pars_vertex>',
-          `#include <color_pars_vertex>
-attribute vec3 aLod1Params;
-uniform float uTime;
-varying float vLod1Tint;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-vLod1Tint = aLod1Params.z;
-if (aLod1Params.y > 0.5) {
-  float bob = abs(sin(uTime * 7.2 + aLod1Params.x * 6.2831853)) * 0.09;
-  transformed.y += bob;
-}`,
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <color_pars_fragment>',
-          `#include <color_pars_fragment>
-varying float vLod1Tint;`,
-        )
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-diffuseColor.rgb *= vLod1Tint;`,
-        );
-    };
-
-    for (let u = 0; u < UNIT_TYPES.length; u++) {
-      const unitType = UNIT_TYPES[u];
-      const geo = buildLod1UnitGeometry(unitType);
-      const animAttr = new THREE.InstancedBufferAttribute(
-        new Float32Array(INITIAL_LOD1_CAPACITY * 3),
-        3,
-      );
-      animAttr.setUsage(THREE.DynamicDrawUsage);
-      geo.setAttribute('aLod1Params', animAttr);
-
-      const mesh = new THREE.InstancedMesh(geo, this.lod1Material, INITIAL_LOD1_CAPACITY);
-      mesh.name = `army_lod1_${unitType}`;
-      mesh.frustumCulled = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
-      mesh.setMatrixAt(0, this.initMat);
-      mesh.count = 0;
-
-      this.lod1Meshes[u] = mesh;
-      this.lod1AnimAttrs[u] = animAttr;
-      this.group.add(mesh);
-    }
-
-    // 初始化 LOD2（全 7 兵种合批为 1 个 Y 轴竖直公告牌 DrawCall）
-    this.lod2AtlasTexture = createLod2UnitAtlasTexture();
-    const baseQuad = new THREE.PlaneGeometry(1, 1);
-    baseQuad.translate(0, 0.5, 0);
-    this.lod2Geo = new THREE.InstancedBufferGeometry();
-    this.lod2Geo.index = baseQuad.index;
-    this.lod2Geo.attributes.position = baseQuad.attributes.position;
-    this.lod2Geo.attributes.uv = baseQuad.attributes.uv;
-    this.lod2Geo.instanceCount = 0;
-
-    this.lod2PosScaleAttr = new THREE.InstancedBufferAttribute(
-      new Float32Array(INITIAL_LOD2_CAPACITY * 4),
-      4,
-    );
-    this.lod2MetaAttr = new THREE.InstancedBufferAttribute(
-      new Float32Array(INITIAL_LOD2_CAPACITY * 4),
-      4,
-    );
-    this.lod2PosScaleAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2MetaAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2Geo.setAttribute('aPosScale', this.lod2PosScaleAttr);
-    this.lod2Geo.setAttribute('aMeta', this.lod2MetaAttr);
-
-    this.lod2Mat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.fog,
-        {
-          uAtlas: { value: this.lod2AtlasTexture },
-          uTime: this.lod1TimeUniform,
-        },
-      ]),
-      fog: true,
-      transparent: false,
-      depthWrite: true,
-      side: THREE.DoubleSide,
-      toneMapped: true,
-      vertexShader: /* glsl */ `
-        #include <fog_pars_vertex>
-        attribute vec4 aPosScale;
-        attribute vec4 aMeta;
-        uniform float uTime;
-        varying vec2 vUv;
-        varying float vTint;
-        void main() {
-          vUv = vec2((aMeta.x + uv.x) / 8.0, uv.y);
-          vTint = aMeta.y;
-          vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-          float bob = aMeta.z > 0.0 ? abs(sin(uTime * 7.2 + aMeta.z * 6.2831853)) * 0.08 : 0.0;
-          vec3 worldPos = aPosScale.xyz + camRight * (position.x * aMeta.w) + vec3(0.0, position.y * aPosScale.w + bob, 0.0);
-          vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
-          gl_Position = projectionMatrix * mvPosition;
-          #include <fog_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <fog_pars_fragment>
-        uniform sampler2D uAtlas;
-        varying vec2 vUv;
-        varying float vTint;
-        void main() {
-          vec4 tex = texture2D(uAtlas, vUv);
-          if (tex.a < 0.42) discard;
-          gl_FragColor = vec4(tex.rgb * vTint, 1.0);
-          #include <fog_fragment>
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-    });
-    this.lod2Mesh = new THREE.Mesh(this.lod2Geo, this.lod2Mat);
-    this.lod2Mesh.name = 'army_lod2_billboards';
-    this.lod2Mesh.frustumCulled = false;
-    this.lod2Mesh.userData.excludeFromAO = true;
-    this.group.add(this.lod2Mesh);
+    return mat;
   }
 
-  private getMorphInfluenceBuf(morphCount: number): number[] {
-    let pool = this.morphInfluencePool[morphCount];
-    if (!pool) {
-      pool = new Array<number>(morphCount).fill(0);
-      this.morphInfluencePool[morphCount] = pool;
+  public setLodProfile(profile: 'default' | 'grand7000'): void {
+    if (profile === 'grand7000') {
+      this.lod0DistSq = 38 * 38;
+      this.lod1DistSq = 108 * 108;
+      this.maxLod0 = 360;
+      this.maxLod1 = 1800;
+      this.maxContactShadows = 480;
+      this.contactShadowDistSq = 65 * 65;
     } else {
-      pool.fill(0);
+      this.lod0DistSq = 46 * 46;
+      this.lod1DistSq = 125 * 125;
+      this.maxLod0 = 480;
+      this.maxLod1 = 2200;
+      this.maxContactShadows = 900;
+      this.contactShadowDistSq = 85 * 85;
     }
-    return pool;
   }
 
-  private growBucket(bIdx: number, minCapacity: number): THREE.InstancedMesh {
-    const oldMesh = this.buckets[bIdx];
-    const oldAttr = this.bucketInstAttrs[bIdx];
-    const oldAttr2 = this.bucketInstAttrs2[bIdx];
-    const morphCount = this.bucketMorphCounts[bIdx];
-    const curCap = this.bucketCapacities[bIdx];
+  private growVatSlot(slotIdx: number, minCapacity: number): VatMeshSlot {
+    const slot = this.vatSlots[slotIdx];
+    const oldMesh = slot.mesh;
+    const curCap = slot.capacity;
     const nextCap = Math.max(curCap * 2, minCapacity + 128);
-    console.warn(
-      `[InstancedArmy] Bucket ${oldMesh.name} overflow (${minCapacity} > ${curCap}), growing to ${nextCap}`,
-    );
+    const copyCount = Math.min(slot.count, curCap);
 
-    const copyCount = Math.min(this.bucketCounts[bIdx], curCap);
     const nextParamsArr = new Float32Array(nextCap * 4);
     const nextParams2Arr = new Float32Array(nextCap * 3);
+    const nextVatArr = new Float32Array(nextCap * 4);
     if (copyCount > 0) {
-      nextParamsArr.set((oldAttr.array as Float32Array).subarray(0, copyCount * 4));
-      nextParams2Arr.set((oldAttr2.array as Float32Array).subarray(0, copyCount * 3));
+      nextParamsArr.set((slot.instParamsAttr.array as Float32Array).subarray(0, copyCount * 4));
+      nextParams2Arr.set((slot.instParams2Attr.array as Float32Array).subarray(0, copyCount * 3));
+      nextVatArr.set((slot.vatAnimAttr.array as Float32Array).subarray(0, copyCount * 4));
     }
-    const nextAttr = new THREE.InstancedBufferAttribute(nextParamsArr, 4);
-    nextAttr.setUsage(THREE.DynamicDrawUsage);
-    oldMesh.geometry.setAttribute('aInstParams', nextAttr);
 
-    const nextAttr2 = new THREE.InstancedBufferAttribute(nextParams2Arr, 3);
-    nextAttr2.setUsage(THREE.DynamicDrawUsage);
-    oldMesh.geometry.setAttribute('aInstParams2', nextAttr2);
+    const nextParamsAttr = new THREE.InstancedBufferAttribute(nextParamsArr, 4);
+    nextParamsAttr.setUsage(THREE.DynamicDrawUsage);
+    oldMesh.geometry.setAttribute('aInstParams', nextParamsAttr);
 
-    const newMesh = new THREE.InstancedMesh(oldMesh.geometry, this.sharedMaterial, nextCap);
+    const nextParams2Attr = new THREE.InstancedBufferAttribute(nextParams2Arr, 3);
+    nextParams2Attr.setUsage(THREE.DynamicDrawUsage);
+    oldMesh.geometry.setAttribute('aInstParams2', nextParams2Attr);
+
+    const nextVatAttr = new THREE.InstancedBufferAttribute(nextVatArr, 4);
+    nextVatAttr.setUsage(THREE.DynamicDrawUsage);
+    oldMesh.geometry.setAttribute('aVatAnim', nextVatAttr);
+
+    const newMesh = new THREE.InstancedMesh(oldMesh.geometry, slot.material, nextCap);
     newMesh.name = oldMesh.name;
     newMesh.frustumCulled = false;
     newMesh.castShadow = this.castShadowEnabled;
@@ -1297,28 +1516,17 @@ diffuseColor.rgb *= vLod1Tint;`,
       }
     }
     if (newMesh.instanceColor) newMesh.instanceColor.needsUpdate = true;
-
-    if (morphCount > 0) {
-      this.morphDummy.morphTargetInfluences = this.getMorphInfluenceBuf(morphCount);
-      newMesh.setMorphAt(0, this.morphDummy as unknown as THREE.Mesh);
-      if (copyCount > 0 && oldMesh.morphTexture && newMesh.morphTexture) {
-        const stride = morphCount + 1;
-        const oldData = oldMesh.morphTexture.source.data.data as Float32Array;
-        const newData = newMesh.morphTexture.source.data.data as Float32Array;
-        newData.set(oldData.subarray(0, copyCount * stride));
-      }
-      if (newMesh.morphTexture) newMesh.morphTexture.needsUpdate = true;
-    }
     newMesh.count = 0;
 
     this.group.remove(oldMesh);
     oldMesh.dispose();
-    this.buckets[bIdx] = newMesh;
-    this.bucketInstAttrs[bIdx] = nextAttr;
-    this.bucketInstAttrs2[bIdx] = nextAttr2;
-    this.bucketCapacities[bIdx] = nextCap;
+    slot.mesh = newMesh;
+    slot.instParamsAttr = nextParamsAttr;
+    slot.instParams2Attr = nextParams2Attr;
+    slot.vatAnimAttr = nextVatAttr;
+    slot.capacity = nextCap;
     this.group.add(newMesh);
-    return newMesh;
+    return slot;
   }
 
   private growLod1Mesh(uIdx: number, minCapacity: number): THREE.InstancedMesh {
@@ -1416,8 +1624,7 @@ diffuseColor.rgb *= vLod1Tint;`,
     nextTimers.set(this.deathTimers);
     this.deathTimers = nextTimers;
 
-    const nextKeyMap = new Int32Array(nextCap).fill(-1);
-    this.prevKeyToSlot = nextKeyMap;
+    this.prevKeyToSlot = new Int32Array(nextCap).fill(-1);
   }
 
   public getLodStats(): ArmyLodStats {
@@ -1426,67 +1633,83 @@ diffuseColor.rgb *= vLod1Tint;`,
 
   public setCastShadow(enabled: boolean): void {
     this.castShadowEnabled = enabled;
-    for (let i = 0; i < this.buckets.length; i++) {
-      this.buckets[i].castShadow = enabled;
+    for (let i = 0; i < this.vatSlots.length; i++) {
+      this.vatSlots[i].mesh.castShadow = enabled;
     }
     this.shadowMesh.visible = !enabled;
   }
 
-  private setCyclicMorph(
-    mesh: THREE.InstancedMesh,
-    writeIdx: number,
-    morphCount: number,
-    frameCount: number,
-    phaseSec: number,
-    periodSec: number,
-  ): void {
-    if (morphCount <= 0) return;
-    const norm = ((phaseSec % periodSec) + periodSec) % periodSec;
-    const fFloat = (norm / periodSec) * frameCount;
-    const f0 = Math.floor(fFloat) % frameCount;
-    const f1 = (f0 + 1) % frameCount;
-    const frac = fFloat - Math.floor(fFloat);
-
-    const inf = this.getMorphInfluenceBuf(morphCount);
-    if (f0 > 0 && f0 - 1 < morphCount) inf[f0 - 1] = 1 - frac;
-    if (f1 > 0 && f1 - 1 < morphCount) inf[f1 - 1] = frac;
-
-    this.morphDummy.morphTargetInfluences = inf;
-    mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
-  }
-
-  private setNonUniformCyclicMorph(
-    mesh: THREE.InstancedMesh,
-    writeIdx: number,
-    morphCount: number,
-    timeStops: readonly number[],
-    phaseSec: number,
-    periodSec: number,
-  ): void {
-    if (morphCount <= 0) return;
-    const u = (((phaseSec / periodSec) % 1) + 1) % 1;
-    const lastSeg = timeStops.length - 2;
-    let k = 0;
-    while (k < lastSeg && u >= timeStops[k + 1]) {
-      k++;
+  private resolveVatAnimFrame(
+    uIdx: number,
+    animIdx: number,
+    isDead: boolean,
+    animTime: number,
+    phaseOffset: number,
+  ): { f0: number; f1: number; alpha: number } {
+    if (isDead) {
+      return { f0: 0, f1: 0, alpha: 0 };
     }
-    const t0 = timeStops[k];
-    const t1 = timeStops[k + 1];
-    const span = Math.max(1e-4, t1 - t0);
-    const alpha = Math.max(0, Math.min(1, (u - t0) / span));
+    const isCav = uIdx === 3 || uIdx === 6;
+    const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6;
+    const t = animTime + phaseOffset;
 
-    const inf = this.getMorphInfluenceBuf(morphCount);
-    if (k > 0 && k - 1 < morphCount) inf[k - 1] = 1 - alpha;
-    if (k < morphCount) inf[k] = alpha;
+    if (animIdx === 3) {
+      // melee (frames 5..8, MELEE_TIME_STOPS)
+      const u = (((t / MELEE_CYCLE_SEC) % 1) + 1) % 1;
+      let k = 0;
+      while (k < 2 && u >= MELEE_TIME_STOPS[k + 1]) k++;
+      const t0 = MELEE_TIME_STOPS[k];
+      const t1 = MELEE_TIME_STOPS[k + 1];
+      const alpha = Math.max(0, Math.min(1, (u - t0) / Math.max(1e-4, t1 - t0)));
+      return { f0: 5 + k, f1: 5 + Math.min(3, k + 1), alpha };
+    }
 
-    this.morphDummy.morphTargetInfluences = inf;
-    mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
+    if (animIdx === 1 || animIdx === 7 || animIdx === 8) {
+      // march(1..4) / charge(9..12) / rout(13..16)
+      const baseFrame = animIdx === 1 ? 1 : animIdx === 7 ? 9 : 13;
+      const freq = isCav
+        ? animIdx === 8 || animIdx === 7
+          ? 10.5
+          : 7.2
+        : animIdx === 7 || animIdx === 8
+          ? 11.2
+          : 6.6;
+      const period = (Math.PI * 2) / freq;
+      const norm = ((t % period) + period) % period;
+      const fFloat = (norm / period) * 4;
+      const i0 = Math.floor(fFloat) & 3;
+      const i1 = (i0 + 1) & 3;
+      return { f0: baseFrame + i0, f1: baseFrame + i1, alpha: fFloat - Math.floor(fFloat) };
+    }
+
+    if (animIdx === 4) {
+      return { f0: 17, f1: 17, alpha: 0 };
+    }
+    if (animIdx === 5) {
+      if (ranged) {
+        const recoilT = Math.exp(-((animTime % 0.65) * 9.5));
+        return { f0: 17, f1: 18, alpha: recoilT };
+      }
+      return { f0: 18, f1: 18, alpha: 0 };
+    }
+    if (animIdx === 6 || animIdx === 11) {
+      return { f0: 19, f1: 19, alpha: 0 };
+    }
+    if (animIdx === 2) {
+      return { f0: 17, f1: 17, alpha: 0 };
+    }
+    if (animIdx === 10) {
+      return { f0: 18, f1: 18, alpha: 0 };
+    }
+    return { f0: 0, f1: 0, alpha: 0 };
   }
 
   private beginFrame(timeSec: number, camera?: THREE.Camera): boolean {
-    this.shaderUniforms.uTime.value = timeSec;
+    this.sharedUniforms.uTime.value = timeSec;
     this.lod1TimeUniform.value = timeSec;
-    this.bucketCounts.fill(0);
+    for (let i = 0; i < this.vatSlots.length; i++) {
+      this.vatSlots[i].count = 0;
+    }
     this.lod1Counts.fill(0);
     this.lod2Count = 0;
     this.lodStats.lod0 = 0;
@@ -1524,6 +1747,7 @@ diffuseColor.rgb *= vLod1Tint;`,
     safeDt: number,
     doCull: boolean,
     shadowWriteIdx: number,
+    alreadyCulled = false,
   ): number {
     this.ensureTrackerCapacity(keyIdx);
     const isDead = !alive || animIdx === 9;
@@ -1546,7 +1770,7 @@ diffuseColor.rgb *= vLod1Tint;`,
       this.deathTimers[keyIdx] = -1;
     }
 
-    if (doCull) {
+    if (doCull && !alreadyCulled) {
       this.cullSphere.center.set(x, y + 1.0, z);
       if (!this.frustum.intersectsSphere(this.cullSphere)) {
         this.lodStats.culled++;
@@ -1566,7 +1790,6 @@ diffuseColor.rgb *= vLod1Tint;`,
     const jitterSpan = isDead || isRout ? (isCav ? 0.32 : 0.44) : isCav ? 0.16 : 0.24;
     const jx = x + ((hash % 201) / 100 - 1) * jitterSpan;
     const jz = z + ((hash2 % 201) / 100 - 1) * jitterSpan;
-    const jy = sampleTerrainHeight(jx, jz);
 
     const yawJitterMax = isDead || isRout ? 0.28 : 0.14;
     const yawJitter = ((hash >>> 8) % 201) / 100 - 1;
@@ -1575,8 +1798,16 @@ diffuseColor.rgb *= vLod1Tint;`,
     const scaleXZ = scaleY * (0.96 + ((hash2 >>> 10) % 101) * 0.0008);
     const phaseSeed = 0.1 + (hash2 % 900) / 1000;
 
-    // LOD 2（>= 135m 远景 / 高空俯瞰：全军 1 DrawCall 公告牌，跳过死尸以保持战线清晰）
-    if (doCull && distSq >= LOD1_DIST_SQ) {
+    const wantLod0 =
+      (!doCull || distSq < this.lod0DistSq) && this.lodStats.lod0 < this.maxLod0;
+    const wantLod1 =
+      !wantLod0 &&
+      doCull &&
+      distSq < this.lod1DistSq &&
+      this.lodStats.lod1 < this.maxLod1;
+
+    // LOD 2（远景/超预算降级：全军 1 DrawCall 4 向图集公告牌）
+    if (!wantLod0 && !wantLod1) {
       if (isDead) return shadowWriteIdx;
       this.lodStats.lod2++;
       const write = this.lod2Count;
@@ -1586,24 +1817,24 @@ diffuseColor.rgb *= vLod1Tint;`,
       const b4 = write * 4;
       const heightW = (isCav ? 2.55 : 2.1) * scaleY;
       const widthW = (isCav ? 1.55 : 1.15) * scaleXZ;
-      const moving = animIdx === 1 || animIdx === 7 || animIdx === 8 ? 1 : 0;
+      const moving = animIdx === 1 || animIdx === 7 || animIdx === 8;
 
       posArr[b4] = jx;
-      posArr[b4 + 1] = jy;
+      posArr[b4 + 1] = y;
       posArr[b4 + 2] = jz;
-      posArr[b4 + 3] = heightW;
+      posArr[b4 + 3] = moving ? heightW : -heightW;
 
       metaArr[b4] = uIdx;
       metaArr[b4 + 1] = 0.9 + ((hash2 >>> 14) % 101) * 0.002;
-      metaArr[b4 + 2] = moving ? phaseSeed : -1.0;
+      metaArr[b4 + 2] = facing;
       metaArr[b4 + 3] = widthW;
 
       this.lod2Count = write + 1;
       return shadowWriteIdx;
     }
 
-    // LOD 1（52m .. 135m 中远景：7 兵种极简低模 7 DrawCalls，零 Morph、零三平面细节纹理）
-    if (doCull && distSq >= LOD0_DIST_SQ) {
+    // LOD 1（中远景：7 兵种低模 7 DrawCalls；存活直写 16-float Y 矩阵，零 compose/地形重复采样）
+    if (wantLod1) {
       this.lodStats.lod1++;
       const write = this.lod1Counts[uIdx];
       const mesh1 =
@@ -1612,6 +1843,7 @@ diffuseColor.rgb *= vLod1Tint;`,
           : this.lod1Meshes[uIdx];
 
       if (isDead) {
+        const jy = sampleTerrainHeight(jx, jz);
         const ease = 1 - Math.pow(1 - deathDur, 3);
         const rollSign = (hash & 2) === 0 ? 1 : -1;
         const targetPitch = isCav ? 0 : (hash & 4) === 0 ? 1.44 : -1.42;
@@ -1619,14 +1851,31 @@ diffuseColor.rgb *= vLod1Tint;`,
         this.tmpPos.set(jx, jy + (isCav ? 0.18 : 0.13) * ease, jz);
         this.tmpEuler.set(targetPitch * ease, facing, targetRoll * ease, 'YXZ');
         this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        mesh1.setMatrixAt(write, this.tmpMat);
       } else {
-        this.tmpPos.set(jx, jy, jz);
-        this.tmpEuler.set(0, facing, 0, 'YXZ');
-        this.tmpQuat.setFromEuler(this.tmpEuler);
+        const arr = mesh1.instanceMatrix.array as Float32Array;
+        const base = write * 16;
+        const cf = Math.cos(facing);
+        const sf = Math.sin(facing);
+        arr[base] = cf * scaleXZ;
+        arr[base + 1] = 0;
+        arr[base + 2] = -sf * scaleXZ;
+        arr[base + 3] = 0;
+        arr[base + 4] = 0;
+        arr[base + 5] = scaleY;
+        arr[base + 6] = 0;
+        arr[base + 7] = 0;
+        arr[base + 8] = sf * scaleXZ;
+        arr[base + 9] = 0;
+        arr[base + 10] = cf * scaleXZ;
+        arr[base + 11] = 0;
+        arr[base + 12] = jx;
+        arr[base + 13] = y;
+        arr[base + 14] = jz;
+        arr[base + 15] = 1;
       }
-      this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      mesh1.setMatrixAt(write, this.tmpMat);
 
       const pArr1 = this.lod1AnimAttrs[uIdx].array as Float32Array;
       const b3 = write * 3;
@@ -1636,9 +1885,14 @@ diffuseColor.rgb *= vLod1Tint;`,
       pArr1[b3 + 2] = isDead ? 0.68 : 0.92 + ((hash2 >>> 14) % 101) * 0.002;
       this.lod1Counts[uIdx] = write + 1;
 
-      if (!this.castShadowEnabled && distSq < CONTACT_SHADOW_DIST_SQ && (!isDead || deathDur < 0.85)) {
+      if (
+        !this.castShadowEnabled &&
+        shadowWriteIdx < this.maxContactShadows &&
+        distSq < this.contactShadowDistSq &&
+        (!isDead || deathDur < 0.85)
+      ) {
         this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facing);
-        this.tmpPos.set(jx, jy + 0.055, jz);
+        this.tmpPos.set(jx, y + 0.055, jz);
         this.tmpScale.set(isCav ? 1.35 : 0.92, 1, isCav ? 1.9 : 0.92);
         this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
         const sm =
@@ -1651,21 +1905,13 @@ diffuseColor.rgb *= vLod1Tint;`,
       return shadowWriteIdx;
     }
 
-    // LOD 0（< 52m 近景精模 + Morph 连续动作）
+    // LOD 0（< 38m/46m 近景精模 + 9 批次 GPU VAT 连续动画）
     this.lodStats.lod0++;
-    const isJinCav = uIdx === 6;
-    const isMingCav = uIdx === 3;
-    const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6;
-
-    const equipVariant = hash & 1;
-
+    const jy = sampleTerrainHeight(jx, jz);
     const hueShift = (((hash >>> 16) % 201) / 100 - 1) * 0.078;
     const valueMul = 0.88 + ((hash2 >>> 14) % 101) * 0.0022;
     const horseVar = (hash >>> 3) & 3;
-
-    let actionIdx = 0;
     let instPhase = phaseSeed;
-
     let deadCavEase = 0;
     let deadCavRollSign = 1;
     let recoilOffset = 0;
@@ -1691,7 +1937,6 @@ diffuseColor.rgb *= vLod1Tint;`,
       this.tmpQuat.setFromEuler(this.tmpEuler);
       const deadTint = 0.68 + (hash % 7) * 0.015;
       this.tmpColor.setRGB(deadTint, deadTint * 0.96, deadTint * 0.92);
-      actionIdx = 0;
     } else {
       const recoil = Math.max(0, Math.min(1, hitRecoilRaw));
       recoilOffset = recoil > 0.02 ? recoil * 0.14 : 0;
@@ -1703,128 +1948,34 @@ diffuseColor.rgb *= vLod1Tint;`,
       this.tmpQuat.setFromEuler(this.tmpEuler);
       const tone = 0.96 + (hash % 9) * 0.01 + recoil * 0.35;
       this.tmpColor.setRGB(tone, tone * (1 - recoil * 0.08), tone * (1 - recoil * 0.12));
-
-      if (isJinCav) {
-        switch (animIdx) {
-          case 8: // rout
-            actionIdx = 5;
-            break;
-          case 3: // melee (saber)
-            actionIdx = 4;
-            break;
-          case 7: // charge (raised saber)
-            actionIdx = 3;
-            break;
-          case 11: // draw_saber
-            actionIdx = weaponState === 1 ? 3 : 1;
-            break;
-          case 5: // fire (mounted archery)
-          case 6: // reload
-            actionIdx = 2;
-            break;
-          case 4: // aim (mounted archery)
-          case 1: // march (trotting/running with bow ready or saber)
-            actionIdx = weaponState === 1 ? 3 : 1;
-            break;
-          case 10: // hit_stagger
-            actionIdx = weaponState === 1 ? 3 : 5;
-            break;
-          default:
-            actionIdx = 0;
-            break;
-        }
-      } else if (isMingCav) {
-        switch (animIdx) {
-          case 1:
-            actionIdx = 1;
-            break;
-          case 3:
-            actionIdx = 2;
-            break;
-          case 7:
-            actionIdx = 3;
-            break;
-          case 10:
-            actionIdx = 4;
-            break;
-          case 8:
-            actionIdx = 5;
-            break;
-          default:
-            actionIdx = 0;
-            break;
-        }
-      } else if (ranged) {
-        switch (animIdx) {
-          case 1:
-          case 7:
-            actionIdx = 1;
-            break;
-          case 3:
-            actionIdx = 2;
-            break;
-          case 4:
-          case 5:
-          case 6:
-            actionIdx = 3;
-            break;
-          case 10:
-          case 11:
-            actionIdx = 4;
-            break;
-          case 8:
-            actionIdx = 5;
-            break;
-          default:
-            actionIdx = 0;
-            break;
-        }
-      } else {
-        switch (animIdx) {
-          case 1:
-            actionIdx = 1;
-            break;
-          case 3:
-            actionIdx = 2;
-            break;
-          case 2:
-          case 10:
-            actionIdx = 3;
-            break;
-          case 7:
-            actionIdx = 4;
-            break;
-          case 8:
-            actionIdx = 5;
-            break;
-          default:
-            actionIdx = 0;
-            break;
-        }
-      }
     }
 
     this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-    const bIdx = bucketIndex(uIdx, equipVariant, actionIdx);
-    const writeIdx = this.bucketCounts[bIdx];
-    const mesh =
-      writeIdx >= this.bucketCapacities[bIdx]
-        ? this.growBucket(bIdx, writeIdx + 1)
-        : this.buckets[bIdx];
+    // 解析 0..8 VAT 网格槽
+    const effectiveWeapon: 0 | 1 =
+      !isDead && weaponState === 1 && (uIdx === 4 || uIdx === 6) ? 1 : 0;
+    const slotIdx =
+      effectiveWeapon === 1 ? (uIdx === 4 ? 7 : 8) : Math.max(0, Math.min(6, uIdx));
 
+    let slot = this.vatSlots[slotIdx];
+    const writeIdx = slot.count;
+    if (writeIdx >= slot.capacity) {
+      slot = this.growVatSlot(slotIdx, writeIdx + 1);
+    }
+    const mesh = slot.mesh;
     mesh.setMatrixAt(writeIdx, this.tmpMat);
     mesh.setColorAt(writeIdx, this.tmpColor);
 
-    const pArr = this.bucketInstAttrs[bIdx].array as Float32Array;
+    const pArr = slot.instParamsAttr.array as Float32Array;
     const pBase = writeIdx * 4;
     pArr[pBase] = hueShift;
     pArr[pBase + 1] = valueMul;
     pArr[pBase + 2] = horseVar;
     pArr[pBase + 3] = instPhase;
 
-    const pArr2 = this.bucketInstAttrs2[bIdx].array as Float32Array;
+    const pArr2 = slot.instParams2Attr.array as Float32Array;
     const pBase2 = writeIdx * 3;
     if (isDead && isCav) {
       pArr2[pBase2] = deadCavRollSign * deadCavEase;
@@ -1836,99 +1987,22 @@ diffuseColor.rgb *= vLod1Tint;`,
     }
     pArr2[pBase2 + 2] = isLaterJin ? 1.0 : 0.0;
 
-    const morphCount = this.bucketMorphCounts[bIdx];
-    if (morphCount > 0) {
-      const phaseOffset = (hash % 97) * 0.031;
-      if (isJinCav) {
-        if (actionIdx === 4) {
-          this.setNonUniformCyclicMorph(
-            mesh,
-            writeIdx,
-            morphCount,
-            MELEE_TIME_STOPS,
-            animTime + phaseOffset,
-            MELEE_CYCLE_SEC,
-          );
-        } else {
-          const period = (Math.PI * 2) / 10.5;
-          const speedScale = actionIdx === 3 || actionIdx === 5 ? 1.1 : 1.0;
-          this.setCyclicMorph(
-            mesh,
-            writeIdx,
-            morphCount,
-            4,
-            (animTime + phaseOffset) * speedScale,
-            period,
-          );
-        }
-      } else if (actionIdx === 2) {
-        this.setNonUniformCyclicMorph(
-          mesh,
-          writeIdx,
-          morphCount,
-          MELEE_TIME_STOPS,
-          animTime + phaseOffset,
-          MELEE_CYCLE_SEC,
-        );
-      } else if (actionIdx === 1 || actionIdx === 4 || actionIdx === 5) {
-        if (ranged && actionIdx === 4) {
-          const inf = this.getMorphInfluenceBuf(morphCount);
-          inf[0] = animIdx === 11 ? 1 : 0;
-          this.morphDummy.morphTargetInfluences = inf;
-          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
-        } else if (isMingCav && actionIdx === 4) {
-          const inf = this.getMorphInfluenceBuf(morphCount);
-          inf[0] = animIdx === 10 ? 0 : 1;
-          this.morphDummy.morphTargetInfluences = inf;
-          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
-        } else {
-          const freq = isCav
-            ? actionIdx === 5
-              ? 10.5
-              : 7.2
-            : actionIdx === 4 || actionIdx === 5
-              ? 11.2
-              : 6.6;
-          this.setCyclicMorph(
-            mesh,
-            writeIdx,
-            morphCount,
-            4,
-            animTime + phaseOffset,
-            (Math.PI * 2) / freq,
-          );
-        }
-      } else if (actionIdx === 3) {
-        if (isMingCav) {
-          this.setCyclicMorph(
-            mesh,
-            writeIdx,
-            morphCount,
-            4,
-            animTime + phaseOffset,
-            (Math.PI * 2) / 10.5,
-          );
-        } else if (ranged) {
-          const inf = this.getMorphInfluenceBuf(morphCount);
-          if (animIdx === 5) {
-            inf[0] = Math.exp(-((animTime % 0.65) * 9.5));
-          } else if (animIdx === 6 && morphCount > 1) {
-            inf[1] = 1;
-          }
-          this.morphDummy.morphTargetInfluences = inf;
-          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
-        } else {
-          const inf = this.getMorphInfluenceBuf(morphCount);
-          inf[0] = animIdx === 10 ? 1 : 0;
-          this.morphDummy.morphTargetInfluences = inf;
-          mesh.setMorphAt(writeIdx, this.morphDummy as unknown as THREE.Mesh);
-        }
-      }
-    }
+    const phaseOffset = (hash % 97) * 0.031;
+    const vat = this.resolveVatAnimFrame(uIdx, animIdx, isDead, animTime, phaseOffset);
+    const vArr = slot.vatAnimAttr.array as Float32Array;
+    const vBase = writeIdx * 4;
+    vArr[vBase] = vat.f0;
+    vArr[vBase + 1] = vat.f1;
+    vArr[vBase + 2] = vat.alpha;
+    vArr[vBase + 3] = 0;
 
-    this.bucketCounts[bIdx] = writeIdx + 1;
+    slot.count = writeIdx + 1;
 
-    if (!this.castShadowEnabled && (!isDead || deathDur < 0.85)) {
+    if (
+      !this.castShadowEnabled &&
+      shadowWriteIdx < this.maxContactShadows &&
+      (!isDead || deathDur < 0.85)
+    ) {
       sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
       this.tmpNormal
         .set(this.tmpTerrainNormal.x, this.tmpTerrainNormal.y, this.tmpTerrainNormal.z)
@@ -1951,9 +2025,10 @@ diffuseColor.rgb *= vLod1Tint;`,
   }
 
   private endFrame(shadowWriteIdx: number): void {
-    for (let b = 0; b < BUCKET_COUNT; b++) {
-      const count = this.bucketCounts[b];
-      const mesh = this.buckets[b];
+    for (let sIdx = 0; sIdx < this.vatSlots.length; sIdx++) {
+      const slot = this.vatSlots[sIdx];
+      const count = slot.count;
+      const mesh = slot.mesh;
       mesh.count = count;
       if (count > 0) {
         mesh.instanceMatrix.clearUpdateRanges();
@@ -1964,17 +2039,17 @@ diffuseColor.rgb *= vLod1Tint;`,
           mesh.instanceColor.addUpdateRange(0, count * 3);
           mesh.instanceColor.needsUpdate = true;
         }
-        const pAttr = this.bucketInstAttrs[b];
-        pAttr.clearUpdateRanges();
-        pAttr.addUpdateRange(0, count * 4);
-        pAttr.needsUpdate = true;
+        slot.instParamsAttr.clearUpdateRanges();
+        slot.instParamsAttr.addUpdateRange(0, count * 4);
+        slot.instParamsAttr.needsUpdate = true;
 
-        const pAttr2 = this.bucketInstAttrs2[b];
-        pAttr2.clearUpdateRanges();
-        pAttr2.addUpdateRange(0, count * 3);
-        pAttr2.needsUpdate = true;
+        slot.instParams2Attr.clearUpdateRanges();
+        slot.instParams2Attr.addUpdateRange(0, count * 3);
+        slot.instParams2Attr.needsUpdate = true;
 
-        if (mesh.morphTexture) mesh.morphTexture.needsUpdate = true;
+        slot.vatAnimAttr.clearUpdateRanges();
+        slot.vatAnimAttr.addUpdateRange(0, count * 4);
+        slot.vatAnimAttr.needsUpdate = true;
       }
     }
 
@@ -2013,8 +2088,7 @@ diffuseColor.rgb *= vLod1Tint;`,
   }
 
   /**
-   * V2 零 GC 主渲染路径：直接线性消费来自 Worker/Sync 仿真引擎的 SoA TypedArray 缓冲，
-   * 支持 20 Hz 仿真双缓冲的 60/120 Hz 位姿平滑插值。
+   * V2 零 GC 主渲染路径：视锥早剔除 + 20 Hz 双缓冲 60/120 Hz 位姿插值 + 9 批次 GPU VAT
    */
   public updateFromBuffer(
     buf: SoldierRenderBuffer,
@@ -2046,10 +2120,24 @@ diffuseColor.rgb *= vLod1Tint;`,
       const fBase = i * SOLDIER_FLOAT_STRIDE;
       const fl = flags[i];
       const alive = decodeAlive(fl);
+      const animIdx = decodeAnimIndex(fl);
 
       let sx = floats[fBase];
       let sy = floats[fBase + 1];
       let sz = floats[fBase + 2];
+
+      if (doCull && alive && animIdx !== 9) {
+        if (keyIdx < this.seenAlive.length) {
+          this.seenAlive[keyIdx] = 1;
+          this.deathTimers[keyIdx] = -1;
+        }
+        this.cullSphere.center.set(sx, sy + 1.0, sz);
+        if (!this.frustum.intersectsSphere(this.cullSphere)) {
+          this.lodStats.culled++;
+          continue;
+        }
+      }
+
       let sFacing = floats[fBase + 3];
       let sAnimTime = floats[fBase + 4];
 
@@ -2102,7 +2190,7 @@ diffuseColor.rgb *= vLod1Tint;`,
         sAnimTime,
         floats[fBase + 5],
         decodeUnitTypeIndex(fl),
-        decodeAnimIndex(fl),
+        animIdx,
         alive,
         decodeFaction(fl) === 'laterjin',
         decodeWeaponState(fl),
@@ -2111,6 +2199,7 @@ diffuseColor.rgb *= vLod1Tint;`,
         safeDt,
         doCull,
         shadowWriteIdx,
+        alive && animIdx !== 9,
       );
     }
 
@@ -2157,9 +2246,11 @@ diffuseColor.rgb *= vLod1Tint;`,
   }
 
   public dispose(): void {
-    for (const mesh of this.buckets) {
-      mesh.geometry.dispose();
-      mesh.dispose();
+    for (const slot of this.vatSlots) {
+      slot.mesh.geometry.dispose();
+      slot.mesh.dispose();
+      slot.material.dispose();
+      slot.vatTexture.dispose();
     }
     for (const mesh of this.lod1Meshes) {
       mesh.geometry.dispose();
@@ -2174,6 +2265,5 @@ diffuseColor.rgb *= vLod1Tint;`,
     this.shadowMaterial.dispose();
     this.shadowTexture.dispose();
     this.detailTexture.dispose();
-    this.sharedMaterial.dispose();
   }
 }

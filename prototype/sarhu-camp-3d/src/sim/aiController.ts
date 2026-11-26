@@ -208,6 +208,61 @@ export const INITIAL_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
   },
 ];
 
+/**
+ * 大战7000（grand7000）追加的后金八旗 4 支主力（260+240+200+200 = 900），
+ * 与 2.5× 缩放的初始 7 队（2,100）合计开局同场 3,000 后金主力。
+ */
+export const GRAND7000_EXTRA_JIN_SQUADS: readonly JinSquadSpawnSpec[] = [
+  {
+    id: 'jin-g7-cav-east',
+    name: '正黄旗 · 界藩东麓铁骑',
+    unitType: 'laterjin_cavalry',
+    count: 260,
+    spawnX: 168,
+    spawnZ: -48,
+    facing: -1.65,
+    role: 'flank_envelop',
+    activationDelaySec: 45,
+    waveIndex: 1,
+  },
+  {
+    id: 'jin-g7-heavy-mid',
+    name: '镶黄旗 · 吉林崖前锋巴牙喇',
+    unitType: 'laterjin_heavy_melee',
+    count: 240,
+    spawnX: 158,
+    spawnZ: 8,
+    facing: -1.58,
+    role: 'north_pressure',
+    activationDelaySec: 45,
+    waveIndex: 1,
+  },
+  {
+    id: 'jin-g7-arch-east',
+    name: '正蓝旗 · 东山高地长弓营',
+    unitType: 'laterjin_archer',
+    count: 200,
+    spawnX: 174,
+    spawnZ: 44,
+    facing: -1.68,
+    role: 'front_harass',
+    activationDelaySec: 50,
+    waveIndex: 1,
+  },
+  {
+    id: 'jin-g7-cav-south',
+    name: '镶蓝旗 · 浑河南岸游骑',
+    unitType: 'laterjin_cavalry',
+    count: 200,
+    spawnX: 32,
+    spawnZ: 188,
+    facing: -0.95,
+    role: 'east_flank',
+    activationDelaySec: 75,
+    waveIndex: 1,
+  },
+];
+
 interface ScheduledReinforcement {
   triggerTimeSec: number;
   triggerOnJilin?: boolean;
@@ -364,6 +419,11 @@ export class LaterJinAIController {
     for (const spec of INITIAL_JIN_SQUADS) {
       this.registerSquad(spec, 0);
     }
+    if (this.scaleRatio >= 2.5) {
+      for (const spec of GRAND7000_EXTRA_JIN_SQUADS) {
+        this.registerSquad(spec, 0);
+      }
+    }
   }
 
   public triggerOpeningAmbush(nowSec: number): void {
@@ -432,9 +492,10 @@ export class LaterJinAIController {
         if (wave.waveIndex > this.currentWaveIndex) {
           this.currentWaveIndex = wave.waveIndex;
         }
+        const waveScale = this.scaleRatio >= 2.5 ? 1.0 : this.scaleRatio;
         const scaledSpec: JinSquadSpawnSpec = {
           ...wave.spec,
-          count: Math.max(12, Math.round(wave.spec.count * this.scaleRatio)),
+          count: Math.max(12, Math.round(wave.spec.count * waveScale)),
         };
         this.registerSquad(scaledSpec, timeSec);
         newSpawns.push(scaledSpec);

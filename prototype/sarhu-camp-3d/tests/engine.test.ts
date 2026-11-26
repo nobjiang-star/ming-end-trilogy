@@ -30,8 +30,19 @@ import {
   type VoicePlayRequest,
 } from '../src/audio/voiceDirector';
 import { SyncSimulationClient } from '../src/engine/simClient';
-import { resolvePalisadeCollision, resolvePalisadeCollisionInto } from '../src/sim/formations';
-import { setActiveScenario, type Faction, type SoldierSnapshot } from '../src/shared/contracts';
+import {
+  getMaxTraversableSlope,
+  resolvePalisadeCollision,
+  resolvePalisadeCollisionInto,
+} from '../src/sim/formations';
+import { BattleSimulation } from '../src/sim/simulation';
+import {
+  isCavalryUnit,
+  isDeepWater,
+  setActiveScenario,
+  type Faction,
+  type SoldierSnapshot,
+} from '../src/shared/contracts';
 
 test('TypedEventBus delivers on/once/off/clear reliably without mutation hazards', () => {
   interface TestEvents extends Record<string, unknown> {
@@ -351,5 +362,61 @@ test('ADR-047: SyncSimulationClient runs 20Hz fixedDt with double-buffered inter
     const ref = resolvePalisadeCollision(x, z, px, pz, m, cav);
     resolvePalisadeCollisionInto(x, z, px, pz, m, cav, out);
     assert.ok(Math.abs(out.x - ref.x) < 1e-9 && Math.abs(out.z - ref.z) < 1e-9);
+  }
+});
+
+test('grand7000 spawns 3000 Ming + 3000 Jin + 1000 ambient/allies = 7000 units with valid terrain & 20Hz stepping', () => {
+  setActiveScenario('sarhu');
+  const sim = new BattleSimulation(undefined, 3.0, 'sarhu');
+  const initState = sim.getState();
+
+  assert.equal(initState.mingInitial, 3000);
+  assert.equal(initState.jinInitial, 3000);
+  assert.equal(initState.halfCrossingInitial, 1000);
+  assert.equal(initState.soldiers.length, 7000);
+
+  let deepWaterCount = 0;
+  let steepSlopeCount = 0;
+  let nanCount = 0;
+  for (const s of initState.soldiers) {
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.z)) {
+      nanCount++;
+      continue;
+    }
+    if (isDeepWater(s.x, s.z)) deepWaterCount++;
+    if (s.slope > getMaxTraversableSlope(isCavalryUnit(s.unitType)) + 0.015) {
+      steepSlopeCount++;
+    }
+  }
+  assert.equal(nanCount, 0, 'grand7000 spawn has NaN positions');
+  assert.equal(deepWaterCount, 0, `grand7000 spawn has ${deepWaterCount} soldiers in deep water`);
+  assert.equal(steepSlopeCount, 0, `grand7000 spawn has ${steepSlopeCount} soldiers exceeding slope cap`);
+
+  const ambientSquads = initState.squads.filter((sq) => sq.id.startsWith('amb-'));
+  assert.ok(ambientSquads.length === 5);
+  for (const sq of ambientSquads) {
+    assert.equal(sq.isAmbient, true);
+    assert.equal(sq.isVanguardPlayer, false);
+  }
+
+  sim.setPaused(false);
+  sim.selectAllMingSquads();
+  sim.issueCommand('ATTACK');
+  for (let i = 0; i < 60; i++) {
+    sim.stepOnly(0.05);
+  }
+
+  const buf = createSoldierRenderBuffer(8192);
+  sim.packRenderBuffer(buf);
+  assert.equal(buf.count, 7000);
+  for (let i = 0; i < buf.count; i++) {
+    const b = i * SOLDIER_FLOAT_STRIDE;
+    assert.ok(Number.isFinite(buf.floats[b]) && Number.isFinite(buf.floats[b + 2]));
+  }
+  const afterMeta = sim.getMetaStateWithoutSoldiers();
+  for (const sq of afterMeta.squads) {
+    if (sq.id.startsWith('amb-')) {
+      assert.equal(sq.isVanguardPlayer, false);
+    }
   }
 });

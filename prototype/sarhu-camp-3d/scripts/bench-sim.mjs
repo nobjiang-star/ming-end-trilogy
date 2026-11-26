@@ -38,7 +38,7 @@ function runBench(scaleRatio: number, steps: number) {
   simV2.setPaused(false);
   simV2.selectAllMingSquads();
   simV2.issueCommand('ATTACK');
-  const buf = createSoldierRenderBuffer(2600);
+  const buf = createSoldierRenderBuffer(scaleRatio >= 2.5 ? 8192 : 2600);
 
   const t1 = performance.now();
   for (let i = 0; i < steps; i++) {
@@ -65,6 +65,7 @@ function runBench(scaleRatio: number, steps: number) {
 const results = [
   runBench(0.5, 300),
   runBench(1.0, 300),
+  runBench(3.0, 200),
 ];
 console.log(JSON.stringify({ benchmark: 'step()+getState vs stepOnly()+packRenderBuffer', results }, null, 2));
 `;

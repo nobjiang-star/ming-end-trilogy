@@ -88,7 +88,7 @@ export function isMingUnit(unitType: UnitType): boolean {
 }
 
 /** 网页版自适应性能档位 */
-export type PerformanceTier = 'smooth' | 'standard' | 'ultra';
+export type PerformanceTier = 'smooth' | 'standard' | 'ultra' | 'grand7000';
 
 /** 士气与秩序状态 */
 export type OrderState = 'STEADY' | 'SHAKEN' | 'WAVERING' | 'ROUTED';
@@ -206,6 +206,8 @@ export interface SquadSnapshot {
   onWithdrawalPath: boolean;
   volleyReady: number; // 0..1 火绳鸟铳装填进度
   isVanguardPlayer: boolean;
+  /** 外围非受控散兵/溃兵/友军哨营 */
+  isAmbient?: boolean;
 }
 
 export type DispatchTheater = 'player' | 'distant-jilin';

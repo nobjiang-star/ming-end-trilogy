@@ -396,7 +396,8 @@ export class RtsCameraController {
     const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const dprCap = tier === 'smooth' ? 1.0 : tier === 'standard' ? 1.25 : 1.5;
+    const dprCap =
+      tier === 'smooth' ? 1.0 : tier === 'standard' || tier === 'grand7000' ? 1.25 : 1.5;
     const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap);
     const dpr = Math.max(0.75, baseDpr * Math.max(0.7, Math.min(1.0, dprScale)));
     renderer.setPixelRatio(dpr);

@@ -279,6 +279,7 @@ export class HudController {
   private readonly elTierSmoothBtn: HTMLButtonElement;
   private readonly elTierStandardBtn: HTMLButtonElement;
   private readonly elTierUltraBtn: HTMLButtonElement;
+  private readonly elTierGrand7000Btn: HTMLButtonElement;
   private readonly elFocusVanguardBtn: HTMLButtonElement;
   private readonly elFocusFordsBtn: HTMLButtonElement;
   private readonly elFocusCampBtn: HTMLButtonElement;
@@ -409,6 +410,7 @@ export class HudController {
                 <button type="button" class="tier-btn" data-tier="smooth">流畅600</button>
                 <button type="button" class="tier-btn active" data-tier="standard">千人1200</button>
                 <button type="button" class="tier-btn" data-tier="ultra">大战2400</button>
+                <button type="button" class="tier-btn" data-tier="grand7000">大战7000</button>
               </div>
               <div class="settings-section-label">战局与视听选项</div>
               <div class="settings-actions-grid">
@@ -623,6 +625,7 @@ export class HudController {
     this.elTierSmoothBtn = this.q<HTMLButtonElement>('[data-tier="smooth"]');
     this.elTierStandardBtn = this.q<HTMLButtonElement>('[data-tier="standard"]');
     this.elTierUltraBtn = this.q<HTMLButtonElement>('[data-tier="ultra"]');
+    this.elTierGrand7000Btn = this.q<HTMLButtonElement>('[data-tier="grand7000"]');
     this.elFocusVanguardBtn = this.q<HTMLButtonElement>('[data-action="focus-vanguard"]');
     this.elFocusFordsBtn = this.q<HTMLButtonElement>('[data-action="focus-fords"]');
     this.elFocusCampBtn = this.q<HTMLButtonElement>('[data-action="focus-camp"]');
@@ -963,6 +966,7 @@ export class HudController {
     this.elTierSmoothBtn.addEventListener('click', () => this.callbacks.onSetTier('smooth'));
     this.elTierStandardBtn.addEventListener('click', () => this.callbacks.onSetTier('standard'));
     this.elTierUltraBtn.addEventListener('click', () => this.callbacks.onSetTier('ultra'));
+    this.elTierGrand7000Btn.addEventListener('click', () => this.callbacks.onSetTier('grand7000'));
 
     this.q('[data-action="focus-vanguard"]').addEventListener('click', () => {
       this.callbacks.onFocusVanguard();
@@ -1359,6 +1363,7 @@ export class HudController {
     this.elTierSmoothBtn.classList.toggle('active', perfInfo.tier === 'smooth');
     this.elTierStandardBtn.classList.toggle('active', perfInfo.tier === 'standard');
     this.elTierUltraBtn.classList.toggle('active', perfInfo.tier === 'ultra');
+    this.elTierGrand7000Btn.classList.toggle('active', perfInfo.tier === 'grand7000');
 
     const simSpeed = perfInfo.simSpeed ?? 1;
     this.elSimSpeedBtn.textContent = `${simSpeed}×`;
@@ -1490,7 +1495,7 @@ export class HudController {
     const anyMingSel = hasSpear || hasMatchlock || hasCav || hasShield;
 
     for (const sq of state.squads) {
-      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      if (sq.evacuated || sq.aliveCount <= 0 || sq.isAmbient) continue;
       activeIds.add(sq.id);
 
       let node = this.worldBannerEls.get(sq.id);

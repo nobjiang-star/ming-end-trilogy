@@ -80,14 +80,15 @@ const workerScope = self as unknown as {
 
 let sim: BattleSimulation | null = null;
 let currentEpoch = 0;
+let defaultBufCapacity = 2600;
 const spareBuffers: SoldierRenderBuffer[] = [];
 
 function acquireBuffer(): SoldierRenderBuffer {
   const reused = spareBuffers.pop();
-  if (reused && reused.floats.buffer.byteLength > 0) {
+  if (reused && reused.floats.buffer.byteLength > 0 && reused.capacity >= defaultBufCapacity) {
     return reused;
   }
-  return createSoldierRenderBuffer(2600);
+  return createSoldierRenderBuffer(defaultBufCapacity);
 }
 
 function sendFrame(simMs: number, events: BattleEvent[]): void {
@@ -140,6 +141,8 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
 
   if (msg.type === 'INIT') {
     currentEpoch = msg.epoch;
+    defaultBufCapacity = msg.scaleRatio >= 2.5 ? 8192 : 2600;
+    spareBuffers.length = 0;
     setActiveScenario(msg.scenario);
     invalidateTerrainCache();
     sim = new BattleSimulation(undefined, msg.scaleRatio, msg.scenario);
@@ -209,6 +212,8 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         break;
       case 'reset':
         currentEpoch = msg.epoch;
+        defaultBufCapacity = a.scaleRatio >= 2.5 ? 8192 : 2600;
+        spareBuffers.length = 0;
         setActiveScenario(a.scenario);
         invalidateTerrainCache();
         sim.reset(a.scaleRatio, a.scenario);

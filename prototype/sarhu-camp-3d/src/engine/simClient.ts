@@ -128,14 +128,17 @@ export class SyncSimulationClient implements ISimulationClient {
   public readonly mode: SimClientMode = 'sync';
   public readonly sim: BattleSimulation;
   private readonly clock: FixedTimestepClock;
-  private readonly prevRenderBuffer = createSoldierRenderBuffer(2600);
-  private readonly renderBuffer = createSoldierRenderBuffer(2600);
+  private readonly prevRenderBuffer: SoldierRenderBuffer;
+  private readonly renderBuffer: SoldierRenderBuffer;
   private renderAlpha = 1;
   private readonly pendingEvents: BattleEvent[] = [];
   private metaState: Omit<SimulationState, 'soldiers'>;
   private lastSimMs = 0;
 
   constructor(scaleRatio = 0.5, scenario: ScenarioId = 'sarhu', fixedDt = 0.05) {
+    const initCap = scaleRatio >= 2.5 ? 8192 : 2600;
+    this.prevRenderBuffer = createSoldierRenderBuffer(initCap);
+    this.renderBuffer = createSoldierRenderBuffer(initCap);
     setActiveScenario(scenario);
     invalidateTerrainCache();
     this.sim = new BattleSimulation(undefined, scaleRatio, scenario);
@@ -322,8 +325,8 @@ export class WorkerSimulationClient implements ISimulationClient {
   private readonly worker: Worker;
   private readonly clock = new FixedTimestepClock(0.05, 0.1, 4);
   private readonly pendingEvents: BattleEvent[] = [];
-  private prevRenderBuffer = createSoldierRenderBuffer(2600);
-  private renderBuffer = createSoldierRenderBuffer(2600);
+  private prevRenderBuffer: SoldierRenderBuffer;
+  private renderBuffer: SoldierRenderBuffer;
   private currFrameTimeMs = performance.now();
   private lastSimSpeed: 1 | 2 | 4 = 1;
   private metaState: Omit<SimulationState, 'soldiers'>;
@@ -340,6 +343,9 @@ export class WorkerSimulationClient implements ISimulationClient {
     scenario: ScenarioId = 'sarhu',
     onWorkerFrame?: () => void,
   ) {
+    const initCap = scaleRatio >= 2.5 ? 8192 : 2600;
+    this.prevRenderBuffer = createSoldierRenderBuffer(initCap);
+    this.renderBuffer = createSoldierRenderBuffer(initCap);
     this.scaleRatio = scaleRatio;
     this.scenario = scenario;
     setActiveScenario(scenario);
