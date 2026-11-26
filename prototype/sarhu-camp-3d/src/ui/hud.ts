@@ -246,6 +246,9 @@ interface WorldBannerNode {
   downY: number;
   wasDragged: boolean;
   lastSummary: string;
+  lastPx: number;
+  lastPy: number;
+  lastVisible: boolean;
 }
 
 interface BannerLayoutSlot {
@@ -333,6 +336,7 @@ export class HudController {
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
   private readonly worldBannerEls = new Map<string, WorldBannerNode>();
+  private readonly activeBannerIdsScratch = new Set<string>();
   private readonly bannerLayoutScratch: BannerLayoutSlot[] = [];
   private renderedReportIds = new Set<string>();
   private reportToastTimer: number | null = null;
@@ -1467,7 +1471,8 @@ export class HudController {
 
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
-    const activeIds = new Set<string>();
+    const activeIds = this.activeBannerIdsScratch;
+    activeIds.clear();
     this.bannerLayoutScratch.length = 0;
 
     let hasSpear = false;
@@ -1522,6 +1527,9 @@ export class HudController {
           downY: 0,
           wasDragged: false,
           lastSummary: '',
+          lastPx: Number.NaN,
+          lastPy: Number.NaN,
+          lastVisible: true,
         };
         el.addEventListener('pointerdown', (ev) => {
           createdNode.downX = ev.clientX;
@@ -1586,11 +1594,17 @@ export class HudController {
         ny < -0.02 ||
         ny > 1.05
       ) {
-        node.el.style.display = 'none';
+        if (node.lastVisible) {
+          node.lastVisible = false;
+          node.el.style.display = 'none';
+        }
         continue;
       }
 
-      node.el.style.display = '';
+      if (!node.lastVisible) {
+        node.lastVisible = true;
+        node.el.style.display = '';
+      }
       const px = Math.round(nx * vw);
       const py = Math.max(88, Math.round(ny * vh));
       this.bannerLayoutScratch.push({ node, px, py });
@@ -1636,11 +1650,16 @@ export class HudController {
           cur.py = Math.max(82, prev.py - 38);
         }
       }
-      cur.node.el.style.transform = `translate3d(${cur.px}px, ${cur.py}px, 0) translate(-50%, -100%)`;
+      if (cur.px !== cur.node.lastPx || cur.py !== cur.node.lastPy) {
+        cur.node.lastPx = cur.px;
+        cur.node.lastPy = cur.py;
+        cur.node.el.style.transform = `translate3d(${cur.px}px, ${cur.py}px, 0) translate(-50%, -100%)`;
+      }
     }
 
     for (const [id, node] of this.worldBannerEls.entries()) {
-      if (!activeIds.has(id)) {
+      if (!activeIds.has(id) && node.lastVisible) {
+        node.lastVisible = false;
         node.el.style.display = 'none';
       }
     }

@@ -387,13 +387,18 @@ export class RtsCameraController {
     renderFn();
   }
 
-  public handleResize(renderer: THREE.WebGLRenderer, tier: PerformanceTier): void {
+  public handleResize(
+    renderer: THREE.WebGLRenderer,
+    tier: PerformanceTier,
+    dprScale = 1.0,
+  ): void {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const dprCap = tier === 'smooth' ? 1.25 : tier === 'standard' ? 1.5 : 2.0;
-    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    const dprCap = tier === 'smooth' ? 1.0 : tier === 'standard' ? 1.25 : 1.5;
+    const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    const dpr = Math.max(0.75, baseDpr * Math.max(0.7, Math.min(1.0, dprScale)));
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     this.onPostResize(w, h, dpr);
@@ -405,10 +410,13 @@ export class RtsCameraController {
     if (!this.sunLight.castShadow) return;
 
     const shadowRes = Math.max(512, this.sunLight.shadow.mapSize.x || 1024);
-    const halfSpan = THREE.MathUtils.clamp(
-      this.dist * this.limits.shadowDistMul,
-      this.limits.shadowHalfMin,
-      this.limits.shadowHalfMax,
+    const halfSpan = Math.min(
+      82,
+      THREE.MathUtils.clamp(
+        this.dist * this.limits.shadowDistMul,
+        this.limits.shadowHalfMin,
+        this.limits.shadowHalfMax,
+      ),
     );
     const texelSize = (halfSpan * 2) / shadowRes;
 

@@ -17,6 +17,7 @@ import {
   ANIM_STATE_LIST,
   SOLDIER_FLOAT_STRIDE,
   UNIT_TYPE_LIST,
+  copySoldierRenderBuffer,
   createSoldierRenderBuffer,
   decodeAlive,
   decodeAnimIndex,
@@ -44,6 +45,8 @@ export interface ISimulationClient {
   getMetaState(): Omit<SimulationState, 'soldiers'>;
   getFullState(): SimulationState;
   getRenderBuffer(): SoldierRenderBuffer;
+  getPrevRenderBuffer(): SoldierRenderBuffer;
+  getRenderAlpha(): number;
   getLastSimMs(): number;
   drainEvents(out: BattleEvent[]): void;
   tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean;
@@ -125,17 +128,21 @@ export class SyncSimulationClient implements ISimulationClient {
   public readonly mode: SimClientMode = 'sync';
   public readonly sim: BattleSimulation;
   private readonly clock: FixedTimestepClock;
+  private readonly prevRenderBuffer = createSoldierRenderBuffer(2600);
   private readonly renderBuffer = createSoldierRenderBuffer(2600);
+  private renderAlpha = 1;
   private readonly pendingEvents: BattleEvent[] = [];
   private metaState: Omit<SimulationState, 'soldiers'>;
   private lastSimMs = 0;
 
-  constructor(scaleRatio = 0.5, scenario: ScenarioId = 'sarhu', fixedDt = 1 / 60) {
+  constructor(scaleRatio = 0.5, scenario: ScenarioId = 'sarhu', fixedDt = 0.05) {
     setActiveScenario(scenario);
     invalidateTerrainCache();
     this.sim = new BattleSimulation(undefined, scaleRatio, scenario);
-    this.clock = new FixedTimestepClock(fixedDt, 0.1, 16);
+    this.clock = new FixedTimestepClock(fixedDt, 0.1, 4);
     this.sim.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.renderAlpha = 1;
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
   }
 
@@ -152,6 +159,14 @@ export class SyncSimulationClient implements ISimulationClient {
     return this.renderBuffer;
   }
 
+  public getPrevRenderBuffer(): SoldierRenderBuffer {
+    return this.prevRenderBuffer;
+  }
+
+  public getRenderAlpha(): number {
+    return this.sim.getPaused() || this.sim.getOutcome() !== 'ONGOING' ? 1 : this.renderAlpha;
+  }
+
   public getLastSimMs(): number {
     return this.lastSimMs;
   }
@@ -165,18 +180,24 @@ export class SyncSimulationClient implements ISimulationClient {
 
   public tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean {
     if (this.sim.getPaused() || this.sim.getOutcome() !== 'ONGOING') {
+      this.renderAlpha = 1;
       return false;
     }
-    const { steps, fixedDt } = this.clock.advance(rawDt, simSpeed);
+    const { steps, fixedDt, alpha } = this.clock.advance(rawDt, simSpeed);
+    this.renderAlpha = alpha;
     if (steps <= 0) return false;
 
     const t0 = performance.now();
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
     for (let s = 0; s < steps; s++) {
       const evs = this.sim.stepOnly(fixedDt);
       for (let j = 0; j < evs.length; j++) {
         this.pendingEvents.push(evs[j]);
       }
-      if (this.sim.getOutcome() !== 'ONGOING') break;
+      if (this.sim.getOutcome() !== 'ONGOING') {
+        this.renderAlpha = 1;
+        break;
+      }
     }
     this.sim.packRenderBuffer(this.renderBuffer);
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
@@ -196,6 +217,8 @@ export class SyncSimulationClient implements ISimulationClient {
     this.clock.reset();
     this.pendingEvents.length = 0;
     this.sim.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.renderAlpha = 1;
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
     return this.sim.getState();
   }
@@ -272,6 +295,8 @@ export class SyncSimulationClient implements ISimulationClient {
     this.pendingEvents.length = 0;
     this.sim.reset(scaleRatio, targetScenario);
     this.sim.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.renderAlpha = 1;
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
   }
 
@@ -295,9 +320,12 @@ export class SyncSimulationClient implements ISimulationClient {
 export class WorkerSimulationClient implements ISimulationClient {
   public readonly mode: SimClientMode = 'worker';
   private readonly worker: Worker;
-  private readonly clock = new FixedTimestepClock(1 / 60, 0.1, 16);
+  private readonly clock = new FixedTimestepClock(0.05, 0.1, 4);
   private readonly pendingEvents: BattleEvent[] = [];
+  private prevRenderBuffer = createSoldierRenderBuffer(2600);
   private renderBuffer = createSoldierRenderBuffer(2600);
+  private currFrameTimeMs = performance.now();
+  private lastSimSpeed: 1 | 2 | 4 = 1;
   private metaState: Omit<SimulationState, 'soldiers'>;
   private epoch = 1;
   private scaleRatio: number;
@@ -322,6 +350,8 @@ export class WorkerSimulationClient implements ISimulationClient {
     const defaultSel = getScenarioConfig(scenario).defaultSelectedSquadIds;
     bootstrap.selectSquads([...defaultSel], false);
     bootstrap.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.currFrameTimeMs = performance.now();
     this.metaState = bootstrap.getMetaStateWithoutSoldiers();
 
     this.worker = new Worker(new URL('./simWorker.ts', import.meta.url), {
@@ -338,7 +368,8 @@ export class WorkerSimulationClient implements ISimulationClient {
         return;
       }
 
-      const prevBuf = this.renderBuffer;
+      const recycledBuf = this.prevRenderBuffer;
+      this.prevRenderBuffer = this.renderBuffer;
       this.renderBuffer = {
         count: msg.count,
         capacity: msg.capacity,
@@ -347,11 +378,12 @@ export class WorkerSimulationClient implements ISimulationClient {
         soldierIndices: new Uint32Array(msg.soldierIndices),
         squadIndices: new Uint8Array(msg.squadIndices),
       };
+      this.currFrameTimeMs = performance.now();
       this.recycleRawBuffers(
-        prevBuf.floats.buffer as ArrayBuffer,
-        prevBuf.flags.buffer as ArrayBuffer,
-        prevBuf.soldierIndices.buffer as ArrayBuffer,
-        prevBuf.squadIndices.buffer as ArrayBuffer,
+        recycledBuf.floats.buffer as ArrayBuffer,
+        recycledBuf.flags.buffer as ArrayBuffer,
+        recycledBuf.soldierIndices.buffer as ArrayBuffer,
+        recycledBuf.squadIndices.buffer as ArrayBuffer,
       );
 
       this.metaState = msg.meta;
@@ -463,6 +495,17 @@ export class WorkerSimulationClient implements ISimulationClient {
     return this.renderBuffer;
   }
 
+  public getPrevRenderBuffer(): SoldierRenderBuffer {
+    return this.prevRenderBuffer;
+  }
+
+  public getRenderAlpha(): number {
+    if (this.metaState.paused || this.metaState.outcome !== 'ONGOING') return 1;
+    const intervalMs = 50 / this.lastSimSpeed;
+    const t = (performance.now() - this.currFrameTimeMs) / intervalMs;
+    return t < 0 ? 0 : t > 1 ? 1 : t;
+  }
+
   public getLastSimMs(): number {
     return this.lastSimMs;
   }
@@ -475,6 +518,7 @@ export class WorkerSimulationClient implements ISimulationClient {
   }
 
   public tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean {
+    this.lastSimSpeed = simSpeed;
     const arrived = this.frameDirty;
     this.frameDirty = false;
 
@@ -645,6 +689,8 @@ export class WorkerSimulationClient implements ISimulationClient {
     const defaultSel = getScenarioConfig(nextScenario).defaultSelectedSquadIds;
     localSnap.selectSquads([...defaultSel], false);
     localSnap.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.currFrameTimeMs = performance.now();
     this.metaState = localSnap.getMetaStateWithoutSoldiers();
 
     this.postAction({

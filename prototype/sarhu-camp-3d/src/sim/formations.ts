@@ -554,20 +554,23 @@ export function lerpAngle(from: number, to: number, maxStep: number): number {
   return normalizeAngle(from + (diff >= 0 ? maxStep : -maxStep));
 }
 
-export function clampToWorld(x: number, z: number): Vec2 {
+export function clampToWorldInto(x: number, z: number, out: Vec2): void {
   if (getActiveScenario() === 'training') {
     const limX = TRAINING_WORLD.playableHalfX - 6;
     const limZ = TRAINING_WORLD.playableHalfZ - 6;
-    return {
-      x: clamp(x, -limX, limX),
-      z: clamp(z, -limZ, limZ),
-    };
+    out.x = clamp(x, -limX, limX);
+    out.z = clamp(z, -limZ, limZ);
+    return;
   }
   const lim = WORLD.half - WORLD_MARGIN;
-  return {
-    x: clamp(x, -lim, lim),
-    z: clamp(z, -lim, lim),
-  };
+  out.x = clamp(x, -lim, lim);
+  out.z = clamp(z, -lim, lim);
+}
+
+export function clampToWorld(x: number, z: number): Vec2 {
+  const out: Vec2 = { x: 0, z: 0 };
+  clampToWorldInto(x, z, out);
+  return out;
 }
 
 function slotJitter(index: number, seed: number): number {
@@ -632,28 +635,32 @@ export function isBlockedByPalisade(x: number, z: number, extraMargin = 0): bool
   return false;
 }
 
-export function resolvePalisadeCollision(
+const _collisionPrevSafe: Vec2 = { x: 0, z: 0 };
+const _collisionSlideScratch: Vec2 = { x: 0, z: 0 };
+
+export function resolvePalisadeCollisionInto(
   x: number,
   z: number,
   prevX: number,
   prevZ: number,
   extraMargin = 0.25,
   isCavalry = false,
-): Vec2 {
-  let pos = clampToWorld(x, z);
+  out: Vec2,
+): void {
+  clampToWorldInto(x, z, out);
   const maxSlope = getMaxTraversableSlope(isCavalry);
 
   // 1. 木栅碰撞拦截（上一帧安全则直接止步回退，避免多米单步瞬间推出）
-  if (isBlockedByPalisade(pos.x, pos.z, extraMargin)) {
+  if (isBlockedByPalisade(out.x, out.z, extraMargin)) {
     if (!isBlockedByPalisade(prevX, prevZ, extraMargin)) {
-      pos = clampToWorld(prevX, prevZ);
+      clampToWorldInto(prevX, prevZ, out);
     } else {
       const center = getActiveCampCenter();
       const arcs = getActivePalisadeArcs();
       const cx = center.x;
       const cz = center.z;
-      const dx = pos.x - cx;
-      const dz = pos.z - cz;
+      const dx = out.x - cx;
+      const dz = out.z - cz;
       const r = hypot(dx, dz);
       const thick = PALISADE_HALF_THICKNESS + extraMargin;
       if (r > SAFE_EPS) {
@@ -664,7 +671,7 @@ export function resolvePalisadeCollision(
             const pushInside = prevR < arc.radius;
             const targetR = pushInside ? arc.radius - thick - 0.08 : arc.radius + thick + 0.08;
             const invR = 1 / r;
-            pos = clampToWorld(cx + dx * invR * targetR, cz + dz * invR * targetR);
+            clampToWorldInto(cx + dx * invR * targetR, cz + dz * invR * targetR, out);
             break;
           }
         }
@@ -673,97 +680,112 @@ export function resolvePalisadeCollision(
   }
 
   // 2. 深水河道防坠入（优先止步于安全前位，禁止从陆地一侧瞬移跨步弹出）
-  if (isDeepWater(pos.x, pos.z)) {
+  if (isDeepWater(out.x, out.z)) {
     if (!isDeepWater(prevX, prevZ)) {
-      pos = clampToWorld(prevX, prevZ);
+      clampToWorldInto(prevX, prevZ, out);
     } else {
-      const pushed = pushOutOfRiver(pos.x, pos.z, 0.45);
-      pos = clampToWorld(pushed.x, pushed.z);
+      const pushed = pushOutOfRiver(out.x, out.z, 0.45);
+      clampToWorldInto(pushed.x, pushed.z, out);
     }
   }
 
   // 3. 步骑双坡度硬红线：步兵 > 24° (0.445)、骑兵 > 20° (0.364) 严禁翻越；
   //    推挤只允许沿等高或下坡方向滑出，严禁借推挤翻越硬不可通行崖壁。
-  const nextSlope = fastSampleSlope(pos.x, pos.z);
+  const nextSlope = fastSampleSlope(out.x, out.z);
   if (nextSlope > maxSlope) {
-    const prevSafe = clampToWorld(prevX, prevZ);
-    const prevSlope = fastSampleSlope(prevSafe.x, prevSafe.z);
-    const prevH = sampleTerrainHeight(prevSafe.x, prevSafe.z);
-    const nextH = sampleTerrainHeight(pos.x, pos.z);
+    clampToWorldInto(prevX, prevZ, _collisionPrevSafe);
+    const prevSlope = fastSampleSlope(_collisionPrevSafe.x, _collisionPrevSafe.z);
+    const prevH = sampleTerrainHeight(_collisionPrevSafe.x, _collisionPrevSafe.z);
+    const nextH = sampleTerrainHeight(out.x, out.z);
 
-    if (prevSlope <= maxSlope && !isDeepWater(prevSafe.x, prevSafe.z)) {
-      // 从可通行区试图踏入硬不可通行崖壁：尝试沿等高线/下坡侧滑，否则原地止步
-      const dx = pos.x - prevSafe.x;
-      const dz = pos.z - prevSafe.z;
+    if (prevSlope <= maxSlope && !isDeepWater(_collisionPrevSafe.x, _collisionPrevSafe.z)) {
+      const dx = out.x - _collisionPrevSafe.x;
+      const dz = out.z - _collisionPrevSafe.z;
       const moveLen = hypot(dx, dz);
       let slid = false;
       if (moveLen > SAFE_EPS) {
-        const n = sampleTerrainNormal(pos.x, pos.z);
+        const n = sampleTerrainNormal(out.x, out.z);
         const nLen = hypot(n.x, n.z);
         if (nLen > SAFE_EPS) {
-          // (n.x/nLen, n.z/nLen) 严格指向下坡方向
           let tx = -n.z / nLen;
           let tz = n.x / nLen;
           if (tx * dx + tz * dz < 0) {
             tx = -tx;
             tz = -tz;
           }
-          const slide = clampToWorld(
-            prevSafe.x + (tx * 0.72 + (n.x / nLen) * 0.2) * moveLen,
-            prevSafe.z + (tz * 0.72 + (n.z / nLen) * 0.2) * moveLen,
+          clampToWorldInto(
+            _collisionPrevSafe.x + (tx * 0.72 + (n.x / nLen) * 0.2) * moveLen,
+            _collisionPrevSafe.z + (tz * 0.72 + (n.z / nLen) * 0.2) * moveLen,
+            _collisionSlideScratch,
           );
           if (
-            !isDeepWater(slide.x, slide.z) &&
-            !isBlockedByPalisade(slide.x, slide.z, extraMargin) &&
-            fastSampleSlope(slide.x, slide.z) <= maxSlope &&
-            sampleTerrainHeight(slide.x, slide.z) <= prevH + 0.02
+            !isDeepWater(_collisionSlideScratch.x, _collisionSlideScratch.z) &&
+            !isBlockedByPalisade(_collisionSlideScratch.x, _collisionSlideScratch.z, extraMargin) &&
+            fastSampleSlope(_collisionSlideScratch.x, _collisionSlideScratch.z) <= maxSlope &&
+            sampleTerrainHeight(_collisionSlideScratch.x, _collisionSlideScratch.z) <= prevH + 0.02
           ) {
-            pos = slide;
+            out.x = _collisionSlideScratch.x;
+            out.z = _collisionSlideScratch.z;
             slid = true;
           }
         }
       }
       if (!slid) {
-        pos = prevSafe;
+        out.x = _collisionPrevSafe.x;
+        out.z = _collisionPrevSafe.z;
       }
     } else if (nextH >= prevH - 1e-4) {
-      // 已经在陡坡上时禁止继续向更高处移动，强制回退或沿下坡滑出
-      pos = !isDeepWater(prevSafe.x, prevSafe.z) ? prevSafe : pos;
+      if (!isDeepWater(_collisionPrevSafe.x, _collisionPrevSafe.z)) {
+        out.x = _collisionPrevSafe.x;
+        out.z = _collisionPrevSafe.z;
+      }
     }
 
-    // 若仍处于硬不可通行坡面，仅沿严格下坡方向（法线水平分量）轻微滑出
-    if (fastSampleSlope(pos.x, pos.z) > maxSlope) {
-      const curH = sampleTerrainHeight(pos.x, pos.z);
-      const n = sampleTerrainNormal(pos.x, pos.z);
+    if (fastSampleSlope(out.x, out.z) > maxSlope) {
+      const curH = sampleTerrainHeight(out.x, out.z);
+      const n = sampleTerrainNormal(out.x, out.z);
       const nLen = hypot(n.x, n.z);
       if (nLen > SAFE_EPS) {
         const stepDown = clamp(0.18, 0.08, 0.35);
-        const pushed = clampToWorld(
-          pos.x + (n.x / nLen) * stepDown,
-          pos.z + (n.z / nLen) * stepDown,
+        clampToWorldInto(
+          out.x + (n.x / nLen) * stepDown,
+          out.z + (n.z / nLen) * stepDown,
+          _collisionSlideScratch,
         );
         if (
-          !isDeepWater(pushed.x, pushed.z) &&
-          !isBlockedByPalisade(pushed.x, pushed.z, extraMargin) &&
-          sampleTerrainHeight(pushed.x, pushed.z) < curH
+          !isDeepWater(_collisionSlideScratch.x, _collisionSlideScratch.z) &&
+          !isBlockedByPalisade(_collisionSlideScratch.x, _collisionSlideScratch.z, extraMargin) &&
+          sampleTerrainHeight(_collisionSlideScratch.x, _collisionSlideScratch.z) < curH
         ) {
-          pos = pushed;
+          out.x = _collisionSlideScratch.x;
+          out.z = _collisionSlideScratch.z;
         }
       }
     }
   }
 
   // 4. 终检防落水：优先回退上一安全坐标
-  if (isDeepWater(pos.x, pos.z)) {
+  if (isDeepWater(out.x, out.z)) {
     if (!isDeepWater(prevX, prevZ)) {
-      pos = clampToWorld(prevX, prevZ);
+      clampToWorldInto(prevX, prevZ, out);
     } else {
-      const pushed = pushOutOfRiver(pos.x, pos.z, 0.45);
-      pos = clampToWorld(pushed.x, pushed.z);
+      const pushed = pushOutOfRiver(out.x, out.z, 0.45);
+      clampToWorldInto(pushed.x, pushed.z, out);
     }
   }
+}
 
-  return pos;
+export function resolvePalisadeCollision(
+  x: number,
+  z: number,
+  prevX: number,
+  prevZ: number,
+  extraMargin = 0.25,
+  isCavalry = false,
+): Vec2 {
+  const out: Vec2 = { x: 0, z: 0 };
+  resolvePalisadeCollisionInto(x, z, prevX, prevZ, extraMargin, isCavalry, out);
+  return out;
 }
 
 export function nudgeOutOfPalisade(x: number, z: number, extraMargin = 0.6): Vec2 {

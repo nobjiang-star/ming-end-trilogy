@@ -156,6 +156,16 @@ interface DemoDebugApi {
   getScenario: () => ScenarioId;
   switchScenario: (scenario: ScenarioId, startTutorial?: boolean) => void;
   getSimMode: () => SimClientMode;
+  getRenderStats: () => {
+    drawCalls: number;
+    triangles: number;
+    lod0: number;
+    lod1: number;
+    lod2: number;
+    culled: number;
+    dpr: number;
+    simHz: number;
+  };
 }
 
 declare global {
@@ -177,7 +187,12 @@ class SarhuBattleApp {
   private readonly baseEnvIntensity = 0.68;
   private readonly postPipeline: BattlePostPipeline;
   private readonly disablePost: boolean;
+  private readonly forcePost: boolean;
   private readonly disableGtao: boolean;
+  private readonly disableDrs: boolean;
+  private dprScale = 1.0;
+  private drsHighMsFrames = 0;
+  private drsLowMsFrames = 0;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
@@ -259,7 +274,9 @@ class SarhuBattleApp {
 
     const initParams = new URLSearchParams(window.location.search);
     this.disablePost = initParams.get('post') === '0';
+    this.forcePost = initParams.get('post') === '1';
     this.disableGtao = initParams.get('gtao') !== '1';
+    this.disableDrs = initParams.get('nodrs') === '1';
     this.tier = detectInitialTier();
 
     const preferSyncMode =
@@ -355,6 +372,7 @@ class SarhuBattleApp {
           dpr,
           disablePost: this.disablePost,
           disableGtao: this.disableGtao,
+          forcePost: this.forcePost,
         });
       },
     });
@@ -641,7 +659,7 @@ class SarhuBattleApp {
         this.finaleCinematicTimer = 0;
         this.refreshHudNow();
       },
-      onResize: () => this.cameraCtrl.handleResize(this.renderer, this.tier),
+      onResize: () => this.cameraCtrl.handleResize(this.renderer, this.tier, this.dprScale),
       onRenderDirty: () => {
         this.renderDirty = true;
       },
@@ -905,7 +923,7 @@ class SarhuBattleApp {
 
     this.applyTierGraphics(this.tier);
     this.cameraCtrl.resetToScenario(getScenarioConfig(this.scenario));
-    this.cameraCtrl.handleResize(this.renderer, this.tier);
+    this.cameraCtrl.handleResize(this.renderer, this.tier, this.dprScale);
     this.installDebugApi();
 
     this.applyUrlQueryParams();
@@ -1596,7 +1614,7 @@ class SarhuBattleApp {
     }
     this.armyRenderer.setCastShadow(tier === 'ultra');
     this.renderer.shadowMap.needsUpdate = true;
-    this.cameraCtrl.handleResize(this.renderer, tier);
+    this.cameraCtrl.handleResize(this.renderer, tier, this.dprScale);
   }
 
   public setTier(tier: PerformanceTier, resetIfScaleChanged = true): void {
@@ -1888,6 +1906,8 @@ class SarhuBattleApp {
       dt,
       state.timeSec,
       this.camera,
+      this.simClient.getPrevRenderBuffer(),
+      this.simClient.getRenderAlpha(),
     );
     this.vfx.spawnFromEvents(events, this.camera.position);
     this.vfx.update(dt, state, this.camera.position);
@@ -2095,6 +2115,30 @@ class SarhuBattleApp {
         this.refreshHudNow();
       }
     }
+
+    if (!this.disableDrs && !state.paused && !this.cameraCtrl.inspectMode && !this.bench) {
+      const frameMs = rawDt * 1000;
+      if (frameMs > 16.2) {
+        this.drsHighMsFrames++;
+        this.drsLowMsFrames = 0;
+        if (this.drsHighMsFrames >= 24 && this.dprScale > 0.72) {
+          this.drsHighMsFrames = 0;
+          this.dprScale = Math.max(0.72, Math.round((this.dprScale - 0.08) * 100) / 100);
+          this.cameraCtrl.handleResize(this.renderer, this.tier, this.dprScale);
+        }
+      } else if (frameMs < 11.5) {
+        this.drsLowMsFrames++;
+        this.drsHighMsFrames = 0;
+        if (this.drsLowMsFrames >= 75 && this.dprScale < 1.0) {
+          this.drsLowMsFrames = 0;
+          this.dprScale = Math.min(1.0, Math.round((this.dprScale + 0.06) * 100) / 100);
+          this.cameraCtrl.handleResize(this.renderer, this.tier, this.dprScale);
+        }
+      } else {
+        this.drsHighMsFrames = 0;
+        this.drsLowMsFrames = 0;
+      }
+    }
   };
 
   private installDebugApi(): void {
@@ -2201,6 +2245,13 @@ class SarhuBattleApp {
         });
       },
       getSimMode: () => this.simClient.mode,
+      getRenderStats: () => ({
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        ...this.armyRenderer.getLodStats(),
+        dpr: Math.round(this.renderer.getPixelRatio() * 100) / 100,
+        simHz: 20,
+      }),
     };
   }
 }

@@ -88,7 +88,7 @@ import {
   lerpAngle,
   normalizeAngle,
   nudgeToSafeTerrain,
-  resolvePalisadeCollision,
+  resolvePalisadeCollisionInto,
   safeAtan2,
   steerAroundTerrain,
   type CohesionSample,
@@ -297,6 +297,7 @@ export class BattleSimulation {
   ];
   private readonly sepForceScratch: Vec2 = { x: 0, z: 0 };
   private readonly unstuckScratch: Vec2 = { x: 0, z: 0 };
+  private readonly collisionOutScratch: Vec2 = { x: 0, z: 0 };
 
   private rngState = 16190301;
 
@@ -2536,16 +2537,17 @@ export class BattleSimulation {
         }
       }
       if (Math.abs(stepX) > 1e-5 || Math.abs(stepZ) > 1e-5) {
-        const resolved = resolvePalisadeCollision(
+        resolvePalisadeCollisionInto(
           s.x + stepX,
           s.z + stepZ,
           prevX,
           prevZ,
           s.isCavalry ? 0.45 : 0.22,
           s.isCavalry,
+          this.collisionOutScratch,
         );
-        s.x = resolved.x;
-        s.z = resolved.z;
+        s.x = this.collisionOutScratch.x;
+        s.z = this.collisionOutScratch.z;
         actualSpeed = dt > 1e-5 ? hypot(s.x - prevX, s.z - prevZ) / dt : 0;
         s.vx = (s.x - prevX) / Math.max(dt, 1e-4);
         s.vz = (s.z - prevZ) / Math.max(dt, 1e-4);

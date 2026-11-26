@@ -7,8 +7,8 @@
   --paper: #efe7d6;
   --paper-warm: #e5d8bd;
   --paper-deep: #d7c7a7;
-  --paper-glass: rgba(239, 231, 214, 0.87);
-  --paper-glass-strong: rgba(239, 231, 214, 0.94);
+  --paper-glass: rgba(239, 231, 214, 0.94);
+  --paper-glass-strong: rgba(243, 236, 221, 0.97);
 
   --ink: #1e1b18;
   --ink-soft: #433c34;
@@ -105,8 +105,6 @@ body {
   background:
     radial-gradient(circle at 18% 12%, rgba(255, 252, 244, 0.55), transparent 55%),
     linear-gradient(165deg, var(--paper-glass-strong) 0%, var(--paper-glass) 100%);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   border: 1.5px solid var(--bronze);
   box-shadow:
     var(--shadow-panel),
@@ -410,8 +408,6 @@ body {
   text-align: left;
   cursor: pointer;
   background: var(--paper-glass);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
   border: 1px solid rgba(140, 107, 63, 0.72);
   border-left: 3.5px solid var(--bronze);
   box-shadow: 0 3px 10px rgba(24, 18, 12, 0.2);
@@ -925,9 +921,7 @@ body {
 .scroll-body {
   flex: 1;
   min-width: 0;
-  background: linear-gradient(180deg, rgba(243, 236, 221, 0.92) 0%, rgba(235, 224, 202, 0.89) 100%);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  background: linear-gradient(180deg, rgba(243, 236, 221, 0.96) 0%, rgba(235, 224, 202, 0.94) 100%);
   border-top: 1.5px solid var(--bronze);
   border-bottom: 1.5px solid var(--bronze);
   display: flex;
@@ -1185,9 +1179,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(20, 17, 14, 0.58);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: rgba(20, 17, 14, 0.68);
   animation: fadeOverlay 280ms ease-out;
 }
 
@@ -1679,6 +1671,55 @@ body {
   }
 }
 
+@media (max-width: 1120px) {
+  .hud-topbar {
+    padding: 4px 8px;
+    row-gap: 4px;
+    column-gap: 6px;
+  }
+  .topbar-stats {
+    gap: 5px;
+    padding: 1px 5px;
+    font-size: 10px;
+    border-left: none;
+    border-right: none;
+  }
+  .topbar-controls {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .hud-topbar .hud-btn {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+  .hud-objectives-bar {
+    top: 72px;
+    max-width: calc(100vw - 280px);
+  }
+  .hud-squad-rail,
+  .hud-report-scroll,
+  .inspect-banner {
+    top: 76px;
+  }
+  .hud-selection-card {
+    bottom: 132px;
+    width: 214px;
+    max-height: 215px;
+    padding: 6px 8px;
+  }
+  .hud-command-dock {
+    left: 50%;
+    max-width: calc(100vw - 220px);
+  }
+  .hud-minimap-panel {
+    width: 176px;
+  }
+  .minimap-canvas-wrap {
+    width: 152px;
+    height: 152px;
+  }
+}
+
 @media (max-height: 740px) {
   .report-list {
     max-height: 164px;
@@ -1738,9 +1779,7 @@ body {
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
-  background: rgba(239, 231, 214, 0.88);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  background: rgba(241, 234, 218, 0.94);
   border: 1px solid rgba(140, 107, 63, 0.72);
   box-shadow: 0 2px 8px rgba(24, 18, 12, 0.22);
   font-size: 11px;
@@ -1963,9 +2002,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(18, 16, 13, 0.54);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: rgba(18, 16, 13, 0.68);
   pointer-events: auto;
 }
 
@@ -2542,9 +2579,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(18, 15, 12, 0.56);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
+  background: rgba(18, 15, 12, 0.68);
   pointer-events: auto;
 }
 

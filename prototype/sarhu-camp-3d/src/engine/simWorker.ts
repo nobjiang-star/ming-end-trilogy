@@ -124,7 +124,7 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
       msg.flags.byteLength > 0 &&
       msg.soldierIndices.byteLength > 0 &&
       msg.squadIndices.byteLength > 0 &&
-      spareBuffers.length < 3
+      spareBuffers.length < 4
     ) {
       spareBuffers.push({
         count: 0,

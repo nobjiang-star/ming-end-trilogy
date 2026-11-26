@@ -449,11 +449,12 @@ export interface PostPipelineConfig {
   dpr: number;
   disablePost: boolean;
   disableGtao: boolean;
+  forcePost?: boolean;
 }
 
 /**
  * 后期管线总控：RenderPass -> BattlefieldGTAOPass -> ColorGrading -> OutputPass (ACES+sRGB) -> SMAAPass
- * 流畅档（smooth）与标准档（standard）默认直出原生 WebGL 前向渲染，极清档（ultra）才启用 EffectComposer（GTAO 仅当明确传 ?gtao=1 开启）。
+ * 默认全部档位均走硬件 MSAA + ACES 原生前向直出（单 Pass 最高性能），仅明确传入 ?post=1 且 ultra 档时启用 EffectComposer。
  */
 export class BattlePostPipeline {
   private readonly renderer: THREE.WebGLRenderer;
@@ -516,7 +517,7 @@ export class BattlePostPipeline {
   }
 
   public applyConfig(cfg: PostPipelineConfig): void {
-    const enabled = cfg.tier === 'ultra' && !cfg.disablePost;
+    const enabled = cfg.tier === 'ultra' && !cfg.disablePost && Boolean(cfg.forcePost);
     this.useComposer = enabled;
 
     if (enabled) {

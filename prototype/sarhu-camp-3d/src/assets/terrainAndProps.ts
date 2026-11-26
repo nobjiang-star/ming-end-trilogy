@@ -7,6 +7,7 @@
  *  3. 独立训练场 training 维持原 360m/380m 小图、原程序化地形与林木围山，零回退。
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   CLIFF_ROCK_SLOPE,
   COMBAT_MAIN_SLOPE,
@@ -521,6 +522,66 @@ interface IceFloeEntry {
   sz: number;
 }
 
+function buildRiverRibbonStrip(
+  steps: number,
+  samplePt: (t: number) => { leftX: number; leftZ: number; rightX: number; rightZ: number },
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const invSpan = 1 / WORLD.renderSpan;
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const pt = samplePt(t);
+    positions.push(pt.leftX, 0, pt.leftZ, pt.rightX, 0, pt.rightZ);
+    normals.push(0, 1, 0, 0, 1, 0);
+    uvs.push(pt.leftX * invSpan + 0.5, pt.leftZ * invSpan + 0.5);
+    uvs.push(pt.rightX * invSpan + 0.5, pt.rightZ * invSpan + 0.5);
+  }
+
+  for (let i = 0; i < steps; i++) {
+    const b = i * 2;
+    indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function buildRiverRibbonGeometry(): THREE.BufferGeometry {
+  const halfSpan = WORLD.renderSpan * 0.5;
+  const hunStrip = buildRiverRibbonStrip(96, (t) => {
+    const x = THREE.MathUtils.lerp(-halfSpan, halfSpan, t);
+    const cz = sampleHunRiverCenterZ(x);
+    const hw = sampleHunRiverHalfWidth(x) + 14.0;
+    return { leftX: x, leftZ: cz + hw, rightX: x, rightZ: cz - hw };
+  });
+
+  const suziStartZ = WORLD.confluenceCenter.z - 16.0;
+  const suziStrip = buildRiverRibbonStrip(64, (t) => {
+    const z = THREE.MathUtils.lerp(suziStartZ, halfSpan, t);
+    const cx = sampleSuziRiverCenterX(z);
+    const hw = sampleSuziRiverHalfWidth(z) + 14.0;
+    return { leftX: cx - hw, leftZ: z, rightX: cx + hw, rightZ: z };
+  });
+
+  const merged = mergeGeometries([hunStrip, suziStrip], false);
+  hunStrip.dispose();
+  suziStrip.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge Hun-Suzi river ribbon geometry.');
+  }
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 function buildHunSuziRiverAndIceFloes(
   textures: AssetTextureSet,
   rng: () => number,
@@ -534,8 +595,7 @@ function buildHunSuziRiverAndIceFloes(
   const group = new THREE.Group();
   group.name = 'hun_suzi_river_and_ice';
 
-  const waterGeo = new THREE.PlaneGeometry(WORLD.renderSpan, WORLD.renderSpan, 8, 8);
-  waterGeo.rotateX(-Math.PI / 2);
+  const waterGeo = buildRiverRibbonGeometry();
 
   const waterBump = textures.terrainBump.clone();
   waterBump.wrapS = THREE.RepeatWrapping;

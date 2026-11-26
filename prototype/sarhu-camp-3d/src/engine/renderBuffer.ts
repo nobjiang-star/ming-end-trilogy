@@ -149,6 +149,22 @@ export function ensureRenderBufferCapacity(
   return buf;
 }
 
+export function copySoldierRenderBuffer(
+  src: SoldierRenderBuffer,
+  dst: SoldierRenderBuffer,
+): SoldierRenderBuffer {
+  const n = src.count;
+  ensureRenderBufferCapacity(dst, n);
+  dst.count = n;
+  if (n > 0) {
+    dst.floats.set(src.floats.subarray(0, n * SOLDIER_FLOAT_STRIDE));
+    dst.flags.set(src.flags.subarray(0, n));
+    dst.soldierIndices.set(src.soldierIndices.subarray(0, n));
+    dst.squadIndices.set(src.squadIndices.subarray(0, n));
+  }
+  return dst;
+}
+
 export function encodeSoldierFlags(
   unitTypeIdx: number,
   animIdx: number,

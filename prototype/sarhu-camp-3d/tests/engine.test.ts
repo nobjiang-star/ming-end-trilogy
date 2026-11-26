@@ -29,7 +29,9 @@ import {
   VoiceDirector,
   type VoicePlayRequest,
 } from '../src/audio/voiceDirector';
-import type { Faction, SoldierSnapshot } from '../src/shared/contracts';
+import { SyncSimulationClient } from '../src/engine/simClient';
+import { resolvePalisadeCollision, resolvePalisadeCollisionInto } from '../src/sim/formations';
+import { setActiveScenario, type Faction, type SoldierSnapshot } from '../src/shared/contracts';
 
 test('TypedEventBus delivers on/once/off/clear reliably without mutation hazards', () => {
   interface TestEvents extends Record<string, unknown> {
@@ -309,5 +311,45 @@ test('VoiceDirector enforces <= 10 concurrency cap, L1/L2 eviction, cooldowns, 4
   const allScripts = JSON.stringify(VOICE_SCRIPT_CATALOG);
   for (const bad of ['鞑子', 'Uraghša', 'Afaha', 'Ere jakan']) {
     assert.equal(allScripts.includes(bad), false);
+  }
+});
+
+test('ADR-047: SyncSimulationClient runs 20Hz fixedDt with double-buffered interpolation and zero-GC collision parity', () => {
+  setActiveScenario('sarhu');
+  const client = new SyncSimulationClient(0.5, 'sarhu');
+  assert.equal(client.getRenderAlpha(), 1);
+  assert.equal(client.getPrevRenderBuffer().count, client.getRenderBuffer().count);
+
+  client.setPaused(false);
+  client.selectAllMingSquads();
+  client.issueCommand('ATTACK');
+
+  // Step 25ms (< 50ms fixedDt): 0 sim steps, alpha ≈ 0.5
+  const stepped1 = client.tick(0.025, 1);
+  assert.equal(stepped1, false);
+  assert.ok(Math.abs(client.getRenderAlpha() - 0.5) < 1e-5);
+
+  // Step another 35ms (total 60ms >= 50ms): 1 sim step, prev buffer snapshot retained
+  const stepped2 = client.tick(0.035, 1);
+  assert.equal(stepped2, true);
+  assert.ok(client.getRenderAlpha() >= 0 && client.getRenderAlpha() <= 1);
+  assert.equal(client.getPrevRenderBuffer().count, client.getRenderBuffer().count);
+
+  // Reset restores alpha = 1
+  client.reset(0.5, 'sarhu');
+  assert.equal(client.getRenderAlpha(), 1);
+
+  // Verify resolvePalisadeCollisionInto matches resolvePalisadeCollision
+  const out = { x: 0, z: 0 };
+  const samples = [
+    [-26, 6, -27, 6, 0.22, false],
+    [-275, 245, -275, 244, 0.45, true],
+    [-210, -40, -210, -70, 0.22, false],
+    [392, -124, 385, -120, 0.22, false],
+  ] as const;
+  for (const [x, z, px, pz, m, cav] of samples) {
+    const ref = resolvePalisadeCollision(x, z, px, pz, m, cav);
+    resolvePalisadeCollisionInto(x, z, px, pz, m, cav, out);
+    assert.ok(Math.abs(out.x - ref.x) < 1e-9 && Math.abs(out.z - ref.z) < 1e-9);
   }
 });

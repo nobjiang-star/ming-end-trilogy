@@ -106,27 +106,6 @@ interface CommandPulseEntry {
   b: number;
 }
 
-interface SquadVisualOverlay {
-  group: THREE.Group;
-  selectLine: THREE.Line;
-  hoverLine: THREE.Line;
-  frontArcLine: THREE.Line;
-  rangeLine: THREE.Line;
-  orderLine: THREE.Line;
-  cmdLine: THREE.Line;
-  cmdArrow: THREE.Line;
-  selectGeo: THREE.BufferGeometry;
-  hoverGeo: THREE.BufferGeometry;
-  frontArcGeo: THREE.BufferGeometry;
-  rangeGeo: THREE.BufferGeometry;
-  orderGeo: THREE.BufferGeometry;
-  cmdLineGeo: THREE.BufferGeometry;
-  cmdArrowGeo: THREE.BufferGeometry;
-  bannerGroup: THREE.Group;
-  bannerMat: THREE.MeshStandardMaterial;
-  flagMat: THREE.MeshStandardMaterial;
-}
-
 interface BillboardPool {
   mesh: THREE.Mesh;
   geo: THREE.InstancedBufferGeometry;
@@ -172,11 +151,12 @@ const MAX_ARROWS = 360;
 const MAX_STAINS = 320;
 const MAX_PULSES = 16;
 const MAX_SLASHES = 256;
+const MAX_OVERLAY_LINE_VERTS = 32768;
+const MAX_SQUAD_BANNERS = 96;
 
-const RING_SEGMENTS = 36;
-const FRONT_ARC_STEPS = 18;
-const CMD_STEPS = 16;
-const CMD_LINE_MAX_VERTS = 32;
+const RING_SEGMENTS = 28;
+const FRONT_ARC_STEPS = 16;
+const CMD_STEPS = 14;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -621,14 +601,27 @@ export class BattleVfxManager {
   private readonly pulses: CommandPulseEntry[] = [];
   private pulseCursor = 0;
 
-  private readonly squadOverlays = new Map<string, SquadVisualOverlay>();
+  // 全战场编队战术环 / 射程环 / 指令线合批（1 DrawCall）
+  private readonly overlayLinePositions = new Float32Array(MAX_OVERLAY_LINE_VERTS * 3);
+  private readonly overlayLineColors = new Float32Array(MAX_OVERLAY_LINE_VERTS * 3);
+  private readonly overlayLinePosAttr: THREE.BufferAttribute;
+  private readonly overlayLineColAttr: THREE.BufferAttribute;
+  private readonly overlayLineGeo: THREE.BufferGeometry;
+  private readonly overlayLineMat: THREE.LineBasicMaterial;
+  private readonly overlayLines: THREE.LineSegments;
+  private overlayLineVertCount = 0;
 
-  // 共享世界战旗几何与受光材质
+  // 共享世界战旗 InstancedMesh 合批（3 DrawCalls）
   private readonly bannerPoleGeo: THREE.BufferGeometry;
   private readonly bannerTipGeo: THREE.BufferGeometry;
   private readonly bannerFlagGeo: THREE.BufferGeometry;
   private readonly bannerPoleMat: THREE.MeshStandardMaterial;
   private readonly bannerTipMat: THREE.MeshStandardMaterial;
+  private readonly bannerFlagMat: THREE.MeshStandardMaterial;
+  private readonly bannerPoleInst: THREE.InstancedMesh;
+  private readonly bannerTipInst: THREE.InstancedMesh;
+  private readonly bannerFlagInst: THREE.InstancedMesh;
+  private readonly bannerFlagPhaseAttr: THREE.InstancedBufferAttribute;
   private readonly flagShaderUniforms = {
     uTime: { value: 0 },
     uWind: { value: 0.7 },
@@ -884,12 +877,41 @@ export class BattleVfxManager {
       });
     }
 
-    // 5. 世界空间编队战旗资源
+    // 5. 全军编队战术环/指令线合批 & 世界空间编队战旗 InstancedMesh 合批（4 DrawCalls）
+    this.overlayLineGeo = new THREE.BufferGeometry();
+    this.overlayLinePosAttr = new THREE.BufferAttribute(this.overlayLinePositions, 3);
+    this.overlayLineColAttr = new THREE.BufferAttribute(this.overlayLineColors, 3);
+    this.overlayLinePosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.overlayLineColAttr.setUsage(THREE.DynamicDrawUsage);
+    this.overlayLineGeo.setAttribute('position', this.overlayLinePosAttr);
+    this.overlayLineGeo.setAttribute('color', this.overlayLineColAttr);
+    this.overlayLineGeo.setDrawRange(0, 0);
+    this.overlayLineMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.overlayLines = new THREE.LineSegments(this.overlayLineGeo, this.overlayLineMat);
+    this.overlayLines.name = 'vfx_squad_overlays_batched';
+    this.overlayLines.frustumCulled = false;
+    this.overlayLines.renderOrder = 6;
+    this.overlayLines.userData.excludeFromAO = true;
+    this.root.add(this.overlayLines);
+
     this.bannerPoleGeo = new THREE.CylinderGeometry(0.028, 0.036, 2.85, 6);
     this.bannerPoleGeo.translate(0, 1.425, 0);
     this.bannerTipGeo = new THREE.ConeGeometry(0.032, 0.12, 6);
     this.bannerTipGeo.translate(0, 2.9, 0);
     this.bannerFlagGeo = buildSwallowtailFlagGeometry(1.02, 0.54, 10, 4);
+    this.bannerFlagGeo.translate(0.025, 2.52, 0);
+    this.bannerFlagPhaseAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_SQUAD_BANNERS),
+      1,
+    );
+    this.bannerFlagPhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    this.bannerFlagGeo.setAttribute('aFlagPhase', this.bannerFlagPhaseAttr);
+
     this.bannerPoleMat = new THREE.MeshStandardMaterial({
       color: 0x4f3b28,
       roughness: 0.86,
@@ -900,6 +922,83 @@ export class BattleVfxManager {
       roughness: 0.36,
       metalness: 0.86,
     });
+    this.bannerFlagMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.canvasTent.map,
+      bumpMap: this.textures.canvasTent.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.9,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    this.bannerFlagMat.customProgramCacheKey = () => 'sarhu_squad_flag_instanced_v1';
+    this.bannerFlagMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.flagShaderUniforms.uTime;
+      shader.uniforms.uWind = this.flagShaderUniforms.uWind;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aFlagPhase;
+uniform float uTime;
+uniform float uWind;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float fx = clamp((transformed.x - 0.025) / 1.02, 0.0, 1.0);
+float wave = sin(fx * 6.5 - uTime * (4.8 + uWind * 3.2) + aFlagPhase) * (0.09 + uWind * 0.06) * fx
+           + sin(fx * 12.0 - uTime * 8.4 + (transformed.y - 2.52) * 5.0 + aFlagPhase) * 0.03 * fx;
+transformed.z += wave;
+transformed.y -= fx * fx * 0.055;`,
+        );
+    };
+
+    this.tmpMat.identity();
+    this.tmpCol.setHex(0xffffff);
+
+    this.bannerPoleInst = new THREE.InstancedMesh(
+      this.bannerPoleGeo,
+      this.bannerPoleMat,
+      MAX_SQUAD_BANNERS,
+    );
+    this.bannerPoleInst.name = 'vfx_squad_banner_poles';
+    this.bannerPoleInst.frustumCulled = false;
+    this.bannerPoleInst.userData.excludeFromAO = true;
+    this.bannerPoleInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bannerPoleInst.setMatrixAt(0, this.tmpMat);
+    this.bannerPoleInst.count = 0;
+
+    this.bannerTipInst = new THREE.InstancedMesh(
+      this.bannerTipGeo,
+      this.bannerTipMat,
+      MAX_SQUAD_BANNERS,
+    );
+    this.bannerTipInst.name = 'vfx_squad_banner_tips';
+    this.bannerTipInst.frustumCulled = false;
+    this.bannerTipInst.userData.excludeFromAO = true;
+    this.bannerTipInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bannerTipInst.setMatrixAt(0, this.tmpMat);
+    this.bannerTipInst.count = 0;
+
+    this.bannerFlagInst = new THREE.InstancedMesh(
+      this.bannerFlagGeo,
+      this.bannerFlagMat,
+      MAX_SQUAD_BANNERS,
+    );
+    this.bannerFlagInst.name = 'vfx_squad_banner_flags';
+    this.bannerFlagInst.frustumCulled = false;
+    this.bannerFlagInst.userData.excludeFromAO = true;
+    this.bannerFlagInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bannerFlagInst.setMatrixAt(0, this.tmpMat);
+    this.bannerFlagInst.setColorAt(0, this.tmpCol);
+    if (this.bannerFlagInst.instanceColor) {
+      this.bannerFlagInst.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.bannerFlagInst.instanceColor.needsUpdate = true;
+    }
+    this.bannerFlagInst.count = 0;
+
+    this.root.add(this.bannerPoleInst, this.bannerTipInst, this.bannerFlagInst);
 
     // 6. 右键拖拽拉阵地面预览
     const previewGeo = new THREE.BufferGeometry();
@@ -1385,9 +1484,11 @@ export class BattleVfxManager {
     this.stainMesh.count = 0;
     this.pulseGeo.instanceCount = 0;
     this.previewGroup.visible = false;
-    for (const ov of this.squadOverlays.values()) {
-      ov.group.visible = false;
-    }
+    this.overlayLineVertCount = 0;
+    this.overlayLineGeo.setDrawRange(0, 0);
+    this.bannerPoleInst.count = 0;
+    this.bannerTipInst.count = 0;
+    this.bannerFlagInst.count = 0;
   }
 
   public spawnFromEvents(events: BattleEvent[], camPos?: THREE.Vector3): void {
@@ -1506,340 +1607,216 @@ export class BattleVfxManager {
     }
   }
 
-  private getOrCreateSquadOverlay(squadId: string, isMing: boolean): SquadVisualOverlay {
-    const existing = this.squadOverlays.get(squadId);
-    if (existing) return existing;
-
-    const group = new THREE.Group();
-    group.name = `squad_overlay_${squadId}`;
-
-    const selectGeo = new THREE.BufferGeometry();
-    selectGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
-    );
-    const selectLine = new THREE.Line(
-      selectGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xfaf7ef,
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      }),
-    );
-    selectLine.renderOrder = 6;
-
-    const hoverGeo = new THREE.BufferGeometry();
-    hoverGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
-    );
-    const hoverLine = new THREE.Line(
-      hoverGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xf6cf68,
-        transparent: true,
-        opacity: 0.88,
-        depthWrite: false,
-      }),
-    );
-    hoverLine.renderOrder = 7;
-
-    const frontArcGeo = new THREE.BufferGeometry();
-    frontArcGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((FRONT_ARC_STEPS + 1) * 3), 3),
-    );
-    const frontArcLine = new THREE.Line(
-      frontArcGeo,
-      new THREE.LineBasicMaterial({
-        color: 0x7ae394,
-        transparent: true,
-        opacity: 0.9,
-        depthWrite: false,
-      }),
-    );
-    frontArcLine.renderOrder = 7;
-
-    const rangeGeo = new THREE.BufferGeometry();
-    rangeGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
-    );
-    const rangeLine = new THREE.Line(
-      rangeGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xe6ad52,
-        transparent: true,
-        opacity: 0.45,
-        depthWrite: false,
-      }),
-    );
-    rangeLine.renderOrder = 4;
-
-    const orderGeo = new THREE.BufferGeometry();
-    orderGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3),
-    );
-    const orderLine = new THREE.Line(
-      orderGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xc9ab6e,
-        transparent: true,
-        opacity: 0.42,
-        depthWrite: false,
-      }),
-    );
-    orderLine.renderOrder = 5;
-
-    const cmdLineGeo = new THREE.BufferGeometry();
-    cmdLineGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array(CMD_LINE_MAX_VERTS * 3), 3),
-    );
-    const cmdLine = new THREE.Line(
-      cmdLineGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xf4ecd8,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-      }),
-    );
-    cmdLine.renderOrder = 6;
-
-    const cmdArrowGeo = new THREE.BufferGeometry();
-    cmdArrowGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
-    const cmdArrow = new THREE.Line(
-      cmdArrowGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xf4ecd8,
-        transparent: true,
-        opacity: 0.85,
-        depthWrite: false,
-      }),
-    );
-    cmdArrow.renderOrder = 6;
-
-    const bannerGroup = new THREE.Group();
-    const pole = new THREE.Mesh(this.bannerPoleGeo, this.bannerPoleMat);
-    const tip = new THREE.Mesh(this.bannerTipGeo, this.bannerTipMat);
-    const phaseVal =
-      (Math.abs(
-        Array.from(squadId).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-      ) %
-        628) /
-      100;
-    const flagMat = new THREE.MeshStandardMaterial({
-      color: isMing ? 0xba3a2a : 0x4b7cb3,
-      map: this.textures.canvasTent.map,
-      bumpMap: this.textures.canvasTent.bumpMap,
-      bumpScale: 0.015,
-      roughness: 0.9,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
-    flagMat.customProgramCacheKey = () => 'sarhu_squad_flag_v1';
-    flagMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.flagShaderUniforms.uTime;
-      shader.uniforms.uWind = this.flagShaderUniforms.uWind;
-      shader.uniforms.uPhase = { value: phaseVal };
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-uniform float uTime;
-uniform float uWind;
-uniform float uPhase;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-float fx = clamp(transformed.x / 1.02, 0.0, 1.0);
-float wave = sin(fx * 6.5 - uTime * (4.8 + uWind * 3.2) + uPhase) * (0.09 + uWind * 0.06) * fx
-           + sin(fx * 12.0 - uTime * 8.4 + transformed.y * 5.0 + uPhase) * 0.03 * fx;
-transformed.z += wave;
-transformed.y -= fx * fx * 0.055;`,
-        );
-    };
-    const flag = new THREE.Mesh(this.bannerFlagGeo, flagMat);
-    flag.position.set(0.025, 2.52, 0);
-    flag.userData.excludeFromAO = true;
-    const bannerMat = flagMat;
-    bannerGroup.add(pole, tip, flag);
-
-    group.add(
-      orderLine,
-      rangeLine,
-      selectLine,
-      hoverLine,
-      frontArcLine,
-      cmdLine,
-      cmdArrow,
-      bannerGroup,
-    );
-    this.root.add(group);
-
-    const overlay: SquadVisualOverlay = {
-      group,
-      selectLine,
-      hoverLine,
-      frontArcLine,
-      rangeLine,
-      orderLine,
-      cmdLine,
-      cmdArrow,
-      selectGeo,
-      hoverGeo,
-      frontArcGeo,
-      rangeGeo,
-      orderGeo,
-      cmdLineGeo,
-      cmdArrowGeo,
-      bannerGroup,
-      bannerMat,
-      flagMat,
-    };
-    this.squadOverlays.set(squadId, overlay);
-    return overlay;
+  private pushOverlaySegment(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    const v = this.overlayLineVertCount;
+    if (v + 2 > MAX_OVERLAY_LINE_VERTS) return;
+    const base = v * 3;
+    const p = this.overlayLinePositions;
+    const c = this.overlayLineColors;
+    p[base] = ax;
+    p[base + 1] = ay;
+    p[base + 2] = az;
+    p[base + 3] = bx;
+    p[base + 4] = by;
+    p[base + 5] = bz;
+    c[base] = r;
+    c[base + 1] = g;
+    c[base + 2] = b;
+    c[base + 3] = r;
+    c[base + 4] = g;
+    c[base + 5] = b;
+    this.overlayLineVertCount = v + 2;
   }
 
-  private updateRingGeometry(
-    geo: THREE.BufferGeometry,
+  private pushOverlayRing(
     cx: number,
     cz: number,
     rx: number,
     rz: number,
     facing: number,
     yLift: number,
+    r: number,
+    g: number,
+    b: number,
+    segments = RING_SEGMENTS,
   ): void {
-    const pos = geo.attributes.position as THREE.BufferAttribute;
     const cos = Math.cos(facing);
     const sin = Math.sin(facing);
-
-    for (let i = 0; i <= RING_SEGMENTS; i++) {
-      const a = (i / RING_SEGMENTS) * Math.PI * 2;
+    let prevX = 0;
+    let prevY = 0;
+    let prevZ = 0;
+    for (let i = 0; i <= segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
       const lx = Math.cos(a) * rx;
       const lz = Math.sin(a) * rz;
       const wx = cx + lx * cos + lz * sin;
       const wz = cz - lx * sin + lz * cos;
       const wy = sampleTerrainHeight(wx, wz) + yLift;
-      pos.setXYZ(i, wx, wy, wz);
+      if (i > 0) {
+        this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, r, g, b);
+      }
+      prevX = wx;
+      prevY = wy;
+      prevZ = wz;
     }
-    pos.needsUpdate = true;
   }
 
   private updateSquadOverlays(squads: SquadSnapshot[]): void {
-    const activeIds = new Set<string>();
+    this.overlayLineVertCount = 0;
+    let bannerWrite = 0;
+    const flagPhaseArr = this.bannerFlagPhaseAttr.array as Float32Array;
+    const col = this.tmpCol;
 
-    for (const sq of squads) {
+    for (let sIdx = 0; sIdx < squads.length; sIdx++) {
+      const sq = squads[sIdx];
       if (sq.evacuated || sq.aliveCount <= 0) continue;
-      activeIds.add(sq.id);
 
       const isMing = sq.faction === 'ming';
-      const ov = this.getOrCreateSquadOverlay(sq.id, isMing);
-      ov.group.visible = true;
-
       const spreadBoost = 1 + (1 - sq.cohesion) * 0.35;
       const cavMult = sq.isCavalry ? 1.4 : 1.0;
       const baseRx = Math.max(4.6, Math.sqrt(sq.aliveCount) * 1.15 * cavMult) * spreadBoost;
       const baseRz = Math.max(3.2, Math.sqrt(sq.aliveCount) * 0.72 * cavMult) * spreadBoost;
 
-      const orderMat = ov.orderLine.material as THREE.LineBasicMaterial;
-      orderMat.color.setHex(orderStateColor(sq.orderState, isMing));
-      orderMat.opacity =
+      // 1. 秩序外环（颜色明度替代原单线透明度）
+      col.setHex(orderStateColor(sq.orderState, isMing));
+      const orderTone =
         sq.orderState === 'ROUTED'
-          ? 0.45 + Math.abs(Math.sin(this.clock * 7.0)) * 0.4
+          ? 0.75 + Math.abs(Math.sin(this.clock * 7.0)) * 0.45
           : sq.orderState === 'WAVERING'
-            ? 0.36 + Math.sin(this.clock * 4.0) * 0.16
+            ? 0.65 + Math.sin(this.clock * 4.0) * 0.2
             : isMing
-              ? 0.34
-              : 0.24;
-
-      this.updateRingGeometry(
-        ov.orderGeo,
+              ? 0.68
+              : 0.52;
+      this.pushOverlayRing(
         sq.centerX,
         sq.centerZ,
         baseRx + 0.4,
         baseRz + 0.4,
         sq.facing,
         0.18,
+        col.r * orderTone,
+        col.g * orderTone,
+        col.b * orderTone,
       );
 
-      ov.selectLine.visible = isMing && sq.isVanguardPlayer && sq.selected;
-      if (ov.selectLine.visible) {
-        this.updateRingGeometry(
-          ov.selectGeo,
+      // 2. 选中内环
+      const isSelectedMing = isMing && sq.isVanguardPlayer && sq.selected;
+      if (isSelectedMing) {
+        col.setHex(0xfaf7ef);
+        this.pushOverlayRing(
           sq.centerX,
           sq.centerZ,
           baseRx + 0.12,
           baseRz + 0.12,
           sq.facing,
           0.24,
+          col.r,
+          col.g,
+          col.b,
         );
       }
 
-      const isHovered = this.hoveredSquadId === sq.id;
-      ov.hoverLine.visible = isHovered;
-      if (isHovered) {
-        (ov.hoverLine.material as THREE.LineBasicMaterial).color.setHex(
-          isMing ? 0xf6cf68 : 0xe85846,
-        );
-        this.updateRingGeometry(
-          ov.hoverGeo,
+      // 3. 悬停高亮环
+      if (this.hoveredSquadId === sq.id) {
+        col.setHex(isMing ? 0xf6cf68 : 0xe85846);
+        this.pushOverlayRing(
           sq.centerX,
           sq.centerZ,
           baseRx + 0.85,
           baseRz + 0.85,
           sq.facing,
           0.28,
+          col.r,
+          col.g,
+          col.b,
         );
       }
 
-      const showFront = isMing && sq.isVanguardPlayer && sq.selected && sq.orderState !== 'ROUTED';
-      ov.frontArcLine.visible = showFront;
-      if (showFront) {
+      // 4. 阵面朝向弧
+      if (isSelectedMing && sq.orderState !== 'ROUTED') {
         const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
         const spanHalf = isCircle ? Math.PI : Math.PI * 0.34;
-        (ov.frontArcLine.material as THREE.LineBasicMaterial).color.setHex(
+        col.setHex(
           sq.command === 'CHARGE' || sq.command === 'ATTACK'
             ? 0xe85a48
             : sq.command === 'HOLD_FORMATION' || isCircle
               ? 0x7ae394
               : 0xf4cf6b,
         );
-        const fPos = ov.frontArcGeo.attributes.position as THREE.BufferAttribute;
         const arcR = Math.max(baseRx, baseRz) + 1.15;
+        let prevX = 0;
+        let prevY = 0;
+        let prevZ = 0;
         for (let i = 0; i <= FRONT_ARC_STEPS; i++) {
           const t = -spanHalf + (i / FRONT_ARC_STEPS) * spanHalf * 2;
           const ang = sq.facing + t;
           const wx = sq.centerX + Math.sin(ang) * arcR;
           const wz = sq.centerZ + Math.cos(ang) * arcR;
-          fPos.setXYZ(i, wx, sampleTerrainHeight(wx, wz) + 0.28, wz);
+          const wy = sampleTerrainHeight(wx, wz) + 0.28;
+          if (i > 0) {
+            this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, col.r, col.g, col.b);
+          }
+          prevX = wx;
+          prevY = wy;
+          prevZ = wz;
         }
-        fPos.needsUpdate = true;
       }
 
-      const showRange = isMing && sq.unitType === 'ming_matchlock' && sq.selected;
-      ov.rangeLine.visible = showRange;
-      if (showRange) {
+      // 5. 鸟铳射程环
+      if (isMing && sq.unitType === 'ming_matchlock' && sq.selected) {
         const rangeR = isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0;
-        this.updateRingGeometry(ov.rangeGeo, sq.centerX, sq.centerZ, rangeR, rangeR, 0, 0.2);
+        col.setHex(0xe6ad52);
+        this.pushOverlayRing(
+          sq.centerX,
+          sq.centerZ,
+          rangeR,
+          rangeR,
+          0,
+          0.2,
+          col.r * 0.65,
+          col.g * 0.65,
+          col.b * 0.65,
+        );
       }
 
-      ov.bannerGroup.position.set(sq.centerX, sq.centerY + 0.4, sq.centerZ);
-      ov.bannerGroup.rotation.y = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
-      if (isMing) {
-        ov.flagMat.color.setHex(
-          !sq.isVanguardPlayer ? 0xe0aa4e : sq.selected ? 0xe04a34 : 0xba3a2a,
-        );
-      } else {
-        ov.flagMat.color.setHex(
-          sq.unitType === 'laterjin_heavy_melee' ? 0xe0b24c : 0x4b7cb3,
-        );
+      // 6. 世界战旗（InstancedMesh 合批）
+      if (bannerWrite < MAX_SQUAD_BANNERS) {
+        const yaw = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
+        this.tmpPos.set(sq.centerX, sq.centerY + 0.4, sq.centerZ);
+        this.tmpYawQuat.setFromAxisAngle(this.tmpUp, yaw);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
+
+        this.bannerPoleInst.setMatrixAt(bannerWrite, this.tmpMat);
+        this.bannerTipInst.setMatrixAt(bannerWrite, this.tmpMat);
+        this.bannerFlagInst.setMatrixAt(bannerWrite, this.tmpMat);
+
+        if (isMing) {
+          col.setHex(!sq.isVanguardPlayer ? 0xe0aa4e : sq.selected ? 0xe04a34 : 0xba3a2a);
+        } else {
+          col.setHex(sq.unitType === 'laterjin_heavy_melee' ? 0xe0b24c : 0x4b7cb3);
+        }
+        this.bannerFlagInst.setColorAt(bannerWrite, col);
+
+        let h = 7;
+        for (let k = 0; k < sq.id.length; k++) {
+          h = (h * 31 + sq.id.charCodeAt(k)) | 0;
+        }
+        flagPhaseArr[bannerWrite] = (Math.abs(h) % 628) / 100;
+        bannerWrite++;
       }
 
+      // 7. 指令行军线与箭头
       const dx = sq.targetX - sq.centerX;
       const dz = sq.targetZ - sq.centerZ;
       const dist = Math.hypot(dx, dz);
@@ -1851,45 +1828,48 @@ transformed.y -= fx * fx * 0.055;`,
         (sq.command === 'MOVE' || sq.command === 'WITHDRAW' || isOffensive) &&
         dist > 2.2;
 
-      ov.cmdLine.visible = showCmd;
-      ov.cmdArrow.visible = showCmd;
-
       if (showCmd) {
         const isAttackMove = (sq.tacticalFlags & TACTICAL_FLAG.ATTACK_MOVE) !== 0;
-        const col = isOffensive
-          ? 0xeb5646
-          : isAttackMove
-            ? 0xf0a040
-            : sq.command === 'WITHDRAW'
-              ? 0xedd088
-              : 0xf4f0e4;
-        (ov.cmdLine.material as THREE.LineBasicMaterial).color.setHex(col);
-        (ov.cmdArrow.material as THREE.LineBasicMaterial).color.setHex(col);
+        col.setHex(
+          isOffensive
+            ? 0xeb5646
+            : isAttackMove
+              ? 0xf0a040
+              : sq.command === 'WITHDRAW'
+                ? 0xedd088
+                : 0xf4f0e4,
+        );
 
-        const linePos = ov.cmdLineGeo.attributes.position as THREE.BufferAttribute;
-        const hasWaypoints = sq.waypoints && sq.waypoints.length > 0;
         let tipFromX = sq.centerX;
         let tipFromZ = sq.centerZ;
         let tipToX = sq.targetX;
         let tipToZ = sq.targetZ;
 
-        if (hasWaypoints) {
-          let vertIdx = 0;
-          const pushSegment = (ax: number, az: number, bx: number, bz: number, steps: number) => {
-            for (let s = 0; s <= steps && vertIdx < CMD_LINE_MAX_VERTS; s++) {
-              if (s === 0 && vertIdx > 0) continue;
-              const t = s / steps;
-              const px = THREE.MathUtils.lerp(ax, bx, t);
-              const pz = THREE.MathUtils.lerp(az, bz, t);
-              linePos.setXYZ(vertIdx++, px, sampleTerrainHeight(px, pz) + 0.25, pz);
+        const pushPolylineSeg = (ax: number, az: number, bx: number, bz: number, steps: number) => {
+          let pX = 0;
+          let pY = 0;
+          let pZ = 0;
+          for (let s = 0; s <= steps; s++) {
+            const t = s / steps;
+            const px = THREE.MathUtils.lerp(ax, bx, t);
+            const pz = THREE.MathUtils.lerp(az, bz, t);
+            const py = sampleTerrainHeight(px, pz) + 0.25;
+            if (s > 0) {
+              this.pushOverlaySegment(pX, pY, pZ, px, py, pz, col.r, col.g, col.b);
             }
-          };
-          pushSegment(sq.centerX, sq.centerZ, sq.targetX, sq.targetZ, 4);
+            pX = px;
+            pY = py;
+            pZ = pz;
+          }
+        };
+
+        if (sq.waypoints && sq.waypoints.length > 0) {
+          pushPolylineSeg(sq.centerX, sq.centerZ, sq.targetX, sq.targetZ, 4);
           let prevX = sq.targetX;
           let prevZ = sq.targetZ;
-          for (let w = 0; w < sq.waypoints.length && vertIdx < CMD_LINE_MAX_VERTS - 2; w++) {
+          for (let w = 0; w < sq.waypoints.length; w++) {
             const wp = sq.waypoints[w];
-            pushSegment(prevX, prevZ, wp.x, wp.z, 3);
+            pushPolylineSeg(prevX, prevZ, wp.x, wp.z, 3);
             tipFromX = prevX;
             tipFromZ = prevZ;
             tipToX = wp.x;
@@ -1897,17 +1877,8 @@ transformed.y -= fx * fx * 0.055;`,
             prevX = wp.x;
             prevZ = wp.z;
           }
-          ov.cmdLineGeo.setDrawRange(0, vertIdx);
-          linePos.needsUpdate = true;
         } else {
-          for (let i = 0; i <= CMD_STEPS; i++) {
-            const t = i / CMD_STEPS;
-            const x = THREE.MathUtils.lerp(sq.centerX, sq.targetX, t);
-            const z = THREE.MathUtils.lerp(sq.centerZ, sq.targetZ, t);
-            linePos.setXYZ(i, x, sampleTerrainHeight(x, z) + 0.25, z);
-          }
-          ov.cmdLineGeo.setDrawRange(0, CMD_STEPS + 1);
-          linePos.needsUpdate = true;
+          pushPolylineSeg(sq.centerX, sq.centerZ, sq.targetX, sq.targetZ, CMD_STEPS);
         }
 
         const adx = tipToX - tipFromX;
@@ -1920,26 +1891,52 @@ transformed.y -= fx * fx * 0.055;`,
         const backZ = tipToZ - dirZ * wing;
         const sideX = -dirZ * (wing * 0.65);
         const sideZ = dirX * (wing * 0.65);
-        const arrowPos = ov.cmdArrowGeo.attributes.position as THREE.BufferAttribute;
-        arrowPos.setXYZ(
-          0,
-          backX + sideX,
-          sampleTerrainHeight(backX + sideX, backZ + sideZ) + 0.28,
-          backZ + sideZ,
-        );
-        arrowPos.setXYZ(1, tipToX, sampleTerrainHeight(tipToX, tipToZ) + 0.28, tipToZ);
-        arrowPos.setXYZ(
-          2,
-          backX - sideX,
-          sampleTerrainHeight(backX - sideX, backZ - sideZ) + 0.28,
-          backZ - sideZ,
-        );
-        arrowPos.needsUpdate = true;
+        const lx = backX + sideX;
+        const lz = backZ + sideZ;
+        const ly = sampleTerrainHeight(lx, lz) + 0.28;
+        const ty = sampleTerrainHeight(tipToX, tipToZ) + 0.28;
+        const rx = backX - sideX;
+        const rz = backZ - sideZ;
+        const ry = sampleTerrainHeight(rx, rz) + 0.28;
+        this.pushOverlaySegment(lx, ly, lz, tipToX, ty, tipToZ, col.r, col.g, col.b);
+        this.pushOverlaySegment(tipToX, ty, tipToZ, rx, ry, rz, col.r, col.g, col.b);
       }
     }
 
-    for (const [id, ov] of this.squadOverlays.entries()) {
-      if (!activeIds.has(id)) ov.group.visible = false;
+    this.overlayLineGeo.setDrawRange(0, this.overlayLineVertCount);
+    if (this.overlayLineVertCount > 0) {
+      this.overlayLinePosAttr.clearUpdateRanges();
+      this.overlayLinePosAttr.addUpdateRange(0, this.overlayLineVertCount * 3);
+      this.overlayLinePosAttr.needsUpdate = true;
+      this.overlayLineColAttr.clearUpdateRanges();
+      this.overlayLineColAttr.addUpdateRange(0, this.overlayLineVertCount * 3);
+      this.overlayLineColAttr.needsUpdate = true;
+    }
+
+    this.bannerPoleInst.count = bannerWrite;
+    this.bannerTipInst.count = bannerWrite;
+    this.bannerFlagInst.count = bannerWrite;
+    if (bannerWrite > 0) {
+      this.bannerPoleInst.instanceMatrix.clearUpdateRanges();
+      this.bannerPoleInst.instanceMatrix.addUpdateRange(0, bannerWrite * 16);
+      this.bannerPoleInst.instanceMatrix.needsUpdate = true;
+
+      this.bannerTipInst.instanceMatrix.clearUpdateRanges();
+      this.bannerTipInst.instanceMatrix.addUpdateRange(0, bannerWrite * 16);
+      this.bannerTipInst.instanceMatrix.needsUpdate = true;
+
+      this.bannerFlagInst.instanceMatrix.clearUpdateRanges();
+      this.bannerFlagInst.instanceMatrix.addUpdateRange(0, bannerWrite * 16);
+      this.bannerFlagInst.instanceMatrix.needsUpdate = true;
+
+      if (this.bannerFlagInst.instanceColor) {
+        this.bannerFlagInst.instanceColor.clearUpdateRanges();
+        this.bannerFlagInst.instanceColor.addUpdateRange(0, bannerWrite * 3);
+        this.bannerFlagInst.instanceColor.needsUpdate = true;
+      }
+      this.bannerFlagPhaseAttr.clearUpdateRanges();
+      this.bannerFlagPhaseAttr.addUpdateRange(0, bannerWrite);
+      this.bannerFlagPhaseAttr.needsUpdate = true;
     }
   }
 
@@ -2338,33 +2335,22 @@ transformed.y -= fx * fx * 0.055;`,
     this.pulseGeo.dispose();
     this.pulseMat.dispose();
 
-    for (const ov of this.squadOverlays.values()) {
-      ov.selectGeo.dispose();
-      ov.hoverGeo.dispose();
-      ov.frontArcGeo.dispose();
-      ov.rangeGeo.dispose();
-      ov.orderGeo.dispose();
-      ov.cmdLineGeo.dispose();
-      ov.cmdArrowGeo.dispose();
-      (ov.selectLine.material as THREE.Material).dispose();
-      (ov.hoverLine.material as THREE.Material).dispose();
-      (ov.frontArcLine.material as THREE.Material).dispose();
-      (ov.rangeLine.material as THREE.Material).dispose();
-      (ov.orderLine.material as THREE.Material).dispose();
-      (ov.cmdLine.material as THREE.Material).dispose();
-      (ov.cmdArrow.material as THREE.Material).dispose();
-      ov.flagMat.dispose();
-    }
-    this.squadOverlays.clear();
-
+    this.overlayLineGeo.dispose();
+    this.overlayLineMat.dispose();
+    this.bannerPoleInst.dispose();
+    this.bannerTipInst.dispose();
+    this.bannerFlagInst.dispose();
     this.bannerPoleGeo.dispose();
     this.bannerTipGeo.dispose();
     this.bannerFlagGeo.dispose();
     this.bannerPoleMat.dispose();
     this.bannerTipMat.dispose();
+    this.bannerFlagMat.dispose();
 
     this.previewLine.geometry.dispose();
     this.previewFootprintLine.geometry.dispose();
+    this.previewBlockedLine.geometry.dispose();
+    this.previewBlockedCross.geometry.dispose();
     for (const pa of this.previewArrows) pa.geometry.dispose();
   }
 }
