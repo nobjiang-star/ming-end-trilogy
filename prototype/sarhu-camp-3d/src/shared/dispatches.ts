@@ -153,7 +153,7 @@ export const UNIT_LORE_LABELS: Record<UnitType, UnitLoreLabel> = {
     shortName: '步营长枪',
     role: '2.8m 窄尖长枪方阵；按 H 守阵或结圆阵时，对正面冲锋八旗铁骑造成 2.35 倍动能拒马反制与失衡硬直。',
     evidenceTag: '【辽东步营建制】',
-    note: '按戚继光、孙承宗一脉辽东边防野战体系，步营由长枪、刀盾、火铳协同结阵推进，无大盾。',
+    note: '按戚继光《纪效新书》《练兵实纪》辽东边防野战体系，步营由长枪、刀盾、火铳协同结阵推进，无大盾。',
   },
   ming_shield_guard: {
     name: '明军步营 · 藤牌刀盾兵（防矢护阵）',
@@ -172,7 +172,7 @@ export const UNIT_LORE_LABELS: Record<UnitType, UnitLoreLabel> = {
   ming_cavalry: {
     name: '明军骑营 · 边镇精骑（王宣/赵梦麟部）',
     shortName: '骑营战骑',
-    role: '高速机动突击骑营；按 C 或右键点敌冲锋（+26 冲击伤），切换「楔形阵」再增 35% 撞击伤与剧烈士气震慑。',
+    role: '高速机动突击骑营；按 C 或右键点敌冲锋（+26 冲击伤），切换「锋矢阵」再增 35% 撞击伤与剧烈士气震慑，善两翼护肩反截击八旗游射旗骑。',
     evidenceTag: '【辽东骑营建制】',
     note: '普通无马铠北方战马配短枪腰刀；1619 年尚无后世成套「关宁铁骑」标签。',
   },
