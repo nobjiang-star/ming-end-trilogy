@@ -988,6 +988,17 @@ body {
   display: none;
 }
 
+.player-locale {
+  margin: 4px 8px 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  background: rgba(245, 236, 214, 0.72);
+  border: 1px solid rgba(140, 107, 63, 0.32);
+  border-left: 3px solid var(--bronze);
+}
+
 .report-item {
   padding: 6px 8px;
   background: rgba(250, 245, 234, 0.72);
@@ -1016,6 +1027,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 3px;
 }

@@ -91,7 +91,7 @@ const SHAPE_LABEL: Record<FormationShape, string> = {
 };
 
 const STAGE_BADGES: Record<number, string> = {
-  2: '爆发点一·浑河渡口',
+  2: '爆发点一·先行军推进',
   3: '爆发点二·吉林崖惊变',
   4: '爆发点三·狂风破营',
   5: '爆发点四·河口合围',
@@ -113,7 +113,10 @@ function getStageLabel(state: HudSimulationState): string {
   if (state.battleStage === 4 && state.nightTorchIntensity > 0.15) {
     return '爆发点三·明兵举火';
   }
-  return STAGE_BADGES[state.battleStage] ?? '爆发点一·浑河渡口';
+  if (state.battleStage === 2 && state.openingAmbushTriggered) {
+    return '爆发点一·先行军遇袭';
+  }
+  return STAGE_BADGES[state.battleStage] ?? '爆发点一·先行军推进';
 }
 
 function unitEmblemSvg(unitType: UnitType): string {
@@ -295,6 +298,7 @@ export class HudController {
   private readonly elReportToast: HTMLElement;
   private readonly elReportList: HTMLElement;
   private readonly elReportCount: HTMLElement;
+  private readonly elPlayerLocale: HTMLElement;
   private readonly elMinimapTitle: HTMLElement;
   private readonly elMinimapScale: HTMLElement;
   private readonly elLegendMingLabel: HTMLElement;
@@ -366,7 +370,7 @@ export class HudController {
         </div>
 
         <div class="topbar-stats">
-          <span class="stat-stage" data-el="stage">爆发点一·浑河渡口</span>
+          <span class="stat-stage" data-el="stage">爆发点一·先行军推进</span>
           <span class="stat-item"><span class="stat-dot ming"></span><span data-el="ming-label">先锋</span> <span class="stat-value" data-el="ming-stat">500/500</span></span>
           <span class="stat-item" data-el="half-item"><span class="stat-dot evac"></span>友军 <span class="stat-value" data-el="half-stat">120/120</span></span>
           <span class="stat-item"><span class="stat-dot jin"></span><span data-el="jin-label">八旗</span> <span class="stat-value" data-el="jin-stat">420</span></span>
@@ -500,8 +504,9 @@ export class HudController {
             <span class="scroll-title">军情卷轴 (<span data-el="report-count">0</span>)</span>
             <button type="button" class="scroll-toggle" data-action="toggle-scroll">展卷</button>
           </div>
+          <div class="player-locale" data-el="player-locale">玩家所在：苏子河口—东半岛进军轴</div>
           <div class="report-toast hidden" data-el="report-toast"></div>
-          <div class="objective-strip" data-el="objective">爆发点一：率先锋仰攻东北【界藩山·吉林崖】</div>
+          <div class="objective-strip" data-el="objective">爆发点一：沿进军轴列阵推进，后金前哨尚未压上</div>
           <div class="report-list" data-el="report-list"></div>
         </div>
         <div class="scroll-roller"></div>
@@ -568,7 +573,7 @@ export class HudController {
               <div class="mode-card-meta">东半岛先锋九营（千人 1200 档）vs 后金八旗铁骑主导四波次合围</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>四层步骑协同</strong>：盾屏挡箭、长枪 2.35× 拒马、鸟铳三段击、两翼游骑护肩。</li>
-                <li><strong>四波次动态战局</strong>：仰攻吉林崖、应对狂风沙尘与入夜举火，接应半渡友军。</li>
+                <li><strong>先行军遇袭【玩法改编】</strong>：开局前列推进、后继跟进，再遭东坡前哨突袭；吉林崖仅为远方战报。</li>
                 <li><strong>双线破局抉择</strong>：坚守破围立功，或按 <strong>R 键西渡抚顺关</strong>保存残部。</li>
               </ul>
               <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
@@ -634,6 +639,7 @@ export class HudController {
     this.elReportToast = this.q('[data-el="report-toast"]');
     this.elReportList = this.q('[data-el="report-list"]');
     this.elReportCount = this.q('[data-el="report-count"]');
+    this.elPlayerLocale = this.q('[data-el="player-locale"]');
     this.elMinimapTitle = this.q('[data-el="minimap-title"]');
     this.elMinimapScale = this.q('[data-el="minimap-scale"]');
     this.elLegendMingLabel = this.q('[data-el="legend-ming-label"]');
@@ -1277,6 +1283,13 @@ export class HudController {
 
     this.elStage.textContent = getStageLabel(state);
     this.elObjective.textContent = state.objectiveText;
+    if (state.scenario === 'training') {
+      this.elPlayerLocale.textContent = '玩家所在：辽东演武校场';
+      this.elPlayerLocale.classList.add('training');
+    } else {
+      this.elPlayerLocale.textContent = '玩家所在：苏子河口—东半岛进军轴';
+      this.elPlayerLocale.classList.remove('training');
+    }
     this.elMingStat.textContent = `${state.mingAlive}/${state.mingInitial}`;
     this.elHalfStat.textContent = `${state.halfCrossingAlive}/${state.halfCrossingInitial}`;
     this.elJinStat.textContent = `${state.jinAlive}`;
@@ -1878,9 +1891,12 @@ export class HudController {
       newestReport = rep;
       const item = document.createElement('div');
       item.className = `report-item${rep.urgent ? ' urgent' : ''}`;
+      const theaterLabel =
+        rep.theater === 'distant-jilin' ? '远方吉林崖战报' : '玩家所在';
       item.innerHTML = `
         <div class="report-head">
           <span class="seal-badge ${rep.urgent ? 'filled' : ''}">${rep.tag}</span>
+          <span class="seal-badge ${rep.theater === 'distant-jilin' ? 'ink' : ''}">${theaterLabel}</span>
           <span class="report-time">${formatClock(rep.timeSec)}</span>
         </div>
         <div class="report-title">${rep.title}</div>
@@ -1894,9 +1910,12 @@ export class HudController {
       state.timeSec > 0.5 &&
       this.elReportScroll.classList.contains('collapsed')
     ) {
+      const toastTheater =
+        newestReport.theater === 'distant-jilin' ? '远方吉林崖战报' : '玩家所在';
       this.elReportToast.innerHTML = `
         <div class="report-toast-head">
           <span class="seal-badge ${newestReport.urgent ? 'filled' : ''}">${newestReport.tag}</span>
+          <span class="seal-badge ${newestReport.theater === 'distant-jilin' ? 'ink' : ''}">${toastTheater}</span>
           <span>点击展卷</span>
         </div>
         <div class="report-toast-title">${newestReport.title}</div>

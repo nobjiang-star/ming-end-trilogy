@@ -156,6 +156,8 @@ export interface SquadSnapshot {
   isVanguardPlayer: boolean;
 }
 
+export type DispatchTheater = 'player' | 'distant-jilin';
+
 export interface DispatchReport {
   id: string;
   timeSec: number;
@@ -163,6 +165,8 @@ export interface DispatchReport {
   title: string;
   body: string;
   urgent?: boolean;
+  /** HUD 分层：玩家当前所在 vs 远方吉林崖战报（禁止读成传送） */
+  theater?: DispatchTheater;
 }
 
 export type BattleOutcome =
@@ -229,6 +233,7 @@ export interface SimulationState {
   waveIndex: number;
   battleStage: number; // 2=仰攻吉林崖与二旗惊变, 3=二旗反扑固守, 4=狂风起沙与入夜明兵举火, 5=六旗合围河口死战
   jilinReinforcementTriggered: boolean;
+  openingAmbushTriggered: boolean;
   objectiveText: string;
   windSandIntensity: number; // 0..1 狂风黄沙
   nightTorchIntensity: number; // 0..1 入夜「明兵举火」
@@ -311,6 +316,79 @@ export const WORLD = {
     { startAngle: 0.78, endAngle: 1.82, radius: 27.0 },
   ],
 };
+
+/**
+ * 【玩法改编】第一关开局进军轴：苏子河交汇浅滩 → 东半岛台地。
+ * 只服务先行军 + 后继纵深的开局可读性，不是 1619 年站位复原。
+ */
+const SARHU_OPENING_AXIS_LEN = Math.hypot(
+  WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x,
+  WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z,
+);
+
+export const SARHU_OPENING = {
+  axisX: (WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x) / SARHU_OPENING_AXIS_LEN,
+  axisZ: (WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z) / SARHU_OPENING_AXIS_LEN,
+  perpX: -((WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z) / SARHU_OPENING_AXIS_LEN),
+  perpZ: (WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x) / SARHU_OPENING_AXIS_LEN,
+  facing: Math.atan2(
+    WORLD.vanguardCenter.x - WORLD.suziConfluenceFord.x,
+    WORLD.vanguardCenter.z - WORLD.suziConfluenceFord.z,
+  ),
+  ambushTimeSec: 22,
+  ambushLineT: 62,
+  jilinApproachT: 68,
+  approachHalfWidth: 22,
+  frontShieldT: 50,
+  frontSpearT: 44,
+  rearSpearT: 14,
+  rearFireT: 8,
+  rearCavT: 5,
+} as const;
+
+export function sarhuOpeningPoint(t: number, lateral = 0): Vec2 {
+  const ford = WORLD.suziConfluenceFord;
+  return {
+    x: ford.x + t * SARHU_OPENING.axisX + lateral * SARHU_OPENING.perpX,
+    z: ford.z + t * SARHU_OPENING.axisZ + lateral * SARHU_OPENING.perpZ,
+  };
+}
+
+export function sarhuOpeningT(x: number, z: number): number {
+  return (
+    (x - WORLD.suziConfluenceFord.x) * SARHU_OPENING.axisX +
+    (z - WORLD.suziConfluenceFord.z) * SARHU_OPENING.axisZ
+  );
+}
+
+export function sarhuOpeningLateral(x: number, z: number): number {
+  return (
+    (x - WORLD.suziConfluenceFord.x) * SARHU_OPENING.perpX +
+    (z - WORLD.suziConfluenceFord.z) * SARHU_OPENING.perpZ
+  );
+}
+
+export function isOnVanguardApproach(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
+  const t = sarhuOpeningT(x, z);
+  if (t < -6 || t > 70) return false;
+  return Math.abs(sarhuOpeningLateral(x, z)) <= SARHU_OPENING.approachHalfWidth + 6;
+}
+
+function vanguardApproachBlend(x: number, z: number): number {
+  if (activeScenario === 'training') return 0;
+  const t = sarhuOpeningT(x, z);
+  const lat = Math.abs(sarhuOpeningLateral(x, z));
+  const along = smoothStep(-4, 6, t) * (1 - smoothStep(64, 74, t));
+  const across =
+    1 -
+    smoothStep(
+      SARHU_OPENING.approachHalfWidth,
+      SARHU_OPENING.approachHalfWidth + 10,
+      lat,
+    );
+  return clamp01(along * across);
+}
 
 /**
  * 独立新手训练场「辽东演武校场 · 攻寨教学」（与萨尔浒大战场完全隔离）
@@ -629,11 +707,12 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
   const fushunWestBench = gaussianHill(x, z, -124, 24, 48, 42, 6.2);
 
   // 板块 3：正东两河夹角半岛 · 杜松千人先锋列阵开阔台地 (44, -4)
+  // 加宽加平台地，使先行军能横排展开（不放大整张 360 世界）
   const dxVan = x - WORLD.vanguardCenter.x;
   const dzVan = z - WORLD.vanguardCenter.z;
   const dVanSq = dxVan * dxVan + dzVan * dzVan;
-  const vanguardTerrace = 4.4 * Math.exp(-dVanSq / (2 * 56 * 48));
-  const vanguardFlat = Math.exp(-dVanSq / (2 * 40 * 36));
+  const vanguardTerrace = 4.4 * Math.exp(-dVanSq / (2 * 68 * 56));
+  const vanguardFlat = Math.exp(-dVanSq / (2 * 52 * 44));
 
   // 板块 4：正东夹角半岛东北 · 界藩山吉林崖险要高地 (108, -28) 与可仰攻西南缓坡脊
   const jilinCliffMain = gaussianHill(
@@ -645,7 +724,8 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
     34,
     25.5,
   );
-  const jilinAssaultSpur = gaussianHill(x, z, 82, -16, 26, 22, 10.5);
+  // 突击脊略东移、略降，给台地与后金前哨之间留出开局空地
+  const jilinAssaultSpur = gaussianHill(x, z, 92, -22, 22, 18, 8.0);
   const jilinRearRidge = gaussianHill(x, z, 150, -56, 36, 38, 32);
 
   // 外围辽东群山环抱（浑河北山 / 西北 / 东南赫图阿拉方向）
@@ -694,8 +774,8 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
 
   // 萨尔浒山西南大营顶部平台 (~14.2m)
   landY = lerp(landY, 14.2, sarhuMtnFlat * 0.76);
-  // 杜松先锋半岛列阵台地 (~6.6m)
-  landY = lerp(landY, 6.6, vanguardFlat * 0.64);
+  // 杜松先锋半岛列阵台地 (~6.6m)，加宽加平以便横排展开
+  landY = lerp(landY, 6.6, vanguardFlat * 0.72);
 
   const fordFactor = computeFordBlend(x, z);
 
@@ -735,6 +815,12 @@ function sampleTerrainHeightProcedural(x: number, z: number): number {
       const slopeT = lerp(linT, smoothStep(0, 1, linT), 0.45);
       landY = lerp(bankEdgeY, landY, slopeT);
     }
+  }
+
+  // 浅滩 → 台地进军道局部整平（避开河道，不填河）
+  const approachBlend = vanguardApproachBlend(x, z);
+  if (approachBlend > 0.02 && sampleRiverSignedDist(x, z) > 2.0) {
+    landY = lerp(landY, 6.15, approachBlend * 0.8);
   }
 
   return landY;
@@ -911,9 +997,12 @@ export function sampleSnowMask(x: number, z: number): number {
   }
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 54) {
-    const vanMud = (1 - smoothStep(16, 50, dVan)) * 0.58;
+  if (dVan < 64) {
+    const vanMud = (1 - smoothStep(16, 58, dVan)) * 0.58;
     snow *= 1 - vanMud;
+  }
+  if (isOnVanguardApproach(x, z)) {
+    snow *= 0.42;
   }
 
   if (distToPath(x, z, WORLD.fushunNorthRoad) < 8 || distToPath(x, z, WORLD.fushunSouthRoad) < 8) {
@@ -949,7 +1038,8 @@ export function isInForestZone(x: number, z: number): boolean {
   if (dCamp < WORLD.campRadius + 10) return false;
 
   const dVan = Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z);
-  if (dVan < 42) return false;
+  if (dVan < 56) return false;
+  if (isOnVanguardApproach(x, z)) return false;
 
   const dWagon = Math.hypot(x - WORLD.strandedWagonsCenter.x, z - WORLD.strandedWagonsCenter.z);
   if (dWagon < 22) return false;

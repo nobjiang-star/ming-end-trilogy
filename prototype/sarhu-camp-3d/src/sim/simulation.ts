@@ -20,9 +20,12 @@ import {
 } from '../engine/renderBuffer';
 import {
   TACTICAL_FLAG,
+  SARHU_OPENING,
   TRAINING_WORLD,
   WORLD,
   isCavalryUnit,
+  sarhuOpeningPoint,
+  sarhuOpeningT,
   isInCampZone,
   isInForestZone,
   isInRiverFord,
@@ -55,6 +58,7 @@ import {
   TRAINING_DISPATCHES,
   makeHalfCrossingRescuedDispatch,
   makeSarhuCampFallenDispatch,
+  makeVanguardAmbushDispatch,
 } from '../shared/dispatches';
 import {
   INITIAL_JIN_SQUADS,
@@ -256,12 +260,13 @@ export class BattleSimulation {
   private waveIndex = 1;
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
+  private openingAmbushTriggered = false;
   private obj1Done = false;
   private obj2Done = false;
   private forceWave3 = false;
   private forceWave4 = false;
   private sarhuCampFallen = false;
-  private objectiveText = '目标一：率先锋东仰吉林崖，挫败前哨后金二队或歼敌 35%';
+  private objectiveText = '目标一：沿河口—台地进军轴列阵推进。后金前哨可见，尚未接战';
   private windSandIntensity = 0;
   private nightTorchIntensity = 0;
 
@@ -339,6 +344,7 @@ export class BattleSimulation {
     this.waveIndex = 1;
     this.battleStage = 2;
     this.jilinReinforcementTriggered = false;
+    this.openingAmbushTriggered = false;
     this.obj1Done = false;
     this.obj2Done = false;
     this.forceWave3 = false;
@@ -347,7 +353,7 @@ export class BattleSimulation {
     this.objectiveText =
       this.scenario === 'training'
         ? '练兵列阵：指挥四营方阵击破东侧守军并进占【敌军木寨】旗台'
-        : '目标一：率先锋东仰吉林崖，挫败前哨后金二队或歼敌 35%';
+        : '目标一：沿河口—台地进军轴列阵推进。后金前哨可见，尚未接战';
     this.windSandIntensity = 0;
     this.nightTorchIntensity = 0;
     this.rngState = 16190301;
@@ -880,7 +886,8 @@ export class BattleSimulation {
           if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0) {
             if (
               hypot(sq.centerX - WORLD.jilinCliffCenter.x, sq.centerZ - WORLD.jilinCliffCenter.z) <=
-              50
+                50 &&
+              sarhuOpeningT(sq.centerX, sq.centerZ) >= SARHU_OPENING.jilinApproachT
             ) {
               this.jilinReinforcementTriggered = true;
               break;
@@ -972,14 +979,19 @@ export class BattleSimulation {
     } else if (this.jilinReinforcementTriggered) {
       this.battleStage = 3;
       this.objectiveText = '目标二：正东二旗援军驰上吉林崖！H 守阵拒骑、Z 变阵协同破敌';
+    } else if (this.openingAmbushTriggered) {
+      this.battleStage = 2;
+      this.objectiveText =
+        '目标一：先行军遇袭【玩法改编】！前列展开接敌，击溃前哨 2 队或歼敌 35%';
     } else {
       this.battleStage = 2;
-      this.objectiveText = '目标一：东仰吉林崖，击溃前哨 2 队或歼敌 35%（触发先锋士气振奋）';
+      this.objectiveText = '目标一：沿河口—台地进军轴列阵推进。后金前哨可见，尚未接战';
     }
 
     this.windSandIntensity = smoothStep(750, 840, this.timeSec);
     this.nightTorchIntensity = smoothStep(1140, 1260, this.timeSec);
 
+    this.evaluateOpeningAmbush();
     this.processDispatches();
     this.updateAI(safeDt);
     this.updateSquadNavigationAndEvac(safeDt);
@@ -1201,6 +1213,7 @@ export class BattleSimulation {
       waveIndex: this.waveIndex,
       battleStage: this.battleStage,
       jilinReinforcementTriggered: this.jilinReinforcementTriggered,
+      openingAmbushTriggered: this.openingAmbushTriggered,
       objectiveText: this.objectiveText,
       windSandIntensity: this.windSandIntensity,
       nightTorchIntensity: this.nightTorchIntensity,
@@ -1335,28 +1348,42 @@ export class BattleSimulation {
   }
 
   /**
-   * 萨尔浒东半岛九营先锋四层古法布阵（ADR-042，依据 docs/design/明末1619军阵排布与战法设计方案.md 第 2.1 节）：
-   * 第1线 藤牌刀盾抗箭 → 第2线 长枪跨盾拒骑 → 第3线 火绳鸟铳隔盾三段击 → 第4线 王宣/赵梦麟游骑分护两翼偏后
+   * 萨尔浒九营先锋开局（【玩法改编】先行军 + 后继纵深）：
+   * 前排四营（盾1/2、枪1/2）在台地接触位；后排五营（枪3、铳1/2、骑1/2）沿交汇浅滩→台地进军轴后置 35–70m。
+   * 拉阵下令仍走 ADR-042 四层自动分层；开局不再九营叠在同一坡顶。
    */
   private spawnInitialForces(): void {
-    // 1. 玩家可指挥的东半岛先锋战阵（9 队 = 1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25）
-    // 严格沿东北偏东主向量（1.92 rad ≈ (+0.94, -0.34)）布设四层正交横排：盾(59.6m) → 枪(53.3m) → 铳(44.9m) → 两翼偏后游骑(<=52.3m)
-    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), 60, -10, 1.90, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), 64, 2, 1.94, 'HOLD_FORMATION', 0, true);
+    const face = SARHU_OPENING.facing;
+    const frontShieldT = SARHU_OPENING.frontShieldT;
+    const frontSpearT = SARHU_OPENING.frontSpearT;
+    const p = (t: number, lateral: number) => sarhuOpeningPoint(t, lateral);
 
-    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), 52, -14, 1.88, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), 56, -2, 1.92, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), 60, 10, 1.96, 'HOLD_FORMATION', 0, true);
+    // 1. 玩家可指挥的九营（1,000 @ 1.0 | 501 @ 0.5 | 251 @ 0.25），开局均可立刻下令
+    const shL = p(frontShieldT, -8);
+    const shR = p(frontShieldT, 8);
+    this.createSquad('ming-shield-1', '步营·藤牌刀盾左营', 'ming', 'ming_shield_guard', this.scaledCount(120), shL.x, shL.z, face - 0.04, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-shield-2', '步营·藤牌刀盾右营', 'ming', 'ming_shield_guard', this.scaledCount(120), shR.x, shR.z, face + 0.04, 'HOLD_FORMATION', 0, true);
 
-    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), 46, -5, 1.92, 'HOLD_FORMATION', 0.9, true);
-    this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), 50, 6, 1.94, 'HOLD_FORMATION', 0.9, true);
+    const spL = p(frontSpearT, -7);
+    const spR = p(frontSpearT, 7);
+    this.createSquad('ming-spear-1', '步营·前锋长枪左营', 'ming', 'ming_spearman', this.scaledCount(130), spL.x, spL.z, face - 0.06, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-spear-2', '步营·中坚长枪正营', 'ming', 'ming_spearman', this.scaledCount(130), spR.x, spR.z, face + 0.02, 'HOLD_FORMATION', 0, true);
 
-    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), 48, -21, 1.86, 'HOLD_FORMATION', 0, true);
-    this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), 54, 21, 1.98, 'HOLD_FORMATION', 0, true);
+    const spRear = p(SARHU_OPENING.rearSpearT, 0);
+    const fireL = p(SARHU_OPENING.rearFireT, -9);
+    const fireR = p(SARHU_OPENING.rearFireT, 9);
+    const cavL = p(SARHU_OPENING.rearCavT, -12);
+    const cavR = p(SARHU_OPENING.rearCavT, 12);
+    this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(130), spRear.x, spRear.z, face, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(105), fireL.x, fireL.z, face - 0.02, 'HOLD_FORMATION', 0.9, true);
+    this.createSquad('ming-fire-2', '车营·偏厢火铳右营', 'ming', 'ming_matchlock', this.scaledCount(105), fireR.x, fireR.z, face + 0.04, 'HOLD_FORMATION', 0.9, true);
+    this.createSquad('ming-cav-1', '骑营·王宣宣大精骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavL.x, cavL.z, face - 0.08, 'HOLD_FORMATION', 0, true);
+    this.createSquad('ming-cav-2', '骑营·赵梦麟延绥骑', 'ming', 'ming_cavalry', this.scaledCount(80), cavR.x, cavR.z, face + 0.08, 'HOLD_FORMATION', 0, true);
 
     // 2. 苏子河交汇浅滩半渡友军 & 西南萨尔浒山大营（3 队 = 240 @ 1.0 | 120 @ 0.5）
-    this.createSquad('ming-half-north', '苏子河半渡后继步营', 'ming', 'ming_spearman', this.scaledCount(80), 14, 14, 1.15, 'MOVE', 0, false, 36, -2);
-    this.createSquad('ming-half-south', '河西涉渡车步营', 'ming', 'ming_matchlock', this.scaledCount(80), -18, 16, 1.35, 'MOVE', 0.35, false, 20, 12);
+    // 半渡友军略南让，避免开局镜头再叠成一团
+    this.createSquad('ming-half-north', '苏子河半渡后继步营', 'ming', 'ming_spearman', this.scaledCount(80), 8, 32, 1.15, 'MOVE', 0, false, 16, 36);
+    this.createSquad('ming-half-south', '河西涉渡车步营', 'ming', 'ming_matchlock', this.scaledCount(80), -18, 16, 1.35, 'MOVE', 0.35, false, -4, 28);
     this.createSquad('ming-sarhu-camp', '萨尔浒山南岸大营', 'ming', 'ming_shield_guard', this.scaledCount(80), -34, 102, 2.15, 'HOLD_FORMATION', 0, false);
 
     // 3. 后金八旗初始 7 支大军（ADR-044 方案 A：840 @ 1.0 | 420 @ 0.5；四波次累计 1,840 @ 1.0 | 920 @ 0.5）
@@ -1570,6 +1597,45 @@ export class BattleSimulation {
   }
 
   // ==================== 战报与 AI ====================
+
+  private evaluateOpeningAmbush(): void {
+    if (this.scenario !== 'sarhu' || this.openingAmbushTriggered) return;
+
+    let crossedForwardLine = false;
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (
+        sq.id !== 'ming-shield-1' &&
+        sq.id !== 'ming-shield-2' &&
+        sq.id !== 'ming-spear-1' &&
+        sq.id !== 'ming-spear-2'
+      ) {
+        continue;
+      }
+      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      if (sarhuOpeningT(sq.centerX, sq.centerZ) >= SARHU_OPENING.ambushLineT) {
+        crossedForwardLine = true;
+        break;
+      }
+    }
+
+    if (!crossedForwardLine && this.timeSec < SARHU_OPENING.ambushTimeSec) return;
+
+    this.openingAmbushTriggered = true;
+    this.ai.triggerOpeningAmbush(this.timeSec);
+    const rep = makeVanguardAmbushDispatch(this.timeSec);
+    if (!this.triggeredReportIds.has(rep.id)) {
+      this.triggeredReportIds.add(rep.id);
+      this.triggeredReports.push(rep);
+      const front = sarhuOpeningPoint(SARHU_OPENING.frontShieldT, 0);
+      this.frameEvents.push({
+        type: 'report_added',
+        x: front.x,
+        y: sampleTerrainHeight(front.x, front.z),
+        z: front.z,
+      });
+    }
+  }
 
   private processDispatches(): void {
     const c =
