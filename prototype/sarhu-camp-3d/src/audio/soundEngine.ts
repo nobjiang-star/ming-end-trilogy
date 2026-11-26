@@ -2,6 +2,7 @@ import {
   SOLDIER_FLOAT_STRIDE,
   decodeAlive,
   decodeAnimIndex,
+  decodeFaction,
   type SoldierRenderBuffer,
 } from '../engine/renderBuffer';
 import {
@@ -97,7 +98,118 @@ interface LoopBounds {
   end: number;
 }
 
-const MAX_TRANSIENT_VOICES = 44;
+const MAX_TRANSIENT_VOICES = 72;
+
+type WarcryStyle = 'sha' | 'chongfeng' | 'jin_huha' | 'order' | 'bark' | 'pain';
+
+interface FormantTriple {
+  f1: [number, number, number]; // [startHz, peakHz, endHz]
+  f2: [number, number, number];
+  f3: [number, number, number];
+  q: [number, number, number];
+  g: [number, number, number];
+  fricativeHz: number;
+  fricativeQ: number;
+  fricativeDur: number;
+  fricativeGain: number;
+  raspHz: number;
+  raspGain: number;
+  twoSyllable?: boolean;
+}
+
+const WARCRY_FORMANTS: Record<WarcryStyle, FormantTriple> = {
+  // "杀——！" 猛烈开口战吼 (/sh/ 擦音起头 -> 洪亮开放 /a/ 共振峰)
+  sha: {
+    f1: [700, 840, 610],
+    f2: [1180, 1380, 1060],
+    f3: [2520, 2820, 2380],
+    q: [4.2, 5.6, 7.2],
+    g: [1.0, 0.86, 0.48],
+    fricativeHz: 3150,
+    fricativeQ: 2.2,
+    fricativeDur: 0.068,
+    fricativeGain: 0.42,
+    raspHz: 1550,
+    raspGain: 0.24,
+  },
+  // "冲锋！" 双音节齐吼 (/o/ 短促发力 -> 高昂开放 /a-e/ 冲杀长音)
+  chongfeng: {
+    f1: [520, 810, 640],
+    f2: [940, 1340, 1120],
+    f3: [2420, 2760, 2420],
+    q: [4.4, 5.8, 7.0],
+    g: [1.0, 0.88, 0.5],
+    fricativeHz: 2650,
+    fricativeQ: 2.0,
+    fricativeDur: 0.06,
+    fricativeGain: 0.36,
+    raspHz: 1480,
+    raspGain: 0.26,
+    twoSyllable: true,
+  },
+  // 后金八旗低沉胸腔齐吼 ("Hūha! / Afa!")
+  jin_huha: {
+    f1: [440, 790, 580],
+    f2: [860, 1260, 980],
+    f3: [2280, 2640, 2240],
+    q: [4.0, 5.4, 6.8],
+    g: [1.05, 0.82, 0.44],
+    fricativeHz: 1850,
+    fricativeQ: 1.7,
+    fricativeDur: 0.075,
+    fricativeGain: 0.38,
+    raspHz: 1220,
+    raspGain: 0.32,
+    twoSyllable: true,
+  },
+  // 军令统帅呼喝（威严浑厚）
+  order: {
+    f1: [580, 740, 560],
+    f2: [1100, 1290, 1020],
+    f3: [2460, 2680, 2340],
+    q: [4.6, 5.8, 7.2],
+    g: [1.0, 0.84, 0.45],
+    fricativeHz: 2400,
+    fricativeQ: 2.1,
+    fricativeDur: 0.05,
+    fricativeGain: 0.28,
+    raspHz: 1400,
+    raspGain: 0.2,
+    twoSyllable: true,
+  },
+  // 近战短促搏杀喝喊 ("杀！/喝！/Afa!")
+  bark: {
+    f1: [720, 820, 580],
+    f2: [1220, 1340, 1040],
+    f3: [2560, 2740, 2360],
+    q: [4.0, 5.4, 6.8],
+    g: [1.0, 0.84, 0.46],
+    fricativeHz: 2950,
+    fricativeQ: 2.0,
+    fricativeDur: 0.042,
+    fricativeGain: 0.34,
+    raspHz: 1520,
+    raspGain: 0.28,
+  },
+  // 受击短促闷哼 ("唔！/呃！")
+  pain: {
+    f1: [470, 520, 340],
+    f2: [1040, 960, 780],
+    f3: [2240, 2180, 1980],
+    q: [3.6, 4.8, 6.0],
+    g: [0.95, 0.62, 0.25],
+    fricativeHz: 1350,
+    fricativeQ: 1.4,
+    fricativeDur: 0.032,
+    fricativeGain: 0.24,
+    raspHz: 960,
+    raspGain: 0.28,
+  },
+};
+
+const STEEL_MODAL_FREQS = [1420, 2680, 3920, 5380, 7180] as const;
+const STEEL_MODAL_GAINS = [0.46, 0.38, 0.3, 0.22, 0.14] as const;
+const STEEL_MODAL_DECAYS = [0.22, 0.175, 0.135, 0.095, 0.058] as const;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -128,6 +240,49 @@ function buildBlackPowderCurve(samples = 1024): Float32Array<ArrayBuffer> {
     curve[i] = Math.tanh(x * 3.4) * 0.85 + Math.tanh(x * 8.2) * 0.15;
   }
   return curve;
+}
+
+function buildSteelSaturationCurve(samples = 1024): Float32Array<ArrayBuffer> {
+  const buf = new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT);
+  const curve = new Float32Array(buf);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    // Crisp asymmetrical metallic / vocal overdrive without harsh square clipping
+    curve[i] = Math.tanh(x * 2.3 + x * x * 0.22) * 0.92;
+  }
+  return curve;
+}
+
+function buildBrightNoiseBuffer(ctx: AudioContext, seconds = 2.5): AudioBuffer {
+  const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    // High-energy flat white noise for razor-sharp steel impact cracks, scrapes & vocal aspiration
+    data[i] = Math.random() * 2 - 1;
+  }
+  const fadeSamples = Math.min(1024, Math.floor(len * 0.04));
+  for (let i = 0; i < fadeSamples; i++) {
+    const t = i / fadeSamples;
+    data[i] = data[i] * t + data[len - fadeSamples + i] * (1 - t);
+  }
+  return buffer;
+}
+
+function buildGlottalPeriodicWave(ctx: AudioContext): PeriodicWave | null {
+  if (typeof ctx.createPeriodicWave !== 'function') return null;
+  const harmonics = 26;
+  const real = new Float32Array(harmonics);
+  const imag = new Float32Array(harmonics);
+  // Warm Rosenberg-inspired vocal-fold glottal pulse with shouting harmonic bite (no buzzy sawtooth edge)
+  for (let n = 1; n < harmonics; n++) {
+    const tilt = 1 / Math.pow(n, 1.18);
+    const chestBoost = n <= 4 ? 1.22 : n <= 10 ? 1.0 : 0.82;
+    const openPhase = Math.sin(n * 0.58) * 0.22 + 0.78;
+    imag[n] = -tilt * chestBoost * openPhase;
+    real[n] = tilt * 0.18 * Math.cos(n * 0.45);
+  }
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
 function buildSharedNoiseBuffer(ctx: AudioContext, seconds = 4.0): AudioBuffer {
@@ -222,7 +377,10 @@ export class BattleSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private masterCompressor: DynamicsCompressorNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
   private sfxDryBus: GainNode | null = null;
+  private meleeCompressor: DynamicsCompressorNode | null = null;
+  private meleeSfxBus: GainNode | null = null;
   private valleyReverb: ConvolverNode | null = null;
   private reverbWetBus: GainNode | null = null;
   private bedBus: GainNode | null = null;
@@ -234,7 +392,10 @@ export class BattleSoundEngine {
   private uiBus: GainNode | null = null;
 
   private sharedNoise: AudioBuffer | null = null;
+  private brightNoise: AudioBuffer | null = null;
   private blackPowderCurve: Float32Array<ArrayBuffer> | null = null;
+  private steelCurve: Float32Array<ArrayBuffer> | null = null;
+  private glottalWave: PeriodicWave | null = null;
 
   // Dynamic continuous battlefield beds (zero-GC frame updates)
   private bedsInitialized = false;
@@ -246,6 +407,7 @@ export class BattleSoundEngine {
   private riverFilter: BiquadFilterNode | null = null;
   private meleeBedGain: GainNode | null = null;
   private meleeFilter: BiquadFilterNode | null = null;
+  private meleeHighBedGain: GainNode | null = null;
   private cavBedGain: GainNode | null = null;
   private cavLfoOsc: OscillatorNode | null = null;
   private cavLfoDepth: GainNode | null = null;
@@ -254,6 +416,14 @@ export class BattleSoundEngine {
   private crowdVoiceBedGain: GainNode | null = null;
   private crowdVoiceFilterLo: BiquadFilterNode | null = null;
   private crowdVoiceFilterHi: BiquadFilterNode | null = null;
+
+  // 连续近战刀枪碰撞与动态冲锋战吼调度状态（零 GC 标量）
+  private prevMeleeCount = 0;
+  private nextMeleeBurstMs = 0;
+  private nextMeleeYellMs = 0;
+  private lastFirstContactMs = -100000;
+  private lastChargeSwellMs = -100000;
+  private readonly squadChargeCryLastMs = new Map<string, number>();
 
   // Music + voice sprite state: external Gemini stems / sprites + procedural fallback
   private manifestStarted = false;
@@ -318,14 +488,20 @@ export class BattleSoundEngine {
   public resetTransientVoices(): void {
     this.voiceDirector.reset();
     this.lastPlayed.clear();
+    this.squadChargeCryLastMs.clear();
+    this.prevMeleeCount = 0;
+    this.nextMeleeBurstMs = 0;
+    this.nextMeleeYellMs = 0;
+    this.lastFirstContactMs = -100000;
+    this.lastChargeSwellMs = -100000;
   }
 
   private readonly lastPlayed = new Map<string, number>();
   private readonly minIntervalMs: Record<string, number> = {
-    matchlock_volley: 135,
-    arrow_volley: 140,
-    melee_clash: 150,
-    cavalry_charge: 280,
+    matchlock_volley: 125,
+    arrow_volley: 130,
+    melee_clash: 55,
+    cavalry_charge: 220,
     soldier_down: 130,
     order_changed: 360,
     command_issued: 85,
@@ -446,6 +622,17 @@ export class BattleSoundEngine {
 
     let fordWaders = 0;
     let meleeCount = 0;
+    let meleeWeightSum = 0;
+    let meleeSumX = 0;
+    let meleeSumZ = 0;
+    let meleeSpreadAcc = 0;
+    let mingMeleeW = 0;
+    let jinMeleeW = 0;
+    let chargeWeightSum = 0;
+    let chargeSumX = 0;
+    let chargeSumZ = 0;
+    let mingChargeW = 0;
+    let jinChargeW = 0;
     let crowdVoiceWeight = 0;
     if (renderBuffer) {
       const floats = renderBuffer.floats;
@@ -456,19 +643,33 @@ export class BattleSoundEngine {
         const fBase = i * SOLDIER_FLOAT_STRIDE;
         const sx = floats[fBase];
         const sz = floats[fBase + 2];
-        const dSq =
-          (sx - this.listenerX) * (sx - this.listenerX) +
-          (sz - this.listenerZ) * (sz - this.listenerZ);
-        if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
+        const dx = sx - this.listenerX;
+        const dz = sz - this.listenerZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 13225) continue; // > 115m 以外单兵不计入本地混战音床
         const dist = Math.sqrt(dSq);
-        const w = 1 - dist / 80;
+        const w = 1 - dist / 115;
         const animIdx = decodeAnimIndex(fl);
-        if (animIdx === 3) meleeCount += w;
-        if (dist <= 60 && (animIdx === 3 || animIdx === 5 || animIdx === 7 || animIdx === 10)) {
-          crowdVoiceWeight += 1 - dist / 60;
+        if (animIdx === 3) {
+          meleeCount += w;
+          meleeWeightSum += w;
+          meleeSumX += sx * w;
+          meleeSumZ += sz * w;
+          meleeSpreadAcc += (Math.abs(dx) + Math.abs(dz)) * 0.14 * w;
+          if (decodeFaction(fl) === 'ming') mingMeleeW += w;
+          else jinMeleeW += w;
+        } else if (animIdx === 7) {
+          chargeWeightSum += w;
+          chargeSumX += sx * w;
+          chargeSumZ += sz * w;
+          if (decodeFaction(fl) === 'ming') mingChargeW += w;
+          else jinChargeW += w;
         }
-        if ((animIdx === 1 || animIdx === 7 || animIdx === 8) && isInRiverFord(sx, sz)) {
-          fordWaders += w;
+        if (dist <= 75 && (animIdx === 3 || animIdx === 5 || animIdx === 7 || animIdx === 10)) {
+          crowdVoiceWeight += 1 - dist / 75;
+        }
+        if (dist <= 80 && (animIdx === 1 || animIdx === 7 || animIdx === 8) && isInRiverFord(sx, sz)) {
+          fordWaders += 1 - dist / 80;
         }
       }
     } else if (state.soldiers) {
@@ -476,30 +677,47 @@ export class BattleSoundEngine {
       for (let i = 0; i < soldiers.length; i++) {
         const s = soldiers[i];
         if (!s.alive) continue;
-        const dSq =
-          (s.x - this.listenerX) * (s.x - this.listenerX) +
-          (s.z - this.listenerZ) * (s.z - this.listenerZ);
-        if (dSq > 6400) continue; // > 80m 以外单兵不计入本地混战音床
+        const dx = s.x - this.listenerX;
+        const dz = s.z - this.listenerZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 13225) continue; // > 115m 以外单兵不计入本地混战音床
         const dist = Math.sqrt(dSq);
-        const w = 1 - dist / 80;
-        if (s.inMelee) meleeCount += w;
-        if (dist <= 60 && (s.inMelee || s.speedRatio > 0.4)) {
-          crowdVoiceWeight += 1 - dist / 60;
+        const w = 1 - dist / 115;
+        if (s.inMelee) {
+          meleeCount += w;
+          meleeWeightSum += w;
+          meleeSumX += s.x * w;
+          meleeSumZ += s.z * w;
+          meleeSpreadAcc += (Math.abs(dx) + Math.abs(dz)) * 0.14 * w;
+          if (s.faction === 'ming') mingMeleeW += w;
+          else jinMeleeW += w;
+        } else if (s.anim === 'charge') {
+          chargeWeightSum += w;
+          chargeSumX += s.x * w;
+          chargeSumZ += s.z * w;
+          if (s.faction === 'ming') mingChargeW += w;
+          else jinChargeW += w;
         }
-        if (s.inFord && s.speedRatio > 0.15) fordWaders += w;
+        if (dist <= 75 && (s.inMelee || s.speedRatio > 0.4)) {
+          crowdVoiceWeight += 1 - dist / 75;
+        }
+        if (dist <= 80 && s.inFord && s.speedRatio > 0.15) fordWaders += 1 - dist / 80;
       }
     }
 
     let cavMoveWeight = 0;
     let cavFastSpeed = false;
     let infMarchWeight = 0;
+    const nowMs = performance.now();
     const squads = state.squads;
+    let bestChargeSqIdx = -1;
+    let bestChargeSqScore = 0;
     for (let i = 0; i < squads.length; i++) {
       const sq = squads[i];
       if (sq.evacuated || sq.aliveCount <= 0) continue;
       const dist = Math.hypot(sq.centerX - this.listenerX, sq.centerZ - this.listenerZ);
-      if (dist > 95) continue;
-      const prox = (1 - dist / 95) * clamp(sq.aliveCount / 28, 0.25, 1.15);
+      if (dist > 115) continue;
+      const prox = (1 - dist / 115) * clamp(sq.aliveCount / 28, 0.25, 1.15);
       const moving =
         sq.command === 'MOVE' ||
         sq.command === 'ATTACK' ||
@@ -511,6 +729,31 @@ export class BattleSoundEngine {
           if (sq.command === 'CHARGE') cavFastSpeed = true;
         } else {
           infMarchWeight += prox;
+        }
+      }
+      // 检测冲锋/临阵接战逼近方阵，触发动态齐吼战歌
+      if (!paused && !this.muted && dist <= 105 && (sq.command === 'CHARGE' || sq.command === 'ATTACK')) {
+        const lastSqCry = this.squadChargeCryLastMs.get(sq.id) ?? -100000;
+        if (nowMs - lastSqCry >= 6800) {
+          let isApproachingClash = sq.command === 'CHARGE';
+          if (!isApproachingClash && sq.command === 'ATTACK') {
+            for (let j = 0; j < squads.length; j++) {
+              const other = squads[j];
+              if (other.faction === sq.faction || other.evacuated || other.aliveCount <= 0) continue;
+              const dEnemy = Math.hypot(sq.centerX - other.centerX, sq.centerZ - other.centerZ);
+              if (dEnemy <= 46) {
+                isApproachingClash = true;
+                break;
+              }
+            }
+          }
+          if (isApproachingClash) {
+            const score = (1 - dist / 110) * (sq.command === 'CHARGE' ? 1.45 : 1.0);
+            if (score > bestChargeSqScore) {
+              bestChargeSqScore = score;
+              bestChargeSqIdx = i;
+            }
+          }
         }
       }
     }
@@ -529,19 +772,26 @@ export class BattleSoundEngine {
     }
 
     if (this.meleeBedGain && this.meleeFilter) {
-      const meleeIntensity = paused ? 0 : clamp(meleeCount / 26, 0, 1);
+      const meleeIntensity = paused ? 0 : clamp(meleeCount / 22, 0, 1);
       this.meleeBedGain.gain.setTargetAtTime(
-        Math.max(0.0001, meleeIntensity * 0.13 * (0.45 + 0.55 * zoomFactor)),
+        Math.max(0.0001, meleeIntensity * 0.12 * (0.48 + 0.52 * zoomFactor)),
         now,
-        0.18,
+        0.16,
       );
-      this.meleeFilter.frequency.setTargetAtTime(750 + meleeIntensity * 950, now, 0.2);
+      this.meleeFilter.frequency.setTargetAtTime(480 + meleeIntensity * 520, now, 0.18);
+      if (this.meleeHighBedGain) {
+        this.meleeHighBedGain.gain.setTargetAtTime(
+          Math.max(0.0001, meleeIntensity * 0.055 * (0.45 + 0.55 * zoomFactor)),
+          now,
+          0.16,
+        );
+      }
     }
 
     if (this.cavBedGain && this.cavLfoOsc && this.cavLfoDepth) {
-      const cavLevel = paused ? 0 : clamp(cavMoveWeight * 0.052, 0, 0.13) * zoomFactor;
+      const cavLevel = paused ? 0 : clamp(cavMoveWeight * 0.055, 0, 0.14) * zoomFactor;
       this.cavBedGain.gain.setTargetAtTime(Math.max(0.0001, cavLevel), now, 0.16);
-      this.cavLfoOsc.frequency.setTargetAtTime(cavFastSpeed ? 6.4 : 4.5, now, 0.2);
+      this.cavLfoOsc.frequency.setTargetAtTime(cavFastSpeed ? 6.6 : 4.5, now, 0.2);
       this.cavLfoDepth.gain.setTargetAtTime(cavLevel * 0.65, now, 0.16);
     }
 
@@ -551,26 +801,62 @@ export class BattleSoundEngine {
       this.marchLfoOsc.frequency.setTargetAtTime(1.85, now, 0.2);
     }
 
-    // 6. 第六层连续动态人声嘈杂与远景喊杀噪床（0 人静音 -48dB -> 180+ 人混战 ~-15dB）
+    // 6. 第六层连续动态人声嘈杂与远景喊杀噪床（0 人静音 -> 150+ 人混战）
     if (this.crowdVoiceBedGain && this.crowdVoiceFilterLo && this.crowdVoiceFilterHi) {
-      const crowdNorm = paused ? 0 : clamp(crowdVoiceWeight / 180, 0, 1);
+      const crowdNorm = paused ? 0 : clamp(crowdVoiceWeight / 150, 0, 1);
       const targetCrowd =
-        crowdNorm <= 0.01 ? 0.0001 : (0.004 + crowdNorm * 0.145) * (0.55 + 0.45 * zoomFactor);
-      this.crowdVoiceBedGain.gain.setTargetAtTime(clamp(targetCrowd, 0.0001, 0.16), now, 0.24);
-      this.crowdVoiceFilterLo.frequency.setTargetAtTime(340 + crowdNorm * 140, now, 0.25);
-      this.crowdVoiceFilterHi.frequency.setTargetAtTime(820 + crowdNorm * 380, now, 0.25);
+        crowdNorm <= 0.01 ? 0.0001 : (0.006 + crowdNorm * 0.165) * (0.55 + 0.45 * zoomFactor);
+      this.crowdVoiceBedGain.gain.setTargetAtTime(clamp(targetCrowd, 0.0001, 0.18), now, 0.22);
+      this.crowdVoiceFilterLo.frequency.setTargetAtTime(360 + crowdNorm * 160, now, 0.24);
+      this.crowdVoiceFilterHi.frequency.setTargetAtTime(900 + crowdNorm * 420, now, 0.24);
     }
 
-    // L3 近景随机单兵散喊与受击痛呼抽样（零额外 Worker 通信）
-    if (renderBuffer && !this.muted && this.ctx.state === 'running') {
-      this.voiceDirector.sampleCloseBarks(
-        renderBuffer,
-        state.squads,
-        this.listenerX,
-        this.listenerZ,
-        performance.now(),
-        paused,
-      );
+    // 7. 接阵动态钢刃碰撞、矛杆盾击与厮杀齐吼连续爆发引擎
+    if (!paused && !this.muted && this.ctx.state === 'running') {
+      if (meleeWeightSum > 0.22) {
+        const mx = meleeSumX / meleeWeightSum;
+        const mz = meleeSumZ / meleeWeightSum;
+        const spread = clamp(meleeSpreadAcc / meleeWeightSum + 5, 5, 22);
+        const dominantMeleeFaction: Faction = mingMeleeW >= jinMeleeW ? 'ming' : 'laterjin';
+        this.tickContinuousMeleeCombat(
+          meleeCount,
+          mx,
+          mz,
+          spread,
+          dominantMeleeFaction,
+          zoomFactor,
+          nowMs,
+        );
+      }
+      this.prevMeleeCount = meleeCount;
+
+      // 8. 冲锋/逼近接战动态齐吼浪涌
+      if (bestChargeSqIdx >= 0 && nowMs - this.lastChargeSwellMs >= 2500) {
+        const csq = squads[bestChargeSqIdx];
+        this.squadChargeCryLastMs.set(csq.id, nowMs);
+        this.lastChargeSwellMs = nowMs;
+        this.triggerDynamicChargeCry(csq.centerX, csq.centerZ, csq.faction, csq.command === 'CHARGE');
+      } else if (chargeWeightSum >= 4.0 && nowMs - this.lastChargeSwellMs >= 3000) {
+        const cx = chargeSumX / chargeWeightSum;
+        const cz = chargeSumZ / chargeWeightSum;
+        const fac: Faction = mingChargeW >= jinChargeW ? 'ming' : 'laterjin';
+        this.lastChargeSwellMs = nowMs;
+        this.triggerDynamicChargeCry(cx, cz, fac, true);
+      }
+
+      // L3 近景随机单兵散喊与受击痛呼抽样（零额外 Worker 通信）
+      if (renderBuffer) {
+        this.voiceDirector.sampleCloseBarks(
+          renderBuffer,
+          state.squads,
+          this.listenerX,
+          this.listenerZ,
+          nowMs,
+          paused,
+        );
+      }
+    } else {
+      this.prevMeleeCount = 0;
     }
   }
 
@@ -639,6 +925,9 @@ export class BattleSoundEngine {
 
     // 2. 厚重青铜战锣余韵（入混响）
     this.playBronzeGong(now + 0.46, 0.32, 196);
+
+    // 3. 三军齐吼出战呐喊（入辽东山谷混响）
+    this.playChoralWarcry(this.listenerX, this.listenerZ, 'ming', 'chongfeng', 8, 0.72, 0.42);
   }
 
   /** 军令点将/选兵轻量清脆木牌甲片反馈 */
@@ -926,6 +1215,9 @@ export class BattleSoundEngine {
     }
 
     this.masterCompressor?.disconnect();
+    this.masterLimiter?.disconnect();
+    this.meleeCompressor?.disconnect();
+    this.meleeSfxBus?.disconnect();
     this.voiceCompressor?.disconnect();
     this.voiceBus?.disconnect();
     this.reverbWetBus?.disconnect();
@@ -933,7 +1225,10 @@ export class BattleSoundEngine {
     this.bedDuckGain?.disconnect();
     this.masterGain = null;
     this.masterCompressor = null;
+    this.masterLimiter = null;
     this.sfxDryBus = null;
+    this.meleeCompressor = null;
+    this.meleeSfxBus = null;
     this.valleyReverb = null;
     this.reverbWetBus = null;
     this.bedBus = null;
@@ -942,10 +1237,14 @@ export class BattleSoundEngine {
     this.musicDuckGain = null;
     this.voiceCompressor = null;
     this.voiceBus = null;
+    this.meleeHighBedGain = null;
     this.crowdVoiceBedGain = null;
     this.crowdVoiceFilterLo = null;
     this.crowdVoiceFilterHi = null;
     this.uiBus = null;
+    this.brightNoise = null;
+    this.glottalWave = null;
+    this.steelCurve = null;
     this.bedsInitialized = false;
   }
 
@@ -961,14 +1260,23 @@ export class BattleSoundEngine {
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
-    // 总控母线 -> 防爆音压限器 -> 输出
+    // 总控母线 -> 动态压缩 -> 砖墙防削波限幅器 -> 输出（7000人混战零爆音）
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -2.0;
+    limiter.knee.value = 1.5;
+    limiter.ratio.value = 20.0;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.08;
+    limiter.connect(ctx.destination);
+    this.masterLimiter = limiter;
+
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
-    comp.knee.value = 16;
-    comp.ratio.value = 4.2;
-    comp.attack.value = 0.004;
-    comp.release.value = 0.22;
-    comp.connect(ctx.destination);
+    comp.knee.value = 14;
+    comp.ratio.value = 4.6;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.2;
+    comp.connect(limiter);
     this.masterCompressor = comp;
 
     const master = ctx.createGain();
@@ -981,17 +1289,32 @@ export class BattleSoundEngine {
     sfxDry.connect(master);
     this.sfxDryBus = sfxDry;
 
-    // 2.2s 辽东寒谷卷积混响母线（带高低切防低频浑浊）
+    // 独立近战金铁子母线（带瞬态压限，保刀枪清脆不糊不炸）
+    const meleeComp = ctx.createDynamicsCompressor();
+    meleeComp.threshold.value = -15;
+    meleeComp.knee.value = 10;
+    meleeComp.ratio.value = 4.2;
+    meleeComp.attack.value = 0.002;
+    meleeComp.release.value = 0.13;
+    meleeComp.connect(sfxDry);
+    this.meleeCompressor = meleeComp;
+
+    const meleeBus = ctx.createGain();
+    meleeBus.gain.value = 0.98;
+    meleeBus.connect(meleeComp);
+    this.meleeSfxBus = meleeBus;
+
+    // 2.2s 辽东寒谷卷积混响母线（带高低切防低频浑浊，同时保留战吼与金铁回声）
     const reverb = ctx.createConvolver();
     reverb.buffer = buildValleyImpulseBuffer(ctx, 2.2);
     const revHp = ctx.createBiquadFilter();
     revHp.type = 'highpass';
-    revHp.frequency.value = 95;
+    revHp.frequency.value = 105;
     const revLp = ctx.createBiquadFilter();
     revLp.type = 'lowpass';
-    revLp.frequency.value = 2650;
+    revLp.frequency.value = 3400;
     const revWet = ctx.createGain();
-    revWet.gain.value = 0.34;
+    revWet.gain.value = 0.38;
     reverb.connect(revHp);
     revHp.connect(revLp);
     revLp.connect(revWet);
@@ -1005,12 +1328,12 @@ export class BattleSoundEngine {
     this.bedDuckGain = bedDuck;
 
     const bedBus = ctx.createGain();
-    bedBus.gain.value = 0.92;
+    bedBus.gain.value = 0.9;
     bedBus.connect(bedDuck);
     this.bedBus = bedBus;
 
     const musicBus = ctx.createGain();
-    musicBus.gain.value = 0.36;
+    musicBus.gain.value = 0.34;
     musicBus.connect(master);
     this.musicBus = musicBus;
 
@@ -1019,18 +1342,18 @@ export class BattleSoundEngine {
     musicDuck.connect(musicBus);
     this.musicDuckGain = musicDuck;
 
-    // 独立 voiceBus -> 语音专用压限器 -> masterGain（保障三层军令/齐吼/散喊动态不爆）
+    // 独立 voiceBus -> 语音专用压限器 -> masterGain（保障三层军令/齐吼/散喊宏亮且不削波）
     const voiceBus = ctx.createGain();
-    voiceBus.gain.value = 0.92;
+    voiceBus.gain.value = 1.06;
     voiceBus.connect(master);
     this.voiceBus = voiceBus;
 
     const voiceComp = ctx.createDynamicsCompressor();
-    voiceComp.threshold.value = -12;
-    voiceComp.knee.value = 14;
-    voiceComp.ratio.value = 4.5;
-    voiceComp.attack.value = 0.005;
-    voiceComp.release.value = 0.18;
+    voiceComp.threshold.value = -11;
+    voiceComp.knee.value = 10;
+    voiceComp.ratio.value = 4.0;
+    voiceComp.attack.value = 0.004;
+    voiceComp.release.value = 0.16;
     voiceComp.connect(voiceBus);
     this.voiceCompressor = voiceComp;
 
@@ -1040,7 +1363,10 @@ export class BattleSoundEngine {
     this.uiBus = uiBus;
 
     this.sharedNoise = buildSharedNoiseBuffer(ctx, 4.0);
+    this.brightNoise = buildBrightNoiseBuffer(ctx, 2.5);
     this.blackPowderCurve = buildBlackPowderCurve(1024);
+    this.steelCurve = buildSteelSaturationCurve(1024);
+    this.glottalWave = buildGlottalPeriodicWave(ctx);
 
     return ctx;
   }
@@ -1197,15 +1523,15 @@ export class BattleSoundEngine {
     this.riverFilter = riverBp;
     this.riverGain = riverG;
 
-    // 3. 近战厮杀声潮与兵刃交错远景音床
+    // 3. 近战厮杀声潮与兵刃交错远景双频音床（中低肉搏涌动 + 高频远景金铁微鸣）
     const meleeSrc = ctx.createBufferSource();
     meleeSrc.buffer = this.sharedNoise;
     meleeSrc.loop = true;
     meleeSrc.loopStart = 2.1;
     const meleeBp = ctx.createBiquadFilter();
     meleeBp.type = 'bandpass';
-    meleeBp.frequency.setValueAtTime(920, now);
-    meleeBp.Q.value = 1.4;
+    meleeBp.frequency.setValueAtTime(560, now);
+    meleeBp.Q.value = 1.2;
     const meleeG = ctx.createGain();
     meleeG.gain.setValueAtTime(0.0001, now);
     meleeSrc.connect(meleeBp);
@@ -1215,6 +1541,24 @@ export class BattleSoundEngine {
     meleeSrc.start(now);
     this.meleeFilter = meleeBp;
     this.meleeBedGain = meleeG;
+
+    if (this.brightNoise) {
+      const meleeHiSrc = ctx.createBufferSource();
+      meleeHiSrc.buffer = this.brightNoise;
+      meleeHiSrc.loop = true;
+      const meleeHiBp = ctx.createBiquadFilter();
+      meleeHiBp.type = 'bandpass';
+      meleeHiBp.frequency.setValueAtTime(2850, now);
+      meleeHiBp.Q.value = 2.4;
+      const meleeHiG = ctx.createGain();
+      meleeHiG.gain.setValueAtTime(0.0001, now);
+      meleeHiSrc.connect(meleeHiBp);
+      meleeHiBp.connect(meleeHiG);
+      meleeHiG.connect(this.bedBus);
+      if (this.valleyReverb) meleeHiG.connect(this.valleyReverb);
+      meleeHiSrc.start(now);
+      this.meleeHighBedGain = meleeHiG;
+    }
 
     // 4. 骑兵奔雷蹄声连续调制音床
     const cavSrc = ctx.createBufferSource();
@@ -1556,13 +1900,13 @@ export class BattleSoundEngine {
             ? 0.15 + midFrac * 0.33
             : 0.48 + farFrac * 0.14;
 
-    const baseLayerGain = req.layer === 1 ? 0.42 : req.layer === 2 ? 0.34 : 0.24;
+    const baseLayerGain = req.layer === 1 ? 0.56 : req.layer === 2 ? 0.44 : 0.34;
     const distAtten =
       req.layer === 1
         ? 1.0
         : req.layer === 3
-          ? Math.pow(Math.max(0, 1 - dist / 46), 1.35)
-          : Math.pow(Math.max(0, 1 - dist / 150), 1.3);
+          ? Math.pow(Math.max(0, 1 - dist / 46), 1.25)
+          : Math.pow(Math.max(0, 1 - dist / 155), 1.2);
     const amp = baseLayerGain * req.gainScale * distAtten;
     if (amp < 0.01) return;
 
@@ -1612,7 +1956,7 @@ export class BattleSoundEngine {
       }
     }
 
-    // 零 404 程序化拟声兜底：严格不合成机器人腔调假词音素，仅模拟胸腔气浪与军喊质感
+    // 零外部依赖多声部共振峰人声战吼合成（F1/F2/F3 三路平行声道滤波 + 声门脉动 + 气浪擦音）
     this.playProceduralVoiceFallback(req, lp, [lp, panner, dryG, wetG], startAt);
   }
 
@@ -1634,101 +1978,524 @@ export class BattleSoundEngine {
       return;
     }
 
-    const isPain = req.clipKey === 'pain_grunt';
-    const isBark = req.clipKey === 'melee_bark';
     const isJin = req.faction === 'laterjin';
     const rate = req.playbackRate;
+    const style: WarcryStyle =
+      req.clipKey === 'pain_grunt'
+        ? 'pain'
+        : req.clipKey === 'melee_bark'
+          ? 'bark'
+          : req.clipKey === 'charge_shout'
+            ? isJin
+              ? 'jin_huha'
+              : req.variantIdx % 2 === 0
+                ? 'sha'
+                : 'chongfeng'
+            : req.clipKey === 'saber_charge' || req.clipKey === 'surround'
+              ? 'jin_huha'
+              : 'order';
 
-    if (isPain || isBark) {
-      const dur = (isPain ? 0.14 : 0.21) / rate;
-      const thump = ctx.createOscillator();
-      thump.type = 'triangle';
-      const baseF = (isPain ? 112 : isJin ? 132 : 148) * rate;
-      thump.frequency.setValueAtTime(baseF, startAt);
-      thump.frequency.exponentialRampToValueAtTime(baseF * 0.46, startAt + dur);
-      const tg = ctx.createGain();
-      tg.gain.setValueAtTime(0.001, startAt);
-      tg.gain.linearRampToValueAtTime(isPain ? 0.34 : 0.42, startAt + 0.012);
-      tg.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
-      thump.connect(tg);
-      tg.connect(dest);
+    const voiceCount =
+      style === 'pain'
+        ? 1
+        : style === 'bark'
+          ? 2
+          : req.layer === 1
+            ? 5
+            : req.layer === 2
+              ? 4
+              : 2;
 
-      const exhale = ctx.createBufferSource();
-      exhale.buffer = this.sharedNoise;
-      exhale.playbackRate.setValueAtTime(rate, startAt);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime((isPain ? 420 : isJin ? 640 : 720) * rate, startAt);
-      bp.Q.value = isPain ? 1.8 : 2.3;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.001, startAt);
-      ng.gain.linearRampToValueAtTime(isPain ? 0.3 : 0.38, startAt + 0.018);
-      ng.gain.exponentialRampToValueAtTime(0.0008, startAt + dur + 0.03);
-      exhale.connect(bp);
-      bp.connect(ng);
-      ng.connect(dest);
+    const baseDur =
+      style === 'pain'
+        ? 0.21
+        : style === 'bark'
+          ? 0.31
+          : clamp(req.durationSec * 0.85, 0.56, 0.92);
 
-      exhale.start(startAt, (req.variantIdx * 0.55) % 2.5);
-      exhale.stop(startAt + dur + 0.04);
-      this.trackVoiceCleanup(
-        thump,
-        [thump, tg, exhale, bp, ng, ...chainNodes],
-        startAt,
-        startAt + dur + 0.05,
-      );
+    this.spawnFormantSubChoir(
+      dest,
+      chainNodes,
+      startAt,
+      req.faction,
+      style,
+      voiceCount,
+      baseDur / clamp(rate, 0.85, 1.15),
+      rate,
+      style === 'pain' ? 0.85 : style === 'bark' ? 0.98 : 1.05,
+      1.0,
+      req.layer === 3 ? 0.035 : 0.12,
+    );
+  }
+
+  /**
+   * 宏大多声部战吼合唱合成器（6–10 声部错峰 0–180ms 跨左右立体声铺开 + 三路 F1/F2/F3 共振峰 + 寒谷混响）
+   */
+  private playChoralWarcry(
+    worldX: number,
+    worldZ: number,
+    faction: Faction,
+    style: WarcryStyle,
+    totalVoices = 8,
+    gainScale = 0.85,
+    delaySec = 0,
+  ): void {
+    const ctx = this.ctx;
+    if (
+      this.disposed ||
+      this.muted ||
+      !ctx ||
+      ctx.state !== 'running' ||
+      !this.voiceCompressor ||
+      !this.sharedNoise
+    ) {
       return;
     }
 
-    // L1 军令 / L2 方阵齐喊：胸腔共鸣低频号气 + 节拍性呼喝气浪（非机械合成器人声）
-    const syllables = req.layer === 1 ? 2 : 1;
-    const totalDur = Math.min(0.65, req.durationSec * 0.55);
-    const chest = ctx.createOscillator();
-    chest.type = 'sawtooth';
-    const rootHz = (isJin ? 114 : 126) * rate;
-    chest.frequency.setValueAtTime(rootHz * 0.96, startAt);
-    chest.frequency.linearRampToValueAtTime(rootHz * 1.12, startAt + totalDur * 0.35);
-    chest.frequency.exponentialRampToValueAtTime(rootHz * 0.78, startAt + totalDur);
+    const dx = worldX - this.listenerX;
+    const dz = worldZ - this.listenerZ;
+    const horizDist = Math.hypot(dx, dz);
+    const effDist = Math.hypot(horizDist, this.listenerCamDist * 0.22);
+    if (effDist > 215) return;
 
+    const norm = Math.max(0, 1 - effDist / 215);
+    const atten = Math.pow(norm, 1.28) * gainScale;
+    if (atten < 0.02) return;
+
+    const now = ctx.currentTime + Math.max(0, delaySec);
+    const rightProj = dx * Math.cos(this.listenerYaw) - dz * Math.sin(this.listenerYaw);
+    const panScale = Math.max(24, this.listenerCamDist * 0.6);
+    const spatialWeight = clamp(horizDist / 10, 0.22, 1.0);
+    const centerPan = clamp((rightProj / panScale) * spatialWeight, -0.78, 0.78);
+
+    const cutoffHz = clamp(12800 - (effDist / 185) * 9400, 2200, 12800);
+    const wetRatio = clamp(0.32 + (effDist / 165) * 0.3, 0.3, 0.62);
+
+    const clampedVoices = clamp(Math.round(totalVoices), 1, 10);
+    const subChoirCount = clampedVoices >= 6 ? 3 : clampedVoices >= 3 ? 2 : 1;
+    const panOffsets =
+      subChoirCount === 3 ? [-0.36, 0.0, 0.36] : subChoirCount === 2 ? [-0.24, 0.24] : [0.0];
+    const formantShifts =
+      subChoirCount === 3 ? [0.95, 1.0, 1.06] : subChoirCount === 2 ? [0.96, 1.04] : [1.0];
+    const subDelays =
+      subChoirCount === 3 ? [0, 0.048, 0.095] : subChoirCount === 2 ? [0, 0.055] : [0];
+
+    const baseDur =
+      style === 'chongfeng' || style === 'jin_huha'
+        ? 0.92
+        : style === 'sha'
+          ? 0.86
+          : style === 'bark'
+            ? 0.36
+            : 0.72;
+
+    for (let c = 0; c < subChoirCount; c++) {
+      const voicesInGroup = Math.max(
+        1,
+        Math.floor(clampedVoices / subChoirCount) + (c < clampedVoices % subChoirCount ? 1 : 0),
+      );
+      const tStart = now + subDelays[c] + Math.random() * 0.022;
+      const pan = clamp(centerPan + panOffsets[c], -0.94, 0.94);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(cutoffHz, tStart);
+
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(pan, tStart);
+
+      const dryG = ctx.createGain();
+      const subAmp = (atten * 0.56) / Math.sqrt(subChoirCount);
+      dryG.gain.setValueAtTime(subAmp, tStart);
+
+      const wetG = ctx.createGain();
+      wetG.gain.setValueAtTime(subAmp * wetRatio, tStart);
+
+      lp.connect(panner);
+      panner.connect(dryG);
+      dryG.connect(this.voiceCompressor);
+      if (this.valleyReverb) {
+        panner.connect(wetG);
+        wetG.connect(this.valleyReverb);
+      }
+
+      this.spawnFormantSubChoir(
+        lp,
+        [lp, panner, dryG, wetG],
+        tStart,
+        faction,
+        style,
+        voicesInGroup,
+        baseDur * jitter(0.08),
+        jitter(0.045),
+        1.0,
+        formantShifts[c],
+        0.085,
+      );
+    }
+  }
+
+  /**
+   * 单个立体声子声部：多路失谐声门振荡器（带抑扬音高曲线与轻颤音）+ 气声/擦音噪声
+   * 汇入三路平行声道共振峰滤波（F1/F2/F3）并统一回收全部 Web Audio 节点。
+   */
+  private spawnFormantSubChoir(
+    dest: AudioNode,
+    chainNodes: AudioNode[],
+    startAt: number,
+    faction: Faction,
+    style: WarcryStyle,
+    voiceCount: number,
+    durationSec: number,
+    pitchScale: number,
+    gainScale: number,
+    formantShift: number,
+    maxStaggerSec: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const spec = WARCRY_FORMANTS[style];
+    const isJin = faction === 'laterjin';
+    const dur = Math.max(0.16, durationSec);
+    const maxOffset = voiceCount > 1 ? Math.max(0.02, maxStaggerSec) : 0;
+    const tailEnd = startAt + maxOffset + dur + 0.08;
+
+    const nodes: AudioNode[] = [...chainNodes];
+
+    // 声源总汇 -> 轻微胸腔饱和 -> 三路平行 F1/F2/F3 共振峰滤波器
+    const vocalMix = ctx.createGain();
+    vocalMix.gain.setValueAtTime(1.0, startAt);
+    nodes.push(vocalMix);
+
+    let formantIn: AudioNode = vocalMix;
+    if (this.steelCurve && style !== 'pain') {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.steelCurve;
+      shaper.oversample = 'none';
+      vocalMix.connect(shaper);
+      nodes.push(shaper);
+      formantIn = shaper;
+    }
+
+    const formantOut = ctx.createGain();
+    formantOut.gain.setValueAtTime(gainScale, startAt);
+    formantOut.connect(dest);
+    nodes.push(formantOut);
+
+    // 三路平行声道共振峰（F1 胸腔开口 / F2 元音色彩 / F3 嘶喊穿透峰）
+    const fTracks: readonly [readonly [number, number, number], number, number][] = [
+      [spec.f1, spec.q[0], spec.g[0]],
+      [spec.f2, spec.q[1], spec.g[1]],
+      [spec.f3, spec.q[2], spec.g[2]],
+    ];
+    const factionShift = isJin ? 0.91 : 1.02;
+    const peakTime = startAt + maxOffset * 0.45 + dur * (spec.twoSyllable ? 0.42 : 0.28);
+    const endTime = startAt + maxOffset + dur;
+
+    for (let f = 0; f < 3; f++) {
+      const [freqs, qVal, bandGain] = fTracks[f];
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const sHz = clamp(freqs[0] * formantShift * factionShift, 180, 4800);
+      const pHz = clamp(freqs[1] * formantShift * factionShift, 220, 5200);
+      const eHz = clamp(freqs[2] * formantShift * factionShift, 180, 4600);
+      bp.frequency.setValueAtTime(sHz, startAt);
+      bp.frequency.linearRampToValueAtTime(pHz, peakTime);
+      bp.frequency.exponentialRampToValueAtTime(eHz, endTime);
+      bp.Q.value = qVal;
+
+      const fg = ctx.createGain();
+      fg.gain.setValueAtTime(bandGain * 1.45, startAt);
+      formantIn.connect(bp);
+      bp.connect(fg);
+      fg.connect(formantOut);
+      nodes.push(bp, fg);
+    }
+
+    // 直通少量低频胸腔温暖体量（110–300Hz）避免纯带通偏单薄
     const chestLp = ctx.createBiquadFilter();
     chestLp.type = 'lowpass';
-    chestLp.frequency.setValueAtTime(420, startAt);
-    chestLp.Q.value = 1.6;
-
+    chestLp.frequency.setValueAtTime(isJin ? 320 : 360, startAt);
     const chestG = ctx.createGain();
-    chestG.gain.setValueAtTime(0.001, startAt);
-    for (let s = 0; s < syllables; s++) {
-      const t0 = startAt + s * (totalDur * 0.48);
-      chestG.gain.linearRampToValueAtTime(0.24, t0 + 0.035);
-      chestG.gain.linearRampToValueAtTime(0.07, t0 + totalDur * 0.42);
-    }
-    chestG.gain.exponentialRampToValueAtTime(0.0008, startAt + totalDur);
-    chest.connect(chestLp);
+    chestG.gain.setValueAtTime(0.32, startAt);
+    vocalMix.connect(chestLp);
     chestLp.connect(chestG);
-    chestG.connect(dest);
+    chestG.connect(formantOut);
+    nodes.push(chestLp, chestG);
 
-    const shout = ctx.createBufferSource();
-    shout.buffer = this.sharedNoise;
-    shout.playbackRate.setValueAtTime(rate, startAt);
-    const sBp = ctx.createBiquadFilter();
-    sBp.type = 'bandpass';
-    sBp.frequency.setValueAtTime((isJin ? 560 : 660) * rate, startAt);
-    sBp.Q.value = 1.75;
-    const sG = ctx.createGain();
-    sG.gain.setValueAtTime(0.001, startAt);
-    sG.gain.linearRampToValueAtTime(0.36, startAt + 0.04);
-    sG.gain.exponentialRampToValueAtTime(0.0008, startAt + totalDur + 0.04);
-    shout.connect(sBp);
-    sBp.connect(sG);
-    sG.connect(dest);
+    // 共享轻颤音/沙哑气颤 LFO（5.5–7.2Hz）
+    const vibOsc = ctx.createOscillator();
+    vibOsc.type = 'sine';
+    vibOsc.frequency.setValueAtTime(5.4 + Math.random() * 1.9, startAt);
+    const vibGain = ctx.createGain();
+    vibGain.gain.setValueAtTime(isJin ? 4.8 : 5.6, startAt);
+    vibOsc.connect(vibGain);
+    nodes.push(vibOsc, vibGain);
 
-    shout.start(startAt, (req.variantIdx * 0.7) % 2.4);
-    shout.stop(startAt + totalDur + 0.05);
-    this.trackVoiceCleanup(
-      chest,
-      [chest, chestLp, chestG, shout, sBp, sG, ...chainNodes],
-      startAt,
-      startAt + totalDur + 0.06,
-    );
+    // 多声部失谐男声基频表（明军辽东边卒 118–176Hz，后金巴牙喇/骑卒 92–144Hz）
+    const rootPool = isJin
+      ? [94, 105, 114, 124, 136, 145]
+      : [118, 129, 141, 152, 164, 176];
+    const perVoiceAmp = 0.62 / Math.sqrt(Math.max(1, voiceCount));
+
+    let longestOsc: AudioScheduledSourceNode | null = null;
+    let longestStopAt = 0;
+
+    for (let v = 0; v < voiceCount; v++) {
+      const stagger =
+        voiceCount === 1
+          ? 0
+          : (v / Math.max(1, voiceCount - 1)) * maxOffset * 0.72 + Math.random() * maxOffset * 0.28;
+      const vt = startAt + stagger;
+      const vDur = dur * (0.86 + Math.random() * 0.24);
+      const vStop = vt + vDur + 0.04;
+
+      const osc = ctx.createOscillator();
+      if (this.glottalWave) {
+        osc.setPeriodicWave(this.glottalWave);
+      } else {
+        osc.type = 'sawtooth';
+      }
+
+      const f0 = rootPool[(v + Math.floor(Math.random() * rootPool.length)) % rootPool.length] * pitchScale * jitter(0.055);
+      if (style === 'pain') {
+        osc.frequency.setValueAtTime(f0 * 1.06, vt);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(55, f0 * 0.62), vt + vDur);
+      } else if (style === 'bark') {
+        osc.frequency.setValueAtTime(f0 * 1.18, vt);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(68, f0 * 0.78), vt + vDur);
+      } else if (spec.twoSyllable) {
+        // 双音节抑扬（如 "冲—锋！" / "Hū—HA!"）：首音重顿 -> 二音昂扬拉长 -> 豪迈下坠
+        osc.frequency.setValueAtTime(f0 * 0.94, vt);
+        osc.frequency.linearRampToValueAtTime(f0 * 1.06, vt + vDur * 0.22);
+        osc.frequency.linearRampToValueAtTime(f0 * 1.24, vt + vDur * 0.44);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(65, f0 * 0.84), vt + vDur);
+      } else {
+        // 单音节长吼（"杀——！"）：起音迅猛冲高 + 高亢维持 + 沙哑回落
+        osc.frequency.setValueAtTime(f0 * 0.96, vt);
+        osc.frequency.linearRampToValueAtTime(f0 * 1.22, vt + vDur * 0.2);
+        osc.frequency.linearRampToValueAtTime(f0 * 1.12, vt + vDur * 0.62);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(68, f0 * 0.82), vt + vDur);
+      }
+
+      vibGain.connect(osc.frequency);
+
+      const vg = ctx.createGain();
+      vg.gain.setValueAtTime(0.0008, vt);
+      if (spec.twoSyllable) {
+        vg.gain.linearRampToValueAtTime(perVoiceAmp * 0.86, vt + 0.025);
+        vg.gain.linearRampToValueAtTime(perVoiceAmp * 0.24, vt + vDur * 0.28);
+        vg.gain.linearRampToValueAtTime(perVoiceAmp * 1.08, vt + vDur * 0.36);
+        vg.gain.linearRampToValueAtTime(perVoiceAmp * 0.78, vt + vDur * 0.72);
+        vg.gain.exponentialRampToValueAtTime(0.0008, vt + vDur);
+      } else {
+        vg.gain.linearRampToValueAtTime(perVoiceAmp, vt + Math.min(0.045, vDur * 0.16));
+        vg.gain.linearRampToValueAtTime(perVoiceAmp * 0.76, vt + vDur * 0.66);
+        vg.gain.exponentialRampToValueAtTime(0.0008, vt + vDur);
+      }
+
+      osc.connect(vg);
+      vg.connect(vocalMix);
+      nodes.push(osc, vg);
+
+      if (vStop > longestStopAt) {
+        longestStopAt = vStop;
+        longestOsc = osc;
+      }
+      osc.start(vt);
+      osc.stop(vStop);
+    }
+
+    // 声带喉部沙哑呼气（注入共振峰滤波器，增添人声真实嘶喊颗粒感）
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const rasp = ctx.createBufferSource();
+      rasp.buffer = noiseBuf;
+      rasp.loop = true;
+      const raspBp = ctx.createBiquadFilter();
+      raspBp.type = 'bandpass';
+      raspBp.frequency.setValueAtTime(spec.raspHz * formantShift, startAt);
+      raspBp.Q.value = 1.6;
+      const raspG = ctx.createGain();
+      raspG.gain.setValueAtTime(0.0008, startAt);
+      raspG.gain.linearRampToValueAtTime(spec.raspGain, startAt + Math.min(0.05, dur * 0.18));
+      raspG.gain.exponentialRampToValueAtTime(0.0008, endTime);
+      rasp.connect(raspBp);
+      raspBp.connect(raspG);
+      raspG.connect(vocalMix);
+      rasp.start(startAt, Math.random() * 1.4);
+      rasp.stop(tailEnd);
+      nodes.push(rasp, raspBp, raspG);
+
+      // 爆破/擦音字头（如 "杀" 的 /sh/、"冲" 的 /ch/、"Hū" 的喉擦音，直通输出保清晰字头）
+      if (spec.fricativeGain > 0.01) {
+        const fric = ctx.createBufferSource();
+        fric.buffer = noiseBuf;
+        const fricBp = ctx.createBiquadFilter();
+        fricBp.type = 'bandpass';
+        fricBp.frequency.setValueAtTime(spec.fricativeHz * jitter(0.08), startAt);
+        fricBp.Q.value = spec.fricativeQ;
+        const fricG = ctx.createGain();
+        fricG.gain.setValueAtTime(0.0008, startAt);
+        fricG.gain.linearRampToValueAtTime(spec.fricativeGain * 0.45, startAt + 0.01);
+        fricG.gain.exponentialRampToValueAtTime(0.0008, startAt + spec.fricativeDur + 0.025);
+        fric.connect(fricBp);
+        fricBp.connect(fricG);
+        fricG.connect(formantOut);
+        fric.start(startAt, Math.random() * 1.6);
+        fric.stop(startAt + spec.fricativeDur + 0.04);
+        nodes.push(fric, fricBp, fricG);
+      }
+    }
+
+    vibOsc.start(startAt);
+    vibOsc.stop(tailEnd);
+
+    // 统一在最晚结束的声源上释放节点，只占用 1 个逻辑语音槽位
+    const anchor = longestOsc ?? vibOsc;
+    this.activeVoices++;
+    let cleaned = false;
+    anchor.onended = () => {
+      if (cleaned) return;
+      cleaned = true;
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      for (let i = 0; i < nodes.length; i++) {
+        try {
+          nodes[i].disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }
+
+  /** 动态方阵冲锋/逼近接战时的齐吼与战号浪涌 */
+  private triggerDynamicChargeCry(
+    worldX: number,
+    worldZ: number,
+    faction: Faction,
+    isCharge: boolean,
+  ): void {
+    const style: WarcryStyle =
+      faction === 'laterjin'
+        ? 'jin_huha'
+        : isCharge && Math.random() < 0.55
+          ? 'chongfeng'
+          : 'sha';
+    this.playChoralWarcry(worldX, worldZ, faction, style, isCharge ? 8 : 6, isCharge ? 0.88 : 0.72, 0);
+
+    if (isCharge && Math.random() < 0.65) {
+      if (faction === 'laterjin') {
+        this.playLaterJinWarHorn(worldX, worldZ, 0.44, 0.68);
+      } else {
+        const ctx = this.ctx;
+        if (ctx) {
+          const out = this.createSpatialOut(worldX, worldZ, 0.44, ctx.currentTime, 0.4, undefined, true);
+          if (out) {
+            this.playMingSuonaCall(out.input, ctx.currentTime + 0.03, [293.66, 392.0, 440.0], 0.16, 0.24);
+            this.scheduleSpatialChainTimeout(out, 0.8);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * 接阵后的连续空间化刀枪碰撞与短促厮杀吼声调度器（随交战人数与视角距离动态伸缩）
+   */
+  private tickContinuousMeleeCombat(
+    meleeCount: number,
+    centerX: number,
+    centerZ: number,
+    spread: number,
+    dominantFaction: Faction,
+    zoomFactor: number,
+    nowMs: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    // 1. 检测初接阵（战线撞击瞬间）：立刻引爆连串刀枪猛撞 + 盾牌闷响 + 齐声怒吼
+    if (this.prevMeleeCount < 1.5 && meleeCount >= 2.5 && nowMs - this.lastFirstContactMs >= 4200) {
+      this.lastFirstContactMs = nowMs;
+      const t0 = ctx.currentTime;
+      for (let i = 0; i < 3; i++) {
+        const sx = centerX + (Math.random() - 0.5) * spread * 1.1;
+        const sz = centerZ + (Math.random() - 0.5) * spread * 1.1;
+        const out = this.createSpatialOut(sx, sz, 0.52, t0 + i * 0.045, 0.28, this.meleeSfxBus ?? undefined, true);
+        if (!out) continue;
+        if (i === 1) {
+          this.playShieldBlockImpact(out, t0 + i * 0.045, 0.72);
+        } else {
+          this.playSteelBladeClang(out, t0 + i * 0.045, 0.76, i === 0, true);
+        }
+      }
+      this.playChoralWarcry(
+        centerX,
+        centerZ,
+        dominantFaction,
+        dominantFaction === 'laterjin' ? 'jin_huha' : 'sha',
+        6,
+        0.8,
+        0.04,
+      );
+    }
+
+    // 2. 连续钢刃碰撞、长枪杆击、盾牌格挡与甲胄重击爆发流
+    if (nowMs >= this.nextMeleeBurstMs) {
+      const mNorm = clamp(meleeCount / 32, 0.06, 1.0);
+      const baseGapMs = 310 - mNorm * 242; // 轻交火 ~310ms -> 万人血战 ~68ms
+      this.nextMeleeBurstMs = nowMs + baseGapMs * (0.68 + Math.random() * 0.64);
+
+      // 保持语音槽位余量，避免挤占指挥号角/战吼
+      if (this.activeVoices < Math.floor(MAX_TRANSIENT_VOICES * 0.76)) {
+        const burstStrikes = mNorm > 0.55 && Math.random() < 0.45 ? 2 : 1;
+        const tBase = ctx.currentTime;
+        const ampScale = (0.34 + mNorm * 0.36) * (0.65 + 0.35 * zoomFactor);
+
+        for (let k = 0; k < burstStrikes; k++) {
+          const sx = centerX + (Math.random() - 0.5) * spread * 1.5;
+          const sz = centerZ + (Math.random() - 0.5) * spread * 1.5;
+          const t = tBase + k * (0.025 + Math.random() * 0.035);
+          const out = this.createSpatialOut(sx, sz, ampScale, t, 0.26, this.meleeSfxBus ?? undefined);
+          if (!out) break;
+
+          const roll = Math.random();
+          if (roll < 0.46) {
+            this.playSteelBladeClang(out, t, 0.72 + Math.random() * 0.26, roll < 0.14, Math.random() < 0.72);
+          } else if (roll < 0.68) {
+            this.playSpearShaftClash(out, t, 0.72 + Math.random() * 0.24);
+          } else if (roll < 0.86) {
+            this.playShieldBlockImpact(out, t, 0.7 + Math.random() * 0.24);
+          } else {
+            this.playArmorImpactAndGrunt(
+              out,
+              t,
+              0.68 + Math.random() * 0.22,
+              dominantFaction,
+              sx,
+              sz,
+              Math.random() < 0.55,
+            );
+          }
+        }
+      }
+    }
+
+    // 3. 持续近战中的小股厮杀呐喊波（每 1.5–2.9s 随战线密度迸发）
+    if (meleeCount >= 3.5 && nowMs >= this.nextMeleeYellMs) {
+      const mNorm = clamp(meleeCount / 36, 0.1, 1.0);
+      this.nextMeleeYellMs = nowMs + (2800 - mNorm * 1300) * (0.75 + Math.random() * 0.5);
+      if (this.activeVoices < Math.floor(MAX_TRANSIENT_VOICES * 0.82)) {
+        const yx = centerX + (Math.random() - 0.5) * spread * 1.2;
+        const yz = centerZ + (Math.random() - 0.5) * spread * 1.2;
+        const fac: Faction = Math.random() < 0.55 ? dominantFaction : dominantFaction === 'ming' ? 'laterjin' : 'ming';
+        const style: WarcryStyle =
+          Math.random() < 0.45 ? 'bark' : fac === 'laterjin' ? 'jin_huha' : 'sha';
+        this.playChoralWarcry(yx, yz, fac, style, 3 + Math.floor(mNorm * 3), 0.48 + mNorm * 0.22, 0);
+      }
+    }
   }
 
   private canPlay(key: string): boolean {
@@ -1771,19 +2538,23 @@ export class BattleSoundEngine {
     baseGain: number,
     now: number,
     reverbSendRatio = 0.28,
+    targetBus?: AudioNode,
+    priority = false,
   ): SpatialChain | null {
     const ctx = this.ctx;
-    if (!ctx || !this.sfxDryBus) return null;
-    if (this.activeVoices >= MAX_TRANSIENT_VOICES) return null;
+    const dryBus = targetBus ?? this.sfxDryBus;
+    if (!ctx || !dryBus) return null;
+    const cap = priority ? MAX_TRANSIENT_VOICES + 12 : MAX_TRANSIENT_VOICES;
+    if (this.activeVoices >= cap) return null;
 
     const dx = worldX - this.listenerX;
     const dz = worldZ - this.listenerZ;
     const horizDist = Math.hypot(dx, dz);
-    const effDist = Math.hypot(horizDist, this.listenerCamDist * 0.34);
-    if (effDist > 195) return null;
+    const effDist = Math.hypot(horizDist, this.listenerCamDist * 0.24);
+    if (effDist > 235) return null;
 
-    const norm = Math.max(0, 1 - effDist / 195);
-    const atten = Math.pow(norm, 1.48) * baseGain;
+    const norm = Math.max(0, 1 - effDist / 235);
+    const atten = Math.pow(norm, 1.38) * baseGain;
     if (atten < 0.008) return null;
 
     const rightProj = dx * Math.cos(this.listenerYaw) - dz * Math.sin(this.listenerYaw);
@@ -1797,7 +2568,7 @@ export class BattleSoundEngine {
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
     lowpass.frequency.setValueAtTime(
-      clamp(12000 - (effDist / 165) * 10600, 1150, 12000),
+      clamp(14800 - (effDist / 205) * 12200, 2400, 14800),
       now,
     );
 
@@ -1808,13 +2579,13 @@ export class BattleSoundEngine {
     dryGain.gain.setValueAtTime(atten, now);
 
     const wetGain = ctx.createGain();
-    const wetRatio = clamp(reverbSendRatio + (effDist / 170) * 0.34, 0.14, 0.65);
+    const wetRatio = clamp(reverbSendRatio + (effDist / 185) * 0.34, 0.16, 0.65);
     wetGain.gain.setValueAtTime(atten * wetRatio, now);
 
     input.connect(lowpass);
     lowpass.connect(panner);
     panner.connect(dryGain);
-    dryGain.connect(this.sfxDryBus);
+    dryGain.connect(dryBus);
 
     if (this.valleyReverb) {
       panner.connect(wetGain);
@@ -2023,82 +2794,434 @@ export class BattleSoundEngine {
     }
   }
 
-  /** 近战拼杀：非谐波 FM 刀枪剑戟金属交击 + 木杆楯牌沉重碰撞 */
+  /** 近战拼杀：多模态钢刃交击（5 路非谐波钢鸣 + 瞬态脆裂 + 刮刃）+ 矛杆木响 + 藤盾格挡弹刃 + 甲胄闷击 */
   private playMeleeClash(ev: BattleEvent): void {
-    if (this.tryPlayExternalSfx('melee', ev.x, ev.z, 0.65, 0.24)) return;
+    if (this.tryPlayExternalSfx('melee', ev.x, ev.z, 0.72, 0.26)) return;
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
-    const hits = Math.random() < 0.5 ? 2 : 3;
+    const meleeBus = this.meleeSfxBus ?? undefined;
+    const isSpear = ev.unitType === 'ming_spearman';
+    const isHeavy = Boolean(ev.heavyHit) || ev.unitType === 'laterjin_heavy_melee';
+    const isBlocked = Boolean(ev.blocked);
+    const faction: Faction = ev.faction ?? 'ming';
 
-    for (let i = 0; i < hits; i++) {
-      const t = now + i * 0.055 + Math.random() * 0.025;
-      const out = this.createSpatialOut(ev.x, ev.z, i === 0 ? 0.34 : 0.24, t, 0.24);
-      if (!out) continue;
-
-      if (i % 2 === 0) {
-        // FM 非谐波钢铁剑戟交鸣 (carrier + inharmonic ratio 1.414)
-        const fCarrier = (840 + Math.random() * 680) * jitter(0.06);
-        const mod = ctx.createOscillator();
-        const modG = ctx.createGain();
-        const car = ctx.createOscillator();
-        const cg = ctx.createGain();
-
-        mod.type = 'sine';
-        mod.frequency.setValueAtTime(fCarrier * 1.414, t);
-        modG.gain.setValueAtTime(fCarrier * 2.2, t);
-        modG.gain.exponentialRampToValueAtTime(fCarrier * 0.25, t + 0.09);
-
-        car.type = 'sine';
-        car.frequency.setValueAtTime(fCarrier, t);
-        cg.gain.setValueAtTime(0.001, t);
-        cg.gain.linearRampToValueAtTime(0.28, t + 0.003);
-        cg.gain.exponentialRampToValueAtTime(0.0008, t + 0.21);
-
-        mod.connect(modG);
-        modG.connect(car.frequency);
-        car.connect(cg);
-        cg.connect(out.input);
-
-        mod.start(t);
-        mod.stop(t + 0.22);
-        car.start(t);
-        this.scheduleSpatialCleanup(out, car, t + 0.22);
+    // 第一击：按兵种与格挡/重击状态精准匹配声学物理层
+    const out1 = this.createSpatialOut(ev.x, ev.z, isHeavy ? 0.62 : 0.54, now, 0.26, meleeBus);
+    if (out1) {
+      if (isBlocked) {
+        this.playShieldBlockImpact(out1, now, 0.88);
+      } else if (isSpear) {
+        this.playSpearShaftClash(out1, now, 0.85);
       } else {
-        // 木质盾面与长枪杆猛撞
-        const wood = ctx.createOscillator();
-        const wg = ctx.createGain();
-        wood.type = 'triangle';
-        wood.frequency.setValueAtTime(320 * jitter(0.14), t);
-        wood.frequency.exponentialRampToValueAtTime(92, t + 0.065);
-        wg.gain.setValueAtTime(0.32, t);
-        wg.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-        wood.connect(wg);
-        wg.connect(out.input);
-        wood.start(t);
-        this.scheduleSpatialCleanup(out, wood, t + 0.085);
+        this.playSteelBladeClang(out1, now, isHeavy ? 0.94 : 0.84, isHeavy, true);
+      }
+    }
+
+    // 第二击：紧随其后的交锋招架钢鸣或受甲沉击（32–68ms 错峰，构成真实拼杀连击感）
+    const t2 = now + 0.032 + Math.random() * 0.036;
+    const sx2 = ev.x + (Math.random() - 0.5) * 3.5;
+    const sz2 = ev.z + (Math.random() - 0.5) * 3.5;
+    const out2 = this.createSpatialOut(sx2, sz2, 0.44, t2, 0.24, meleeBus);
+    if (out2) {
+      if (isHeavy && !isBlocked) {
+        this.playArmorImpactAndGrunt(out2, t2, 0.82, faction, sx2, sz2, Math.random() < 0.5);
+      } else if (isSpear && Math.random() < 0.45) {
+        this.playSteelBladeClang(out2, t2, 0.72, false, true);
+      } else {
+        this.playSteelBladeClang(out2, t2, 0.74, false, Math.random() < 0.8);
+      }
+    }
+
+    // 概率追加第三击轻微格挡/弹刃（形成激烈刀枪对碰节奏）
+    if (Math.random() < 0.52) {
+      const t3 = t2 + 0.035 + Math.random() * 0.04;
+      const out3 = this.createSpatialOut(
+        ev.x + (Math.random() - 0.5) * 4.5,
+        ev.z + (Math.random() - 0.5) * 4.5,
+        0.34,
+        t3,
+        0.22,
+        meleeBus,
+      );
+      if (out3) {
+        if (Math.random() < 0.35) {
+          this.playSpearShaftClash(out3, t3, 0.68);
+        } else {
+          this.playSteelBladeClang(out3, t3, 0.66, false, false);
+        }
       }
     }
   }
 
-  /** 骑兵冲锋：连串沉重踏地奔雷 + 号角催战 */
+  /** 物理模态钢刃碰撞：2–5ms 高频撞击脆裂 + 5 路非谐波钢片振鸣（1.4–7.2kHz）+ 高通刮刃擦鸣 */
+  private playSteelBladeClang(
+    out: SpatialChain,
+    t: number,
+    amp: number,
+    heavy: boolean,
+    withScrape: boolean,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const nodes: AudioNode[] = [];
+    const pitchScale = (heavy ? 0.78 + Math.random() * 0.14 : 0.94 + Math.random() * 0.26);
+    const decayMult = heavy ? 1.28 : 0.92 + Math.random() * 0.24;
+
+    const ringBus = ctx.createGain();
+    ringBus.gain.setValueAtTime(amp, t);
+    const ringHp = ctx.createBiquadFilter();
+    ringHp.type = 'highpass';
+    ringHp.frequency.setValueAtTime(heavy ? 780 : 1050, t);
+    ringBus.connect(ringHp);
+    ringHp.connect(out.input);
+    nodes.push(ringBus, ringHp);
+
+    // 1. 5 路非谐波钢刃模态振鸣（高阶模态衰减更快，呈现真实冷兵器清脆钢音）
+    let longestOsc: OscillatorNode | null = null;
+    let longestStop = t + 0.12;
+    for (let m = 0; m < STEEL_MODAL_FREQS.length; m++) {
+      const freq = STEEL_MODAL_FREQS[m] * pitchScale * jitter(0.035);
+      if (freq > 14000) continue;
+      const decay = STEEL_MODAL_DECAYS[m] * decayMult;
+      const osc = ctx.createOscillator();
+      osc.type = m === 0 && heavy ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq * 1.018, t);
+      osc.frequency.exponentialRampToValueAtTime(freq, t + 0.014);
+
+      const g = ctx.createGain();
+      const peak = STEEL_MODAL_GAINS[m] * (heavy && m <= 1 ? 1.2 : 1.0);
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.0018);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + decay);
+
+      osc.connect(g);
+      g.connect(ringBus);
+      osc.start(t);
+      const stopAt = t + decay + 0.015;
+      osc.stop(stopAt);
+      nodes.push(osc, g);
+
+      if (stopAt > longestStop) {
+        longestStop = stopAt;
+        longestOsc = osc;
+      }
+    }
+
+    // 2. 2–5ms 钢刃硬碰瞬态脆裂声（无此瞬态则会偏钟琴，加入后立刻呈现锋利金铁撞击）
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const crack = ctx.createBufferSource();
+      crack.buffer = noiseBuf;
+      const crackBp = ctx.createBiquadFilter();
+      crackBp.type = 'bandpass';
+      crackBp.frequency.setValueAtTime((heavy ? 3200 : 4450) * jitter(0.14), t);
+      crackBp.Q.value = 1.8;
+      const crackG = ctx.createGain();
+      crackG.gain.setValueAtTime(0.001, t);
+      crackG.gain.linearRampToValueAtTime(amp * (heavy ? 1.05 : 0.92), t + 0.0015);
+      crackG.gain.exponentialRampToValueAtTime(0.0008, t + 0.014);
+      crack.connect(crackBp);
+      crackBp.connect(crackG);
+      crackG.connect(out.input);
+      crack.start(t, Math.random() * 1.5);
+      crack.stop(t + 0.022);
+      nodes.push(crack, crackBp, crackG);
+
+      // 3. 刀锋格挡刮擦声（高 Q 扫频金属滑动 "嚓铿！"）
+      if (withScrape) {
+        const scrapeDur = 0.055 + Math.random() * 0.05;
+        const scrape = ctx.createBufferSource();
+        scrape.buffer = noiseBuf;
+        const scrapeBp = ctx.createBiquadFilter();
+        scrapeBp.type = 'bandpass';
+        const sweepUp = Math.random() < 0.55;
+        scrapeBp.frequency.setValueAtTime(sweepUp ? 2750 : 5400, t + 0.004);
+        scrapeBp.frequency.exponentialRampToValueAtTime(sweepUp ? 5800 : 2450, t + scrapeDur);
+        scrapeBp.Q.value = 8.5;
+        const scrapeG = ctx.createGain();
+        scrapeG.gain.setValueAtTime(0.0008, t + 0.003);
+        scrapeG.gain.linearRampToValueAtTime(amp * 0.42, t + 0.014);
+        scrapeG.gain.exponentialRampToValueAtTime(0.0008, t + scrapeDur);
+        scrape.connect(scrapeBp);
+        scrapeBp.connect(scrapeG);
+        scrapeG.connect(out.input);
+        scrape.start(t + 0.003, Math.random() * 1.5);
+        scrape.stop(t + scrapeDur + 0.015);
+        nodes.push(scrape, scrapeBp, scrapeG);
+      }
+    }
+
+    // 4. 刀镡/重斧低频铁质墩击分量（增强劈砍重量感）
+    const clunk = ctx.createOscillator();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime((heavy ? 240 : 340) * jitter(0.12), t);
+    clunk.frequency.exponentialRampToValueAtTime(heavy ? 95 : 155, t + 0.036);
+    const clunkG = ctx.createGain();
+    clunkG.gain.setValueAtTime(amp * (heavy ? 0.46 : 0.24), t);
+    clunkG.gain.exponentialRampToValueAtTime(0.0008, t + 0.042);
+    clunk.connect(clunkG);
+    clunkG.connect(out.input);
+    clunk.start(t);
+    clunk.stop(t + 0.048);
+    nodes.push(clunk, clunkG);
+
+    this.attachSpatialNodesCleanup(out, longestOsc ?? clunk, nodes);
+  }
+
+  /** 长枪白蜡杆脆击 + 铁枪头寒芒刮擦声 */
+  private playSpearShaftClash(out: SpatialChain, t: number, amp: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const nodes: AudioNode[] = [];
+
+    // 1. 双模态硬木枪杆碰响
+    const wood1 = ctx.createOscillator();
+    wood1.type = 'triangle';
+    wood1.frequency.setValueAtTime(560 * jitter(0.14), t);
+    wood1.frequency.exponentialRampToValueAtTime(280, t + 0.042);
+    const w1g = ctx.createGain();
+    w1g.gain.setValueAtTime(amp * 0.56, t);
+    w1g.gain.exponentialRampToValueAtTime(0.0008, t + 0.052);
+    wood1.connect(w1g);
+    w1g.connect(out.input);
+    wood1.start(t);
+    wood1.stop(t + 0.06);
+    nodes.push(wood1, w1g);
+
+    const wood2 = ctx.createOscillator();
+    wood2.type = 'sine';
+    wood2.frequency.setValueAtTime(1240 * jitter(0.14), t);
+    wood2.frequency.exponentialRampToValueAtTime(760, t + 0.028);
+    const w2g = ctx.createGain();
+    w2g.gain.setValueAtTime(amp * 0.34, t);
+    w2g.gain.exponentialRampToValueAtTime(0.0008, t + 0.035);
+    wood2.connect(w2g);
+    w2g.connect(out.input);
+    wood2.start(t);
+    wood2.stop(t + 0.042);
+    nodes.push(wood2, w2g);
+
+    // 2. 枪尖钢铁交错清鸣（3 路高频枪锋模态）
+    const tipFreqs = [3350, 5120, 6850];
+    let lastOsc: OscillatorNode = wood1;
+    for (let i = 0; i < tipFreqs.length; i++) {
+      const f = tipFreqs[i] * jitter(0.07);
+      const decay = 0.11 - i * 0.024;
+      const tip = ctx.createOscillator();
+      tip.type = 'sine';
+      tip.frequency.setValueAtTime(f, t + 0.006);
+      const tg = ctx.createGain();
+      tg.gain.setValueAtTime(0.0005, t + 0.006);
+      tg.gain.linearRampToValueAtTime(amp * (0.28 - i * 0.06), t + 0.009);
+      tg.gain.exponentialRampToValueAtTime(0.0005, t + 0.009 + decay);
+      tip.connect(tg);
+      tg.connect(out.input);
+      tip.start(t + 0.006);
+      tip.stop(t + 0.02 + decay);
+      nodes.push(tip, tg);
+      if (i === 0) lastOsc = tip;
+    }
+
+    // 3. 木裂清脆瞬态 + 枪刃滑擦
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const snap = ctx.createBufferSource();
+      snap.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2250 * jitter(0.15), t);
+      bp.Q.value = 2.6;
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(amp * 0.65, t);
+      sg.gain.exponentialRampToValueAtTime(0.0008, t + 0.022);
+      snap.connect(bp);
+      bp.connect(sg);
+      sg.connect(out.input);
+      snap.start(t, Math.random() * 1.5);
+      snap.stop(t + 0.03);
+      nodes.push(snap, bp, sg);
+    }
+
+    this.attachSpatialNodesCleanup(out, lastOsc, nodes);
+  }
+
+  /** 藤牌/木盾空腔闷击 + 刀锋弹开啸鸣 */
+  private playShieldBlockImpact(out: SpatialChain, t: number, amp: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const nodes: AudioNode[] = [];
+
+    // 1. 藤牌/木盾空腔低频闷响
+    const body = ctx.createOscillator();
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(215 * jitter(0.12), t);
+    body.frequency.exponentialRampToValueAtTime(72, t + 0.078);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(amp * 0.72, t);
+    bg.gain.exponentialRampToValueAtTime(0.0008, t + 0.095);
+    body.connect(bg);
+    bg.connect(out.input);
+    body.start(t);
+    body.stop(t + 0.11);
+    nodes.push(body, bg);
+
+    // 2. 藤条编织震颤 + 弹刃高频飞啸
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const rattle = ctx.createBufferSource();
+      rattle.buffer = noiseBuf;
+      const rBp = ctx.createBiquadFilter();
+      rBp.type = 'bandpass';
+      rBp.frequency.setValueAtTime(520 * jitter(0.15), t);
+      rBp.Q.value = 1.9;
+      const rg = ctx.createGain();
+      rg.gain.setValueAtTime(amp * 0.48, t);
+      rg.gain.exponentialRampToValueAtTime(0.0008, t + 0.068);
+      rattle.connect(rBp);
+      rBp.connect(rg);
+      rg.connect(out.input);
+      rattle.start(t, Math.random() * 1.5);
+      rattle.stop(t + 0.075);
+      nodes.push(rattle, rBp, rg);
+    }
+
+    // 3. 格挡后刀锋弹开的短促高音金属回弹
+    const ric = ctx.createOscillator();
+    ric.type = 'sine';
+    const fStart = 2850 * jitter(0.12);
+    ric.frequency.setValueAtTime(fStart, t + 0.008);
+    ric.frequency.exponentialRampToValueAtTime(fStart * 1.55, t + 0.075);
+    const ricG = ctx.createGain();
+    ricG.gain.setValueAtTime(0.0005, t + 0.008);
+    ricG.gain.linearRampToValueAtTime(amp * 0.34, t + 0.013);
+    ricG.gain.exponentialRampToValueAtTime(0.0005, t + 0.105);
+    ric.connect(ricG);
+    ricG.connect(out.input);
+    ric.start(t + 0.008);
+    ric.stop(t + 0.12);
+    nodes.push(ric, ricG);
+
+    this.attachSpatialNodesCleanup(out, ric, nodes);
+  }
+
+  /** 甲胄/躯体沉重命中 + 铁甲叶震响 + 短促搏杀闷哼 */
+  private playArmorImpactAndGrunt(
+    out: SpatialChain,
+    t: number,
+    amp: number,
+    faction: Faction,
+    worldX: number,
+    worldZ: number,
+    includeGrunt: boolean,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const nodes: AudioNode[] = [];
+
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(124 * jitter(0.12), t);
+    thump.frequency.exponentialRampToValueAtTime(42, t + 0.088);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(amp * 0.72, t);
+    tg.gain.exponentialRampToValueAtTime(0.0008, t + 0.11);
+    thump.connect(tg);
+    tg.connect(out.input);
+    thump.start(t);
+    thump.stop(t + 0.12);
+    nodes.push(thump, tg);
+
+    // 札甲/棉甲铁片碰撞脆响
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const plates = ctx.createBufferSource();
+      plates.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2450 * jitter(0.16), t);
+      bp.Q.value = 3.2;
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(amp * 0.42, t);
+      pg.gain.exponentialRampToValueAtTime(0.0008, t + 0.052);
+      plates.connect(bp);
+      bp.connect(pg);
+      pg.connect(out.input);
+      plates.start(t, Math.random() * 1.4);
+      plates.stop(t + 0.062);
+      nodes.push(plates, bp, pg);
+    }
+
+    this.attachSpatialNodesCleanup(out, thump, nodes);
+
+    if (includeGrunt && this.activeVoices < Math.floor(MAX_TRANSIENT_VOICES * 0.8)) {
+      this.playChoralWarcry(
+        worldX,
+        worldZ,
+        faction,
+        Math.random() < 0.55 ? 'bark' : 'pain',
+        2,
+        0.42,
+        0.025,
+      );
+    }
+  }
+
+  private attachSpatialNodesCleanup(
+    chain: SpatialChain,
+    anchor: AudioScheduledSourceNode,
+    nodes: AudioNode[],
+  ): void {
+    this.activeVoices++;
+    let done = false;
+    anchor.onended = () => {
+      if (done) return;
+      done = true;
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      for (let i = 0; i < nodes.length; i++) {
+        try {
+          nodes[i].disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      this.releaseSpatialChain(chain);
+    };
+  }
+
+  /** 骑兵冲锋：连串沉重踏地奔雷 + 阵营战号（明军唢呐铜角 / 后金深沉牛角战号）+ 震撼冲锋齐吼 */
   private playCavalryCharge(ev: BattleEvent): void {
+    const isJin = ev.faction === 'laterjin';
+    const faction: Faction = isJin ? 'laterjin' : 'ming';
+
+    // 无论外部马蹄样本是否加载，均触发宏大冲锋齐吼
+    this.playChoralWarcry(
+      ev.x,
+      ev.z,
+      faction,
+      isJin ? 'jin_huha' : 'sha',
+      8,
+      0.92,
+      0.03,
+    );
+
     if (this.tryPlayExternalSfx('cavalry', ev.x, ev.z, 0.72, 0.34)) return;
     const ctx = this.ctx;
     if (!ctx || !this.sharedNoise) return;
     const now = ctx.currentTime;
 
     for (let i = 0; i < 6; i++) {
-      const t = now + i * 0.08 + Math.random() * 0.02;
-      const out = this.createSpatialOut(ev.x, ev.z, 0.38 - i * 0.03, t, 0.22);
+      const t = now + i * 0.075 + Math.random() * 0.018;
+      const out = this.createSpatialOut(ev.x, ev.z, 0.42 - i * 0.03, t, 0.24);
       if (!out) continue;
 
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(102 * jitter(0.12), t);
+      osc.frequency.setValueAtTime(106 * jitter(0.12), t);
       osc.frequency.exponentialRampToValueAtTime(38, t + 0.09);
-      g.gain.setValueAtTime(0.42, t);
+      g.gain.setValueAtTime(0.46, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
       osc.connect(g);
       g.connect(out.input);
@@ -2106,8 +3229,15 @@ export class BattleSoundEngine {
       this.scheduleSpatialCleanup(out, osc, t + 0.12);
     }
 
-    if (Math.random() < 0.72) {
-      this.playWarHorn(ev.x, ev.z, ev.faction === 'laterjin' ? 124 : 158, 0.56);
+    if (isJin) {
+      this.playLaterJinWarHorn(ev.x, ev.z, 0.56, 0.85);
+    } else {
+      const hornOut = this.createSpatialOut(ev.x, ev.z, 0.54, now, 0.44, undefined, true);
+      if (hornOut) {
+        this.playHornPhrase(hornOut.input, now, [146.83, 220.0, 293.66], 0.2, 0.3);
+        this.playMingSuonaCall(hornOut.input, now + 0.04, [293.66, 392.0, 440.0], 0.18, 0.26);
+        this.scheduleSpatialChainTimeout(hornOut, 1.05);
+      }
     }
   }
 
@@ -2145,38 +3275,52 @@ export class BattleSoundEngine {
     const ctx = this.ctx;
     if (!ctx || !cmd) return;
     const now = ctx.currentTime;
-    const out = this.createSpatialOut(x, z, 0.46, now, 0.28);
+    const isAssault = cmd === 'CHARGE' || cmd === 'ATTACK';
+    const out = this.createSpatialOut(
+      x,
+      z,
+      isAssault ? 0.58 : 0.46,
+      now,
+      isAssault ? 0.36 : 0.28,
+      undefined,
+      true,
+    );
     if (!out) return;
 
-    this.duckMusic(0.58, 0.55, 0.9);
+    this.duckMusic(isAssault ? 0.48 : 0.58, isAssault ? 0.95 : 0.55, 0.9);
 
     switch (cmd) {
       case 'HOLD_FORMATION': {
-        this.playDrumHit(out.input, now, 0.42, 82);
-        this.playDrumHit(out.input, now + 0.11, 0.28, 72);
+        this.playDrumHit(out.input, now, 0.44, 82);
+        this.playDrumHit(out.input, now + 0.11, 0.32, 72);
         this.scheduleSpatialChainTimeout(out, 0.55);
         break;
       }
       case 'MOVE': {
-        this.playDrumHit(out.input, now, 0.36, 90);
+        this.playDrumHit(out.input, now, 0.38, 90);
         this.scheduleSpatialChainTimeout(out, 0.45);
         break;
       }
       case 'ATTACK': {
-        if (!this.tryPlayExternalSfx('horn', x, z, 0.55, 0.34)) {
-          this.playHornPhrase(out.input, now, [146.83, 220.0], 0.24, 0.28);
+        // 进攻军令：三连擂鼓 + 明军铜角唢呐催进 + 7 声部立体声 "杀——！" 齐吼
+        if (!this.tryPlayExternalSfx('horn', x, z, 0.6, 0.38)) {
+          this.playHornPhrase(out.input, now, [146.83, 220.0, 293.66], 0.2, 0.3);
+          this.playMingSuonaCall(out.input, now + 0.05, [293.66, 392.0], 0.2, 0.24);
         }
-        this.playDrumHit(out.input, now, 0.34, 96);
-        this.scheduleSpatialChainTimeout(out, 0.85);
+        this.playWarDrumRoll(out.input, now, 3, 0.095, 0.42, 94);
+        this.playChoralWarcry(x, z, 'ming', 'sha', 7, 0.88, 0.05);
+        this.scheduleSpatialChainTimeout(out, 1.15);
         break;
       }
       case 'CHARGE': {
-        if (!this.tryPlayExternalSfx('horn', x, z, 0.65, 0.38)) {
-          this.playHornPhrase(out.input, now, [138.59, 196.0, 233.08], 0.26, 0.3);
+        // 全力冲锋：急促五连滚鼓 + 高亢铜角唢呐齐鸣 + 9 声部山谷回响 "冲锋！/杀——！" 军团齐吼
+        if (!this.tryPlayExternalSfx('horn', x, z, 0.68, 0.42)) {
+          this.playHornPhrase(out.input, now, [146.83, 220.0, 293.66], 0.22, 0.34);
+          this.playMingSuonaCall(out.input, now + 0.04, [293.66, 392.0, 440.0], 0.19, 0.3);
         }
-        this.playDrumHit(out.input, now + 0.05, 0.42, 84);
-        this.playDrumHit(out.input, now + 0.17, 0.38, 78);
-        this.scheduleSpatialChainTimeout(out, 1.05);
+        this.playWarDrumRoll(out.input, now, 5, 0.075, 0.48, 96);
+        this.playChoralWarcry(x, z, 'ming', 'chongfeng', 9, 1.0, 0.04);
+        this.scheduleSpatialChainTimeout(out, 1.35);
         break;
       }
       case 'STOP': {
@@ -2203,6 +3347,137 @@ export class BattleSoundEngine {
         this.scheduleSpatialChainTimeout(out, 0.95);
         break;
       }
+    }
+  }
+
+  /** 急促战鼓滚奏（带渐强锤击张力） */
+  private playWarDrumRoll(
+    dest: AudioNode,
+    startTime: number,
+    beats: number,
+    stepSec: number,
+    baseAmp: number,
+    startPitchHz = 92,
+  ): void {
+    for (let i = 0; i < beats; i++) {
+      const progress = beats > 1 ? i / (beats - 1) : 1;
+      const t = startTime + i * stepSec * (1.0 - progress * 0.15);
+      const amp = baseAmp * (0.72 + progress * 0.38);
+      const pitch = startPitchHz - progress * 14;
+      this.playDrumHit(dest, t, amp, pitch);
+    }
+  }
+
+  /** 明军军中吹打/唢呐高亢冲锋号音（双簧谐波 + 1.5k/2.7k 鼻音共鸣峰 + 气息颤音） */
+  private playMingSuonaCall(
+    dest: AudioNode,
+    startTime: number,
+    notes: readonly number[],
+    noteDur: number,
+    amp: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    for (let i = 0; i < notes.length; i++) {
+      const t = startTime + i * (noteDur * 0.82);
+      const dur = i === notes.length - 1 ? noteDur * 1.65 : noteDur * 1.05;
+      const pitch = notes[i] * jitter(0.015);
+
+      const oscMain = ctx.createOscillator();
+      const oscEdge = ctx.createOscillator();
+      oscMain.type = 'sawtooth';
+      oscEdge.type = 'square';
+      oscMain.frequency.setValueAtTime(pitch * 0.96, t);
+      oscMain.frequency.linearRampToValueAtTime(pitch * 1.015, t + 0.035);
+      oscMain.frequency.linearRampToValueAtTime(pitch, t + dur);
+      oscEdge.frequency.setValueAtTime(pitch * 1.003, t);
+
+      const edgeG = ctx.createGain();
+      edgeG.gain.value = 0.28;
+
+      const vib = ctx.createOscillator();
+      const vibG = ctx.createGain();
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(6.2, t);
+      vibG.gain.setValueAtTime(pitch * 0.016, t);
+      vib.connect(vibG);
+      vibG.connect(oscMain.frequency);
+      vibG.connect(oscEdge.frequency);
+
+      // 双簧管鼻音共振峰（1450Hz 主峰 + 2650Hz 亮峰）
+      const reedBp1 = ctx.createBiquadFilter();
+      reedBp1.type = 'bandpass';
+      reedBp1.frequency.setValueAtTime(1480, t);
+      reedBp1.Q.value = 2.6;
+
+      const reedBp2 = ctx.createBiquadFilter();
+      reedBp2.type = 'bandpass';
+      reedBp2.frequency.setValueAtTime(2680, t);
+      reedBp2.Q.value = 3.2;
+
+      const bp2G = ctx.createGain();
+      bp2G.gain.value = 0.45;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0008, t);
+      env.gain.linearRampToValueAtTime(amp, t + 0.025);
+      env.gain.linearRampToValueAtTime(amp * 0.85, t + dur * 0.72);
+      env.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+
+      oscMain.connect(reedBp1);
+      oscMain.connect(reedBp2);
+      oscEdge.connect(edgeG);
+      edgeG.connect(reedBp1);
+      reedBp1.connect(env);
+      reedBp2.connect(bp2G);
+      bp2G.connect(env);
+      env.connect(dest);
+
+      vib.start(t);
+      vib.stop(t + dur + 0.04);
+      oscEdge.start(t);
+      oscEdge.stop(t + dur + 0.04);
+      this.trackVoiceCleanup(
+        oscMain,
+        [oscMain, oscEdge, edgeG, vib, vibG, reedBp1, reedBp2, bp2G, env],
+        t,
+        t + dur + 0.04,
+      );
+    }
+  }
+
+  /** 后金八旗深沉低音牛角/铜角战号（98–128Hz 苍凉雄浑低鸣入山谷混响） */
+  private playLaterJinWarHorn(x: number, z: number, amp = 0.52, duration = 0.85): void {
+    if (this.tryPlayExternalSfx('horn', x, z, amp + 0.08, 0.45)) return;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createSpatialOut(x, z, amp, now, 0.48, undefined, true);
+    if (!out) return;
+
+    const baseF = (98 + Math.random() * 18) * jitter(0.03);
+    this.playHornSingleNote(out.input, now, baseF, duration, 0.48);
+    this.playHornSingleNote(out.input, now + 0.06, baseF * 1.498, duration * 0.86, 0.26);
+
+    if (this.sharedNoise) {
+      const breath = ctx.createBufferSource();
+      breath.buffer = this.sharedNoise;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(480, now);
+      bp.Q.value = 3.0;
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.001, now);
+      bg.gain.linearRampToValueAtTime(0.14, now + 0.09);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      breath.connect(bp);
+      bp.connect(bg);
+      bg.connect(out.input);
+      breath.start(now, Math.random() * 1.4);
+      this.scheduleSpatialCleanup(out, breath, now + duration + 0.06);
+    } else {
+      this.scheduleSpatialChainTimeout(out, duration + 0.12);
     }
   }
 
@@ -2233,7 +3508,7 @@ export class BattleSoundEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
-    const out = this.createSpatialOut(x, z, 0.38, now, 0.42);
+    const out = this.createSpatialOut(x, z, 0.38, now, 0.42, undefined, true);
     if (!out) return;
 
     this.playHornSingleNote(out.input, now, baseFreq, duration, 0.38);
@@ -2305,8 +3580,8 @@ export class BattleSoundEngine {
     // 铜管鼻音共鸣低通 + 峰值滤波
     const formant = ctx.createBiquadFilter();
     formant.type = 'lowpass';
-    formant.frequency.setValueAtTime(860, t);
-    formant.Q.value = 3.1;
+    formant.frequency.setValueAtTime(920, t);
+    formant.Q.value = 3.0;
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, t);
@@ -2332,19 +3607,42 @@ export class BattleSoundEngine {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(pitchHz * 1.55, t);
-    osc.frequency.exponentialRampToValueAtTime(pitchHz * 0.45, t + 0.22);
+    osc.frequency.setValueAtTime(pitchHz * 1.65, t);
+    osc.frequency.exponentialRampToValueAtTime(pitchHz * 0.44, t + 0.22);
 
     g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(amp, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
+    g.gain.linearRampToValueAtTime(amp, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + 0.29);
 
     osc.connect(g);
     g.connect(dest);
     if (this.valleyReverb && dest === this.uiBus) {
       g.connect(this.valleyReverb);
     }
-    this.trackVoiceCleanup(osc, [osc, g], t, t + 0.3);
+
+    const cleanupNodes: AudioNode[] = [osc, g];
+
+    // 鼓槌击打牛皮瞬态脆响（增强大鼓临场质感）
+    const noiseBuf = this.brightNoise ?? this.sharedNoise;
+    if (noiseBuf) {
+      const slap = ctx.createBufferSource();
+      slap.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1180 * jitter(0.12), t);
+      bp.Q.value = 1.6;
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(amp * 0.32, t);
+      sg.gain.exponentialRampToValueAtTime(0.0008, t + 0.032);
+      slap.connect(bp);
+      bp.connect(sg);
+      sg.connect(dest);
+      slap.start(t, Math.random() * 1.4);
+      slap.stop(t + 0.04);
+      cleanupNodes.push(slap, bp, sg);
+    }
+
+    this.trackVoiceCleanup(osc, cleanupNodes, t, t + 0.31);
   }
 
   private playBronzeGong(t: number, amp: number, fundamentalHz = 210): void {

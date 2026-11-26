@@ -263,6 +263,9 @@ export class VoiceDirector {
       if (ev.type === 'command_issued') {
         const clipKey = this.commandToClipKey(ev.command);
         this.tryEmitL1('ming', clipKey, ev.x, ev.z, listenerX, listenerZ, nowMs, ev.squadId);
+        if (ev.command === 'CHARGE' || ev.command === 'ATTACK') {
+          this.tryEmitL2Staggered('ming', 'charge_shout', ev.x, ev.z, dist, nowMs, ev.squadId, 2);
+        }
       } else if (ev.type === 'cavalry_charge') {
         const faction: Faction = ev.faction ?? 'laterjin';
         const clipKey: VoiceClipKey = faction === 'laterjin' ? 'saber_charge' : 'charge_shout';
@@ -282,7 +285,7 @@ export class VoiceDirector {
         }
       } else if (ev.type === 'melee_clash' && dist <= L3_MAX_DISTANCE_M) {
         const faction: Faction = ev.faction ?? 'ming';
-        const clipKey: VoiceClipKey = ev.blocked || ev.heavyHit ? 'pain_grunt' : 'melee_bark';
+        const clipKey: VoiceClipKey = ev.heavyHit && !ev.blocked ? 'pain_grunt' : 'melee_bark';
         this.tryEmitL3(faction, clipKey, ev.x, ev.z, dist, nowMs, ev.squadId);
       }
     }
@@ -313,7 +316,7 @@ export class VoiceDirector {
     const floats = buf.floats;
     const flags = buf.flags;
     const sqIndices = buf.squadIndices;
-    const maxProbe = Math.min(total, 120);
+    const maxProbe = Math.min(total, 160);
     const maxDistSq = L3_MAX_DISTANCE_M * L3_MAX_DISTANCE_M;
     const step = total > maxProbe ? Math.max(1, Math.floor(total / maxProbe)) : 1;
 
@@ -325,8 +328,15 @@ export class VoiceDirector {
 
       const animIdx = decodeAnimIndex(fl);
       const hitFlash = decodeHitFlash(fl);
-      // 仅抽样近战(3)、受击脉冲/硬直(10)、拔刀切换(11)、射击瞬间(5)
-      if (!hitFlash && animIdx !== 3 && animIdx !== 10 && animIdx !== 11 && animIdx !== 5) {
+      // 抽样近战(3)、冲锋(7)、受击脉冲/硬直(10)、拔刀切换(11)、射击瞬间(5)
+      if (
+        !hitFlash &&
+        animIdx !== 3 &&
+        animIdx !== 7 &&
+        animIdx !== 10 &&
+        animIdx !== 11 &&
+        animIdx !== 5
+      ) {
         continue;
       }
 
@@ -345,13 +355,15 @@ export class VoiceDirector {
       const clipKey: VoiceClipKey =
         hitFlash || animIdx === 10
           ? 'pain_grunt'
-          : animIdx === 11 && faction === 'laterjin'
-            ? 'saber_charge'
-            : animIdx === 5
-              ? faction === 'laterjin'
-                ? 'volley'
-                : 'order_volley'
-              : 'melee_bark';
+          : animIdx === 7
+            ? 'charge_shout'
+            : animIdx === 11 && faction === 'laterjin'
+              ? 'saber_charge'
+              : animIdx === 5
+                ? faction === 'laterjin'
+                  ? 'volley'
+                  : 'order_volley'
+                : 'melee_bark';
 
       const dist = Math.sqrt(dSq);
       if (this.tryEmitL3(faction, clipKey, sx, sz, dist, nowMs, sqId)) {
@@ -535,10 +547,10 @@ export class VoiceDirector {
       case 'STOP':
         return 'order_hold';
       case 'CHARGE':
+      case 'ATTACK':
         return 'charge_shout';
       case 'WITHDRAW':
         return 'disengage';
-      case 'ATTACK':
       case 'MOVE':
       default:
         return 'order_march';
