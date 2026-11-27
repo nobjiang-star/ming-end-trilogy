@@ -179,7 +179,7 @@ function distToPolyline(x: number, z: number, pts: readonly TerrainVec2[]): numb
 }
 
 // ============================================================================
-// 960m 浑河（东北—正西/西南主干）× 苏子河（东南—西北支流）Y 形交汇水系
+// 960m 浑河（东北—正西/西南主干）× 苏子河（东南—西北支流）× 萨尔浒河 Y 形交汇水系
 // ============================================================================
 
 const CONFLUENCE_X = -210;
@@ -187,7 +187,7 @@ const CONFLUENCE_Z = -40;
 
 export function sarhuHunRiverCenterZ(x: number): number {
   const dx = x - CONFLUENCE_X;
-  const neRise = dx > 0 ? -dx * 0.5 : dx * 0.03;
+  const neRise = dx > 0 ? -dx * 0.72 : dx * 0.03;
   const meander = 9.0 * Math.sin(dx * 0.011) + 4.0 * (Math.cos(dx * 0.021) - 1);
   return CONFLUENCE_Z + neRise + meander;
 }
@@ -198,7 +198,7 @@ export function sarhuHunRiverHalfWidth(x: number): number {
 
 export function sarhuHunSignedDist(x: number, z: number): number {
   const centerZ = sarhuHunRiverCenterZ(x);
-  const slopeCos = x > CONFLUENCE_X ? 0.8944 : 0.9995;
+  const slopeCos = x > CONFLUENCE_X ? 0.8115 : 0.9995;
   return Math.abs(z - centerZ) * slopeCos - sarhuHunRiverHalfWidth(x);
 }
 
@@ -234,6 +234,29 @@ const SOUTH_SUZI_FORD_X = sarhuSuziRiverCenterX(SOUTH_SUZI_FORD_Z);
 const HUN_NORTH_FORD_X = -40;
 const HUN_NORTH_FORD_Z = sarhuHunRiverCenterZ(HUN_NORTH_FORD_X);
 
+const BAIHUA_CREEK_PTS: readonly TerrainVec2[] = [
+  { x: -215, z: 340 },
+  { x: -220, z: 225 },
+  { x: -238, z: 125 },
+  { x: -250, z: -41 },
+];
+
+const TIEBEI_RIDGE_PTS: readonly TerrainVec2[] = [
+  { x: -76, z: -90 },
+  { x: 40, z: -118 },
+  { x: 180, z: -135 },
+  { x: 360, z: -142 },
+  { x: 495, z: -146 },
+];
+
+export function sarhuBaihuaCreekDist(x: number, z: number): number {
+  return distToPolyline(x, z, BAIHUA_CREEK_PTS);
+}
+
+export function sarhuTiebeiRidgeDist(x: number, z: number): number {
+  return distToPolyline(x, z, TIEBEI_RIDGE_PTS);
+}
+
 // ============================================================================
 // 960m 第一关统一坐标配置入口（SARHU_WORLD_CONFIG / WORLD）
 // ============================================================================
@@ -245,24 +268,24 @@ export const SARHU_WORLD_CONFIG = {
   corridorHalfZ: SARHU_CORRIDOR_HALF_Z,
   waterLevel: SARHU_WATER_LEVEL,
 
-  // 0. 两河浮冰交汇口 & 西来抚顺关入口
+  // 0. 两河交汇口 & 西来抚顺关入口
   confluenceCenter: { x: CONFLUENCE_X, z: CONFLUENCE_Z },
   fushunGateCenter: { x: -430, z: 42 },
 
   // 1. 西岸滞留重型车营与大将军炮/大型佛郎机炮（河西泥滩）
   strandedWagonsCenter: { x: -285, z: 34 },
 
-  // 2. 西南高地：萨尔浒山大营
+  // 2. 西南高地：萨尔浒山大营（东南—西北缓脊台地）
   campCenter: { x: -275, z: 210 },
   campRadius: 36,
 
-  // 3. 东半岛五段纵深核心节点与远方吉林崖地标（非第二可玩战场）
+  // 3. 东半岛五段纵深节点 & 铁背山西端险崖吉林崖（扼苏子河口、西瞰浑河谷，非第二可玩战场）
   vanguardCenter: { x: -26, z: 6 },
   outpostCenter: { x: 75, z: -10 },
   midValleyCenter: { x: 185, z: -26 },
   highlandCenter: { x: 295, z: -42 },
-  jilinCliffCenter: { x: 392, z: -124 },
-  jilinCliffRadius: 68,
+  jilinCliffCenter: { x: -76, z: -90 },
+  jilinCliffRadius: 46,
   eastReinforcePass: { x: 432, z: -20 },
   northPassCenter: { x: -40, z: -255 },
 
@@ -306,6 +329,12 @@ export const SARHU_WORLD_CONFIG = {
     { x: -322, z: 112 },
     { x: -292, z: 176 },
   ] as TerrainVec2[],
+
+  // 萨尔浒河（百花河）：沿萨尔浒山东麓向北汇入浑河的浅卵石溪沟（零碰撞，非阻渡深水）
+  baihuaCreek: BAIHUA_CREEK_PTS,
+
+  // 铁背山东西向山脊骨架线（西端为吉林崖，向东延展）
+  tiebeiRidge: TIEBEI_RIDGE_PTS,
 
   // 中段缓坡溪谷融雪浅溪中心线（零碰撞、浅干/湿泥凹谷，不替代主河道阻渡）
   midValleyCreek: [
@@ -473,49 +502,67 @@ function computeSarhuFordBlend(x: number, z: number): number {
 
 /**
  * 960m 地形原始程序化高程发生器（仅在烘焙 512×512 高度图时调用一次，保证主线程与 simWorker 完全同源）。
+ * 1619 蓄水前真实河谷骨架：
+ *  - 铁背山（东西长脊）北绝壁临浑河、西端陡落成吉林崖 `(-76,-90)` 俯瞰苏子河口与浑河谷；
+ *  - 萨尔浒山（东南—西北缓脊）位于西南，平缓可仰攻；萨尔浒河/百花河沿其东麓向北汇入浑河；
+ *  - 宽谷窄水：30–36m 主槽 + 卵石边滩/沙洲 + 一级阶地枯草漫滩，消除水库大湖岸线感。
  */
 function generateSarhuRawHeight(x: number, z: number): number {
-  // 1. 西南板块：萨尔浒山高地大营 (-275, 210) —— 缓坡可仰攻/可守营（坡度 ≤ 12°）
+  // 1. 西南板块：萨尔浒山大营 (-275, 210) —— 东南至西北走向缓脊台地（坡度 ≤ 12°–15°）
   const dxCamp = x - SARHU_WORLD_CONFIG.campCenter.x;
   const dzCamp = z - SARHU_WORLD_CONFIG.campCenter.z;
-  const dCampSq = dxCamp * dxCamp + dzCamp * dzCamp;
-  const sarhuCampHill = 14.5 * Math.exp(-dCampSq / (2 * 96 * 88));
-  const sarhuCampFlat = Math.exp(-dCampSq / (2 * 42 * 42));
+  const cosSarhu = 0.7518; // ~41° SE-NW 走向（+X东/+Z南坐标系中 SE 为 (+1,+1)）
+  const sinSarhu = 0.6593;
+  const uSarhu = dxCamp * cosSarhu + dzCamp * sinSarhu;
+  const vSarhu = -dxCamp * sinSarhu + dzCamp * cosSarhu;
+  const sarhuCampHill = 14.0 * Math.exp(-0.5 * ((uSarhu / 132) ** 2 + (vSarhu / 72) ** 2));
+  const sarhuCampFlat = Math.exp(-0.5 * ((uSarhu / 52) ** 2 + (vSarhu / 44) ** 2));
 
   // 2. 西岸抚顺关来路与重车滩涂微坡（坡度 ≤ 5°）
   const fushunWestBench = gaussianHill(x, z, -355, 58, 130, 100, 4.6);
 
   // 3. 东半岛前哨与先锋展开台地（缓坡开阔，坡度 ≤ 6°）
-  const vanguardTerrace = gaussianHill(x, z, 28, -6, 128, 105, 5.2);
+  const vanguardTerrace = gaussianHill(x, z, 28, -6, 132, 104, 5.2);
   const vanguardFlat = Math.exp(
     -(
-      ((x - SARHU_WORLD_CONFIG.vanguardCenter.x) / 86) ** 2 +
+      ((x - SARHU_WORLD_CONFIG.vanguardCenter.x) / 88) ** 2 +
       ((z - SARHU_WORLD_CONFIG.vanguardCenter.z) / 72) ** 2
     ) * 0.5,
   );
 
-  // 4. 中段缓坡溪谷拉锯区（340–620m）：南北低缓丘陵（≤ 10°）+ 中央浅溪凹谷（≤ 6°）
-  const midNorthHill = gaussianHill(x, z, 178, -120, 74, 62, 12.2);
-  const midSouthHill = gaussianHill(x, z, 192, 112, 78, 66, 13.0);
+  // 4. 中段缓坡溪谷拉锯区（340–620m）：南侧低缓丘陵 + 中央融雪浅溪凹谷
+  const midSouthHill = gaussianHill(x, z, 192, 114, 78, 66, 12.8);
   const creekDist = distToPolyline(x, z, SARHU_WORLD_CONFIG.midValleyCreek);
-  const creekSwale = -(1 - smoothStepLocal(6, 30, creekDist)) * 1.9;
+  const creekSwale = -(1 - smoothStepLocal(5, 28, creekDist)) * 1.9;
 
-  // 5. 高地与双侧翼（620–800m）：中央主高地（≤ 13°）+ 北侧翼丘（≤ 14°）+ 南侧翼含中坡肩部（20°–24°）
-  const eastMainHighland = gaussianHill(x, z, 295, -42, 76, 68, 17.2);
-  const northFlankHill = gaussianHill(x, z, 248, -158, 58, 48, 15.8);
-  // 南侧翼山脊：西向缓坡可上，陡肩坡度 21°–23.5°（骑兵禁入 >20°，步兵可慢行 ≤24°）
+  // 5. 高地与双侧翼（620–800m）：中央主高地（≤ 13°）+ 东坡北过渡丘（≤ 14°）+ 南侧翼含中坡肩部（20°–24°）
+  const eastMainHighland = gaussianHill(x, z, 295, -42, 78, 66, 16.5);
   const sf = SARHU_WORLD_CONFIG.southFlankMidSlopeCenter;
   const southFlankSpur = gaussianHill(x, z, sf.x, sf.z, 36, 31, 21.8);
 
-  // 6. 界藩山吉林崖险要断崖（远方地标与战报源，≥ 32° 强制深灰岩壁，严禁直爬）
-  const dJilin = Math.hypot(
-    x - SARHU_WORLD_CONFIG.jilinCliffCenter.x,
-    z - SARHU_WORLD_CONFIG.jilinCliffCenter.z,
-  );
-  const jilinCliffRamp = 1 - smoothStepLocal(36, 74, dJilin);
-  const jilinCliffHeight =
-    jilinCliffRamp * 48.0 +
-    jilinCliffRamp * ridgedFbm(x * 0.024 + 1.1, z * 0.024 - 1.9) * 8.5;
+  // 6. 铁背山东西向长脊 & 西端险崖「吉林崖」(-76, -90)
+  //    北临浑河绝壁、西端绝壁俯瞰苏子河口与浑河谷（≥32° 禁爬），南坡高处 20°–24° 后缓落至主战场走廊
+  const dJilinDx = x - SARHU_WORLD_CONFIG.jilinCliffCenter.x;
+  const dJilinDz = z - SARHU_WORLD_CONFIG.jilinCliffCenter.z;
+  const dJilinEllip = Math.hypot(dJilinDx * 0.92, dJilinDz * 1.12);
+  const jilinCliffRamp = 1 - smoothStepLocal(12, 42, dJilinEllip);
+  const jilinSummitCrag =
+    jilinCliffRamp * (45.0 + ridgedFbm(x * 0.028 + 1.1, z * 0.028 - 1.9) * 7.5);
+
+  // 铁背山东延山脊（(-76,-90) -> (40,-118) -> (180,-135) -> (360,-142) -> (495,-146)）
+  const dTiebei = sarhuTiebeiRidgeDist(x, z);
+  const isNorthOfTiebei = z < -118 - smoothStepLocal(-76, 360, x) * 24;
+  const tiebeiCrest = 1 - smoothStepLocal(0, 24, dTiebei);
+  const tiebeiMidShoulder = 1 - smoothStepLocal(18, isNorthOfTiebei ? 38 : 62, dTiebei);
+  const tiebeiSouthApron = 1 - smoothStepLocal(44, 78, dTiebei);
+  const tiebeiEastMask = smoothStepLocal(-96, -20, x);
+  const tiebeiHeight =
+    tiebeiEastMask *
+    (tiebeiCrest * (29.0 + ridgedFbm(x * 0.025 + 0.7, z * 0.028 - 2.3) * 9.0) +
+      tiebeiMidShoulder * 13.0 +
+      tiebeiSouthApron * 4.2);
+
+  const jilinCliffHeight = Math.max(jilinSummitCrag, tiebeiHeight);
 
   // 7. 外围崇山岩壁收边（核心作战走廊 960m×720m 以外：|z| > 360 或远东西外缘，斜率 ≥ 32°）
   const dEastPass = Math.hypot(
@@ -561,27 +608,25 @@ function generateSarhuRawHeight(x: number, z: number): number {
   // 浑河北岸中景丘陵（非可玩重点，缓坡过渡到北缘山墙）
   const northBankHills =
     gaussianHill(x, z, -170, -240, 110, 75, 16.0) +
-    gaussianHill(x, z, 110, -280, 100, 70, 18.0);
+    gaussianHill(x, z, 70, -310, 110, 68, 19.0);
 
   // 温和宏观与微观起伏（绝不制造毛刺峭壁）
   const macroUndul =
     fbm(x * 0.0068 + 4.2, z * 0.0068 - 3.1) *
-    2.2 *
-    (1 - 0.7 * vanguardFlat) *
-    (1 - 0.72 * sarhuCampFlat);
+    2.1 *
+    (1 - 0.72 * vanguardFlat) *
+    (1 - 0.76 * sarhuCampFlat);
   const microDetail =
-    fbm(x * 0.024 - 2.8, z * 0.024 + 5.7) * 0.32 * (1 - 0.75 * vanguardFlat);
+    fbm(x * 0.024 - 2.8, z * 0.024 + 5.7) * 0.3 * (1 - 0.78 * vanguardFlat);
 
   let landY =
     3.0 +
     sarhuCampHill +
     fushunWestBench +
     vanguardTerrace +
-    midNorthHill +
     midSouthHill +
     creekSwale +
     eastMainHighland +
-    northFlankHill +
     southFlankSpur +
     northBankHills +
     jilinCliffHeight +
@@ -589,12 +634,20 @@ function generateSarhuRawHeight(x: number, z: number): number {
     macroUndul +
     microDetail;
 
-  // 萨尔浒山大营营盘平台整平 (~17.0m)
-  landY = lerp(landY, 17.0, sarhuCampFlat * 0.76);
+  // 萨尔浒山大营营盘阶地整平 (~16.8m，覆盖东垣与北敌台所在台地)
+  landY = lerp(landY, 16.8, sarhuCampFlat * 0.78);
   // 先锋开局台地适度整平 (~7.8m)
   landY = lerp(landY, 7.8, vanguardFlat * 0.62);
 
-  // 8. 浑河 & 苏子河下切：缓坡浅滩与局部陡坎交替（非全线刀切峭壁）
+  // 萨尔浒河（百花河）浅卵石溪沟：沿萨尔浒山东麓向北汇入浑河（浅凹谷，绝不深过水面）
+  const baihuaDist = sarhuBaihuaCreekDist(x, z);
+  if (baihuaDist < 18 && sarhuHunSignedDist(x, z) > 8) {
+    const creekProfile = 1 - smoothStepLocal(3.5, 18.0, baihuaDist);
+    const creekTargetY = Math.max(SARHU_WATER_LEVEL + 0.65, landY - 1.35);
+    landY = lerp(landY, creekTargetY, creekProfile * 0.72);
+  }
+
+  // 8. 宽谷窄水（【玩法改编】三级河谷阶地）：水面(30–36m) → 卵石边滩/沙洲 → 枯草一级漫滩 → 山麓缓坡
   const fordFactor = computeSarhuFordBlend(x, z);
   const roadDist = Math.min(
     distToPolyline(x, z, SARHU_WORLD_CONFIG.fushunNorthRoad),
@@ -604,45 +657,70 @@ function generateSarhuRawHeight(x: number, z: number): number {
   const roadCalm = 1 - smoothStepLocal(14, 34, roadDist);
   const calmBank = clamp01(Math.max(fordFactor, roadCalm));
 
-  // 浑河下切
+  // 吉林崖及铁背山北侧濒浑河段保留高崖直落河谷，不让河滩平台削矮山脊本体
+  const nearJilinCliffBody = clamp01(
+    Math.max(
+      1 - smoothStepLocal(24, 48, dJilinEllip),
+      (1 - smoothStepLocal(24, 46, dTiebei)) * tiebeiEastMask,
+    ),
+  );
+
+  // 浑河下切（窄主槽 + 宽谷卵石滩与一级漫滩阶地：采用柔性和最小化，斜率 ≤ 12° 无陡坎接缝）
   const hunSigned = sarhuHunSignedDist(x, z);
   const hunCutWave = smoothStepLocal(0.28, 0.72, Math.sin(x * 0.024 + 0.9)) * (1 - calmBank);
-  const hunBankPad = lerp(lerp(40.0, 10.5, hunCutWave), 50.0, fordFactor);
-  if (hunSigned < hunBankPad) {
+  if (hunSigned < 52.0) {
     const deepBedY = SARHU_WATER_LEVEL - 3.4;
     const fordBedY =
       SARHU_WATER_LEVEL - 0.22 + smoothNoise(x * 0.35 + 3.1, z * 0.35 - 1.7) * 0.2;
     const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
-    const bankEdgeY = lerp(SARHU_WATER_LEVEL - 0.35, SARHU_WATER_LEVEL + 0.32, fordFactor);
+    const shoreY = lerp(SARHU_WATER_LEVEL - 0.25, SARHU_WATER_LEVEL + 0.35, fordFactor);
 
     if (hunSigned <= 0) {
-      const chT = smoothStepLocal(-5.5, 0, hunSigned);
-      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
+      const chT = smoothStepLocal(-5.8, 0, hunSigned);
+      landY = Math.min(landY, lerp(targetBedY, shoreY, chT));
+    } else if (nearJilinCliffBody < 0.35) {
+      const bankSlope = lerp(0.21, 0.34, hunCutWave * 0.5) * (1 - fordFactor * 0.3);
+      const barCapY =
+        hunSigned <= 12.0
+          ? lerp(shoreY, SARHU_WATER_LEVEL + 1.38 + smoothNoise(x * 0.08, z * 0.08) * 0.2, hunSigned / 12.0)
+          : SARHU_WATER_LEVEL + 1.38 + (hunSigned - 12.0) * bankSlope;
+      const capY = lerp(barCapY, landY, nearJilinCliffBody);
+      // 平滑取小：保证从卵石滩到漫滩再到山麓缓坡永远 ≤ ~13°
+      const diff = landY - capY;
+      if (diff > -1.5) {
+        const h = clamp01(0.5 + 0.5 * (diff / 2.2));
+        landY = lerp(landY, capY, h) - 0.55 * h * (1 - h);
+      }
     } else {
-      const linT = clamp01(hunSigned / hunBankPad);
-      const slopeT = lerp(linT, smoothStepLocal(0, 1, linT), 0.38);
-      landY = lerp(bankEdgeY, landY, slopeT);
+      const cliffToeT = smoothStepLocal(0, 12.0, hunSigned);
+      landY = lerp(shoreY, landY, cliffToeT);
     }
   }
 
-  // 苏子河下切
+  // 苏子河下切（窄主槽 + 宽谷卵石边滩与一级阶地：平缓过渡无陡坎接缝）
   const suziSigned = sarhuSuziSignedDist(x, z);
   const suziCutWave = smoothStepLocal(0.32, 0.76, Math.cos(z * 0.026 - 0.5)) * (1 - calmBank);
-  const suziBankPad = lerp(lerp(40.0, 10.5, suziCutWave), 50.0, fordFactor);
-  if (suziSigned < suziBankPad) {
+  if (suziSigned < 68.0) {
     const deepBedY = SARHU_WATER_LEVEL - 3.2;
     const fordBedY =
       SARHU_WATER_LEVEL - 0.22 + smoothNoise(x * 0.32 - 1.4, z * 0.32 + 2.6) * 0.2;
     const targetBedY = lerp(deepBedY, fordBedY, fordFactor);
-    const bankEdgeY = lerp(SARHU_WATER_LEVEL - 0.32, SARHU_WATER_LEVEL + 0.32, fordFactor);
+    const shoreY = lerp(SARHU_WATER_LEVEL - 0.24, SARHU_WATER_LEVEL + 0.35, fordFactor);
 
     if (suziSigned <= 0) {
-      const chT = smoothStepLocal(-5.2, 0, suziSigned);
-      landY = Math.min(landY, lerp(targetBedY, bankEdgeY, chT));
+      const chT = smoothStepLocal(-5.5, 0, suziSigned);
+      landY = Math.min(landY, lerp(targetBedY, shoreY, chT));
     } else {
-      const linT = clamp01(suziSigned / suziBankPad);
-      const slopeT = lerp(linT, smoothStepLocal(0, 1, linT), 0.38);
-      landY = lerp(bankEdgeY, landY, slopeT);
+      const bankSlope = lerp(0.21, 0.32, suziCutWave * 0.5) * (1 - fordFactor * 0.3);
+      const capY =
+        suziSigned <= 12.0
+          ? lerp(shoreY, SARHU_WATER_LEVEL + 1.35 + smoothNoise(x * 0.08 + 2.1, z * 0.08 - 1.3) * 0.2, suziSigned / 12.0)
+          : SARHU_WATER_LEVEL + 1.35 + (suziSigned - 12.0) * bankSlope;
+      const diff = landY - capY;
+      if (diff > -1.5) {
+        const h = clamp01(0.5 + 0.5 * (diff / 2.2));
+        landY = lerp(landY, capY, h) - 0.55 * h * (1 - h);
+      }
     }
   }
 

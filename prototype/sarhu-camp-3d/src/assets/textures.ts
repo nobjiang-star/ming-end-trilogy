@@ -18,6 +18,10 @@ export interface AssetTextureSet {
   terrainDiffuse: THREE.CanvasTexture;
   terrainBump: THREE.CanvasTexture;
   terrainRoughness: THREE.CanvasTexture;
+  gneissRock: PbrTextureMaps;
+  riverCobble: PbrTextureMaps;
+  earlySpringOakTwigs: THREE.CanvasTexture;
+  dryGrassTuft: THREE.CanvasTexture;
   deciduousFoliage: THREE.CanvasTexture;
   pineFoliage: THREE.CanvasTexture;
   smokeSprite: THREE.CanvasTexture;
@@ -816,6 +820,234 @@ function buildTerrainMaps(anisotropy: number): {
 }
 
 /**
+ * 7b. 浑南太古宙片麻岩条带 PBR 纹理（灰褐—暗灰—石英浅脉斜向片麻理 + 节理裂隙）
+ */
+function buildGneissRockMaps(anisotropy: number): PbrTextureMaps {
+  const size = 512;
+  const cMap = createCanvas(size);
+  const cBump = createCanvas(size);
+  const cRough = createCanvas(size);
+
+  const mapImg = cMap.ctx.createImageData(size, size);
+  const bumpImg = cBump.ctx.createImageData(size, size);
+  const roughImg = cRough.ctx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+
+      const warp = tileFbm(u, v, 5, 3, 1301) * 0.22;
+      const bandCoord = ((v * 5.0 + u * 1.4 + warp) % 1 + 1) % 1;
+      const foliation = Math.sin(bandCoord * Math.PI * 2) * 0.5 + 0.5;
+      const vein = Math.pow(Math.max(0, Math.sin((bandCoord * 2.0 + 0.35) * Math.PI * 2)), 6);
+      const grain = tileFbm(u, v, 24, 3, 1327);
+      const joint = tileFbm(u * 1.2 + v * 0.4, v * 0.7 - u * 0.3, 10, 3, 1361);
+      const crack = Math.pow(Math.max(0, 1 - Math.abs(joint - 0.48) * 14.0), 2);
+      const ironStain = Math.max(0, tileFbm(u, v, 6, 3, 1399) - 0.62) * 1.6;
+
+      // Archaean gneiss grey-brown-slate banding
+      let luma = 88 + foliation * 38 + (grain - 0.5) * 24 + vein * 42 - crack * 52;
+      let r = luma * 1.04 + ironStain * 24;
+      let g = luma * 0.99 + ironStain * 10;
+      let b = luma * 0.94 - ironStain * 6;
+
+      const bump = 112 + (foliation - 0.5) * 72 + (grain - 0.5) * 44 + vein * 28 - crack * 110;
+      const rough = 204 + crack * 44 - vein * 28 - (grain - 0.5) * 22;
+
+      mapImg.data[idx] = clampByte(r);
+      mapImg.data[idx + 1] = clampByte(g);
+      mapImg.data[idx + 2] = clampByte(b);
+      mapImg.data[idx + 3] = 255;
+
+      const bv = clampByte(bump);
+      bumpImg.data[idx] = bv;
+      bumpImg.data[idx + 1] = bv;
+      bumpImg.data[idx + 2] = bv;
+      bumpImg.data[idx + 3] = 255;
+
+      const rv = clampByte(rough);
+      roughImg.data[idx] = rv;
+      roughImg.data[idx + 1] = rv;
+      roughImg.data[idx + 2] = rv;
+      roughImg.data[idx + 3] = 255;
+    }
+  }
+
+  cMap.ctx.putImageData(mapImg, 0, 0);
+  cBump.ctx.putImageData(bumpImg, 0, 0);
+  cRough.ctx.putImageData(roughImg, 0, 0);
+
+  return {
+    map: finalizeTexture(cMap.canvas, true, true, anisotropy),
+    bumpMap: finalizeTexture(cBump.canvas, false, true, anisotropy),
+    roughnessMap: finalizeTexture(cRough.canvas, false, true, anisotropy),
+  };
+}
+
+/**
+ * 7c. 浑河/苏子河浅滩磨圆卵石与粗砂砾 PBR 纹理
+ */
+function buildRiverCobbleMaps(anisotropy: number): PbrTextureMaps {
+  const size = 256;
+  const cMap = createCanvas(size);
+  const cBump = createCanvas(size);
+  const cRough = createCanvas(size);
+
+  const mapImg = cMap.ctx.createImageData(size, size);
+  const bumpImg = cBump.ctx.createImageData(size, size);
+  const roughImg = cRough.ctx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+      const speck = tileFbm(u, v, 18, 3, 1451);
+      const sand = tileFbm(u, v, 8, 3, 1483);
+      const luma = 124 + (speck - 0.5) * 46 + (sand - 0.5) * 28;
+      mapImg.data[idx] = clampByte(luma * 1.03);
+      mapImg.data[idx + 1] = clampByte(luma * 0.99);
+      mapImg.data[idx + 2] = clampByte(luma * 0.92);
+      mapImg.data[idx + 3] = 255;
+
+      const bv = clampByte(120 + (speck - 0.5) * 90);
+      bumpImg.data[idx] = bv;
+      bumpImg.data[idx + 1] = bv;
+      bumpImg.data[idx + 2] = bv;
+      bumpImg.data[idx + 3] = 255;
+
+      const rv = clampByte(150 + (1 - speck) * 65);
+      roughImg.data[idx] = rv;
+      roughImg.data[idx + 1] = rv;
+      roughImg.data[idx + 2] = rv;
+      roughImg.data[idx + 3] = 255;
+    }
+  }
+
+  cMap.ctx.putImageData(mapImg, 0, 0);
+  cBump.ctx.putImageData(bumpImg, 0, 0);
+  cRough.ctx.putImageData(roughImg, 0, 0);
+
+  return {
+    map: finalizeTexture(cMap.canvas, true, true, anisotropy),
+    bumpMap: finalizeTexture(cBump.canvas, false, true, anisotropy),
+    roughnessMap: finalizeTexture(cRough.canvas, false, true, anisotropy),
+  };
+}
+
+/**
+ * 8a. 1619 年 4 月辽东早春蒙古栎/辽东栎枯枝微芽簇（几乎无绿叶，仅残存少量枯褐宿存叶与春芽）
+ */
+function buildEarlySpringOakTwigs(anisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = createCanvas(size);
+  ctx.clearRect(0, 0, size, size);
+
+  const rng = makeRng(161904);
+
+  const drawOakBranch = (
+    x: number,
+    y: number,
+    angle: number,
+    len: number,
+    width: number,
+    depth: number,
+  ) => {
+    const x2 = x + Math.cos(angle) * len;
+    const y2 = y + Math.sin(angle) * len;
+    ctx.strokeStyle = depth <= 1 ? '#5b4b3c' : depth === 2 ? '#4a3c30' : '#3b3026';
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(
+      (x + x2) * 0.5 + (rng() - 0.5) * len * 0.28,
+      (y + y2) * 0.5 + (rng() - 0.5) * len * 0.28,
+      x2,
+      y2,
+    );
+    ctx.stroke();
+
+    if (depth <= 1) {
+      // Tiny spring buds + sparse marcescent dried russet oak leaves (2-3 max)
+      const budCount = 2 + Math.floor(rng() * 3);
+      for (let i = 0; i < budCount; i++) {
+        const t = 0.45 + rng() * 0.55;
+        const bx = x + (x2 - x) * t;
+        const by = y + (y2 - y) * t;
+        ctx.fillStyle = rng() > 0.35 ? '#756145' : '#857548';
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2 + rng() * 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (rng() > 0.58) {
+        const la = angle + (rng() - 0.5) * 1.6;
+        ctx.save();
+        ctx.translate(x2, y2);
+        ctx.rotate(la);
+        ctx.fillStyle = rng() > 0.5 ? '#87633e' : '#735334';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 7 + rng() * 5, 3.2 + rng() * 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      return;
+    }
+
+    const branches = 2 + (rng() > 0.4 ? 1 : 0);
+    for (let i = 0; i < branches; i++) {
+      const spread = (i - (branches - 1) * 0.5) * (0.58 + rng() * 0.38);
+      drawOakBranch(
+        x + (x2 - x) * (0.48 + rng() * 0.5),
+        y + (y2 - y) * (0.48 + rng() * 0.5),
+        angle + spread,
+        len * (0.62 + rng() * 0.16),
+        width * 0.64,
+        depth - 1,
+      );
+    }
+  };
+
+  drawOakBranch(size * 0.5, size * 0.94, -Math.PI * 0.5, 134, 9.0, 4);
+  drawOakBranch(size * 0.5, size * 0.78, -Math.PI * 0.76, 108, 6.2, 3);
+  drawOakBranch(size * 0.5, size * 0.76, -Math.PI * 0.24, 108, 6.2, 3);
+
+  return finalizeTexture(canvas, true, false, anisotropy);
+}
+
+/**
+ * 8c. 早春枯黄越冬杂草/枯蒿丛（Alpha 镂空叶片簇）
+ */
+function buildDryGrassTuft(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = createCanvas(size);
+  ctx.clearRect(0, 0, size, size);
+
+  const rng = makeRng(161944);
+  const palette = ['#a48e58', '#8d7849', '#b59d65', '#76643c', '#988351'];
+
+  for (let i = 0; i < 42; i++) {
+    const bx = size * (0.24 + rng() * 0.52);
+    const by = size * 0.96;
+    const h = size * (0.36 + rng() * 0.52);
+    const lean = (rng() - 0.5) * size * 0.42;
+    const w = 3.2 + rng() * 3.8;
+
+    ctx.strokeStyle = palette[Math.floor(rng() * palette.length)];
+    ctx.lineWidth = w;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.quadraticCurveTo(bx + lean * 0.42, by - h * 0.62, bx + lean, by - h);
+    ctx.stroke();
+  }
+
+  return finalizeTexture(canvas, true, false, anisotropy);
+}
+
+/**
  * 8. 辽东早春稀疏落叶细枝簇（枯褐细枝 + 稀疏残叶/嫩芽，杜绝方块树叶）
  */
 function buildDeciduousFoliage(anisotropy: number): THREE.CanvasTexture {
@@ -1072,6 +1304,10 @@ export function getAssetTextures(maxAnisotropy = 8): AssetTextureSet {
     terrainDiffuse: terrain.diffuse,
     terrainBump: terrain.bump,
     terrainRoughness: terrain.roughness,
+    gneissRock: buildGneissRockMaps(aniso),
+    riverCobble: buildRiverCobbleMaps(aniso),
+    earlySpringOakTwigs: buildEarlySpringOakTwigs(aniso),
+    dryGrassTuft: buildDryGrassTuft(aniso),
     deciduousFoliage: buildDeciduousFoliage(aniso),
     pineFoliage: buildPineFoliage(aniso),
     smokeSprite: buildSmokeSprite(aniso),

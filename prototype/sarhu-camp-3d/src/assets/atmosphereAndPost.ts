@@ -11,13 +11,14 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import type { PerformanceTier } from '../shared/contracts';
 
-/** 低角度晨光方向（约 29° 高度角，东南偏东照射，凸显山脊明暗与士兵投影） */
-export const MORNING_SUN_DIR = new THREE.Vector3(145, 92, 82).normalize();
+/** 1619 年 4 月辽东午后偏斜春光方向（约 25° 高度角，东南偏南/东侧照亮铁背山与萨尔浒山坡面层次） */
+export const MORNING_SUN_DIR = new THREE.Vector3(154, 78, 96).normalize();
 
 let heightFogPatched = false;
 
 /**
- * 幂等注入「距离指数雾 + 河谷低空高度雾」着色器补丁。
+ * 幂等注入「距离空气透视雾 + 河谷低空轻霭」着色器补丁。
+ * 前景 0–75m 保持通透清晰以保证战阵可读性，远景山岭与河谷低凹处逐层融入初春淡霭。
  * 必须在任何场景材质首次编译/渲染前调用。
  */
 export function installHeightFogShaderPatch(): void {
@@ -49,14 +50,15 @@ export function installHeightFogShaderPatch(): void {
   THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
 \t#ifdef FOG_EXP2
 \t\tfloat distFog = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-\t\tfloat heightFactor = exp( - max( 0.0, vFogWorldY + 4.2 ) * 0.072 );
-\t\tfloat distMask = smoothstep( 48.0, 420.0, vFogDepth );
-\t\tfloat heightFog = heightFactor * distMask * clamp( fogDensity * 185.0, 0.0, 0.44 );
-\t\tfloat fogFactor = clamp( 1.0 - ( 1.0 - distFog ) * ( 1.0 - heightFog ), 0.0, 0.92 );
+\t\tfloat heightFactor = exp( - max( 0.0, vFogWorldY + 3.8 ) * 0.068 );
+\t\tfloat distMask = smoothstep( 64.0, 460.0, vFogDepth );
+\t\tfloat heightFog = heightFactor * distMask * clamp( fogDensity * 210.0, 0.0, 0.46 );
+\t\tfloat fogFactor = clamp( 1.0 - ( 1.0 - distFog ) * ( 1.0 - heightFog ), 0.0, 0.90 );
 \t#else
 \t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
 \t#endif
-\tgl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+\tvec3 valleyMistColor = mix( fogColor, fogColor * vec3( 1.03, 1.02, 0.98 ), 0.35 );
+\tgl_FragColor.rgb = mix( gl_FragColor.rgb, valleyMistColor, fogFactor );
 #endif`;
 }
 
@@ -205,12 +207,12 @@ export function createEnhancedEarlySpringSky(
 
   const uniforms = {
     uSunDir: { value: sunDir.clone().normalize() },
-    uHorizonColor: { value: new THREE.Color('#b5c0ca') },
-    uMidColor: { value: new THREE.Color('#8699ab') },
-    uZenithColor: { value: new THREE.Color('#4f647c') },
-    uSunColor: { value: new THREE.Color('#ffe5be') },
-    uSunGlowStrength: { value: 0.42 },
-    uCloudContrast: { value: 0.14 },
+    uHorizonColor: { value: new THREE.Color('#c2c8cc') },
+    uMidColor: { value: new THREE.Color('#889cae') },
+    uZenithColor: { value: new THREE.Color('#4b627b') },
+    uSunColor: { value: new THREE.Color('#ffe4ba') },
+    uSunGlowStrength: { value: 0.46 },
+    uCloudContrast: { value: 0.16 },
     uBrightness: { value: 1.0 },
   };
 
