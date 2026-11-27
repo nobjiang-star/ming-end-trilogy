@@ -272,7 +272,7 @@ export const SARHU_WORLD_CONFIG = {
   confluenceCenter: { x: CONFLUENCE_X, z: CONFLUENCE_Z },
   fushunGateCenter: { x: -430, z: 42 },
 
-  // 1. 西岸滞留重型车营与大将军炮/大型佛郎机炮（河西泥滩）
+  // 1. 西岸滞留重型车营与滞后火器占位（河西泥滩；非红夷炮，具体炮型未定）
   strandedWagonsCenter: { x: -285, z: 34 },
 
   // 2. 西南高地：萨尔浒山大营（东南—西北缓脊台地）

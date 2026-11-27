@@ -23,6 +23,7 @@ import {
   type SquadSnapshot,
   type Vec2,
 } from '../shared/contracts';
+import { MING_ARCHER_TUNING, VFX_ARCHER_TUNING } from '../sim/combatTuning';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
 type NormalParticleKind = 'smoke' | 'dust';
@@ -77,6 +78,8 @@ interface PooledArrow {
   planted: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  gravity: number;
+  squadId: string;
   age: number;
   maxAge: number;
   isMing: boolean;
@@ -744,6 +747,8 @@ export class BattleVfxManager {
         planted: false,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        gravity: 15.5,
+        squadId: '',
         age: 0,
         maxAge: 8,
         isMing: false,
@@ -1161,20 +1166,25 @@ transformed.y -= fx * fx * 0.055;`,
     const originGround = sampleTerrainHeight(ev.x, ev.z);
     const originWallLift = Math.max(0, ev.y - originGround);
 
-    // 每次齐射喷出 20–32 团厚重白灰前装硝烟与枪口火光
-    const puffCount = clamp(Math.ceil((ev.count ?? 36) * 0.65), 20, 32);
-    const frontSpan = Math.min(18.0, Math.max(9.0, puffCount * 0.65));
+    const isSalvo = ev.fireMode === 'SALVO_FIRE';
+    const rankShift = ev.fireMode === 'RANK_FIRE' ? (1 - (ev.rankIndex ?? 0)) * 0.95 : 0;
+
+    // 齐射爆发：26–38 团厚密烟墙；分层轮放：14–24 团错峰烟浪
+    const puffCount = isSalvo
+      ? clamp(Math.ceil((ev.count ?? 44) * 0.72), 26, 38)
+      : clamp(Math.ceil((ev.count ?? 28) * 0.62), 14, 24);
+    const frontSpan = Math.min(20.0, Math.max(9.0, puffCount * 0.62));
 
     for (let s = 0; s < puffCount; s++) {
       const t = puffCount > 1 ? s / (puffCount - 1) - 0.5 : 0;
       const lateral = t * frontSpan + (Math.random() - 0.5) * 1.4;
-      const depth = (Math.random() - 0.3) * 1.8;
+      const depth = rankShift + (Math.random() - 0.3) * (isSalvo ? 2.4 : 1.5);
       const ox = ev.x + perpX * lateral + dirX * (0.65 + depth);
       const oz = ev.z + perpZ * lateral + dirZ * (0.65 + depth);
       const oy =
         sampleTerrainHeight(ox, oz) + (originWallLift > 0.4 ? originWallLift : 0) + 1.38;
 
-      if (s % 2 === 0 || s < 14) {
+      if (s % 2 === 0 || s < (isSalvo ? 18 : 11)) {
         this.spawnAdditiveParticle({
           kind: 'flash',
           x: ox + dirX * 0.32,
@@ -1183,10 +1193,10 @@ transformed.y -= fx * fx * 0.055;`,
           vx: dirX * 1.8,
           vy: 0.16,
           vz: dirZ * 1.8,
-          life: 0.11,
-          startScale: 0.48,
-          endScale: 0.98,
-          peakOpacity: 0.92,
+          life: isSalvo ? 0.13 : 0.11,
+          startScale: isSalvo ? 0.56 : 0.46,
+          endScale: isSalvo ? 1.12 : 0.94,
+          peakOpacity: isSalvo ? 0.96 : 0.9,
           color: 0xffb257,
         });
       }
@@ -1199,10 +1209,10 @@ transformed.y -= fx * fx * 0.055;`,
         vx: dirX * (1.5 + Math.random() * 0.6) + 0.65,
         vy: 0.48 + Math.random() * 0.42,
         vz: dirZ * (1.5 + Math.random() * 0.6) + 0.45,
-        life: 4.4 + Math.random() * 2.2,
-        startScale: 0.78 + Math.random() * 0.25,
-        endScale: 3.5 + Math.random() * 1.5,
-        peakOpacity: 0.52,
+        life: (isSalvo ? 4.8 : 4.2) + Math.random() * 2.2,
+        startScale: (isSalvo ? 0.88 : 0.76) + Math.random() * 0.25,
+        endScale: (isSalvo ? 3.9 : 3.4) + Math.random() * 1.5,
+        peakOpacity: isSalvo ? 0.58 : 0.5,
         color: Math.random() > 0.42 ? 0xebe6de : 0xd9d4ca,
       });
     }
@@ -1213,11 +1223,25 @@ transformed.y -= fx * fx * 0.055;`,
     const tz = ev.targetZ ?? ev.z + 16;
     const isMingArcher =
       ev.faction === 'ming' || (ev.unitType as string | undefined) === 'ming_archer';
-    const arrowCount = clamp(
-      Math.ceil((ev.count ?? 40) * (isMingArcher ? 0.5 : 0.45)),
-      24,
-      isMingArcher ? 52 : 48,
+    const isHighArc = isMingArcher || ev.fireMode === 'ARC_FIRE' || (ev.arcHeight ?? 0) > 0;
+    const sqKey = ev.squadId ?? '';
+
+    let desiredCount = clamp(
+      Math.ceil((ev.count ?? 40) * (isHighArc ? 0.42 : 0.45)),
+      isHighArc ? 12 : 24,
+      isHighArc ? VFX_ARCHER_TUNING.MAX_VISIBLE_ARROWS_PER_SQUAD : 48,
     );
+    if (isHighArc && sqKey) {
+      let activeFlyingForSq = 0;
+      for (let k = 0; k < this.arrows.length; k++) {
+        const cur = this.arrows[k];
+        if (cur.active && !cur.planted && cur.squadId === sqKey) {
+          activeFlyingForSq++;
+        }
+      }
+      const budget = Math.max(0, VFX_ARCHER_TUNING.MAX_VISIBLE_ARROWS_PER_SQUAD - activeFlyingForSq);
+      desiredCount = Math.min(desiredCount, Math.max(4, budget));
+    }
 
     const originGround = sampleTerrainHeight(ev.x, ev.z);
     const originWallLift = Math.max(0, ev.y - originGround);
@@ -1225,7 +1249,7 @@ transformed.y -= fx * fx * 0.055;`,
     const targetWallLift =
       ev.targetY !== undefined ? Math.max(0, ev.targetY - targetGround) : 0;
 
-    for (let i = 0; i < arrowCount; i++) {
+    for (let i = 0; i < desiredCount; i++) {
       const a = this.arrows[this.arrowCursor++ % this.arrows.length];
       const sx = ev.x + (Math.random() - 0.5) * 12.0;
       const sz = ev.z + (Math.random() - 0.5) * 9.5;
@@ -1243,11 +1267,23 @@ transformed.y -= fx * fx * 0.055;`,
         Math.random() * 0.45;
 
       const horizDist = Math.hypot(ex - sx, ez - sz);
-      // 明军步营弓手高抛抛物线越墙弧射（清晰可辨的高弧弹道尾迹）
-      const flightTime = isMingArcher
-        ? clamp(horizDist / 20.5 + (Math.random() - 0.5) * 0.14, 0.55, 1.9)
-        : clamp(horizDist / 26 + (Math.random() - 0.5) * 0.14, 0.45, 1.55);
-      const gravity = 15.5;
+      let flightTime: number;
+      let gravity: number;
+      if (isHighArc) {
+        // 明军步营弓手高抛抛物线越阵/越墙弧射（复用现有箭池 +0 DC）
+        const desiredApex =
+          ev.arcHeight ??
+          clamp(
+            horizDist * VFX_ARCHER_TUNING.ARC_APEX_RATIO,
+            VFX_ARCHER_TUNING.ARC_APEX_MIN_M,
+            VFX_ARCHER_TUNING.ARC_APEX_MAX_M,
+          );
+        flightTime = clamp(horizDist / 18.5 + (Math.random() - 0.5) * 0.14, 0.72, 2.05);
+        gravity = clamp((8 * desiredApex) / (flightTime * flightTime), 15.5, 34.0);
+      } else {
+        flightTime = clamp(horizDist / 26 + (Math.random() - 0.5) * 0.14, 0.45, 1.55);
+        gravity = 15.5;
+      }
       const vx = (ex - sx) / flightTime;
       const vz = (ez - sz) / flightTime;
       const vy = (ey - sy + 0.5 * gravity * flightTime * flightTime) / flightTime;
@@ -1257,6 +1293,8 @@ transformed.y -= fx * fx * 0.055;`,
       a.age = 0;
       a.maxAge = 8.2 + Math.random() * 2.4;
       a.isMing = isMingArcher;
+      a.gravity = gravity;
+      a.squadId = sqKey;
       a.pos.set(sx, sy, sz);
       a.vel.set(vx, vy, vz);
 
@@ -1812,21 +1850,61 @@ transformed.y -= fx * fx * 0.055;`,
         }
       }
 
-      // 5. 鸟铳射程环
-      if (isMing && sq.unitType === 'ming_matchlock' && sq.selected) {
-        const rangeR = isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0;
-        col.setHex(0xe6ad52);
-        this.pushOverlayRing(
-          sq.centerX,
-          sq.centerZ,
-          rangeR,
-          rangeR,
-          0,
-          0.2,
-          col.r * 0.65,
-          col.g * 0.65,
-          col.b * 0.65,
-        );
+      // 5. 鸟铳 / 步弓射程环与孤立预警脉冲环
+      if (isMing && sq.selected) {
+        if (sq.unitType === 'ming_matchlock') {
+          const onWall = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
+          const rangeR =
+            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * (onWall ? 1.28 : 1.0);
+          col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe6ad52);
+          this.pushOverlayRing(
+            sq.centerX,
+            sq.centerZ,
+            rangeR,
+            rangeR,
+            0,
+            0.2,
+            col.r * 0.65,
+            col.g * 0.65,
+            col.b * 0.65,
+          );
+        } else if (sq.unitType === 'ming_archer') {
+          const onWall = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
+          const rangeR =
+            MING_ARCHER_TUNING.RANGED_RANGE_M *
+            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 1.2 : 1.0) *
+            (onWall ? 1.28 : 1.0);
+          col.setHex(0x88c990);
+          this.pushOverlayRing(
+            sq.centerX,
+            sq.centerZ,
+            rangeR,
+            rangeR,
+            0,
+            0.22,
+            col.r * 0.65,
+            col.g * 0.65,
+            col.b * 0.65,
+          );
+        }
+        if (
+          (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer') &&
+          (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0
+        ) {
+          const pulse = 0.6 + 0.4 * Math.sin(this.clock * 6.5);
+          col.setHex(0xe04234);
+          this.pushOverlayRing(
+            sq.centerX,
+            sq.centerZ,
+            baseRx + 2.4 + pulse * 0.6,
+            baseRz + 2.4 + pulse * 0.6,
+            sq.facing,
+            0.34,
+            col.r * pulse,
+            col.g * pulse,
+            col.b * pulse,
+          );
+        }
       }
 
       // 6. 世界战旗（InstancedMesh 合批）
@@ -2196,7 +2274,6 @@ transformed.y -= fx * fx * 0.055;`,
     }
 
     // 3. 合批羽箭与尾迹
-    const gravity = 15.5;
     let arrowWrite = 0;
     let trailVertCount = 0;
 
@@ -2210,7 +2287,8 @@ transformed.y -= fx * fx * 0.055;`,
       }
 
       if (!a.planted) {
-        a.vel.y -= gravity * safeDt;
+        const g = a.gravity || 15.5;
+        a.vel.y -= g * safeDt;
         a.pos.addScaledVector(a.vel, safeDt);
 
         const groundY = sampleTerrainHeight(a.pos.x, a.pos.z);
@@ -2235,15 +2313,15 @@ transformed.y -= fx * fx * 0.055;`,
           const bHead = a.isMing ? 0.66 : 0.94;
 
           const x1 = a.pos.x - a.vel.x * h1;
-          const y1 = a.pos.y - a.vel.y * h1 - 0.5 * gravity * h1 * h1;
+          const y1 = a.pos.y - a.vel.y * h1 - 0.5 * g * h1 * h1;
           const z1 = a.pos.z - a.vel.z * h1;
 
           const x2 = a.pos.x - a.vel.x * h2;
-          const y2 = a.pos.y - a.vel.y * h2 - 0.5 * gravity * h2 * h2;
+          const y2 = a.pos.y - a.vel.y * h2 - 0.5 * g * h2 * h2;
           const z2 = a.pos.z - a.vel.z * h2;
 
           const x3 = a.pos.x - a.vel.x * h3;
-          const y3 = a.pos.y - a.vel.y * h3 - 0.5 * gravity * h3 * h3;
+          const y3 = a.pos.y - a.vel.y * h3 - 0.5 * g * h3 * h3;
           const z3 = a.pos.z - a.vel.z * h3;
 
           const tp = this.trailPositions;

@@ -27,6 +27,7 @@ import {
   getSarhuBakedTerrain,
   type BattleEvent,
   isDeepWater,
+  isInRiverFord,
   isInWagonCover,
   isMidSlopeForUnit,
   sampleRiverSignedDist,
@@ -37,10 +38,29 @@ import {
   setActiveScenario,
 } from '../src/shared/contracts';
 import {
+  doesPathCrossRiver,
+  getFortificationsForScenario,
+  selectBestFriendlyFortForGarrison,
+} from '../src/shared/fortifications';
+import {
   INITIAL_JIN_SQUADS,
   OPENING_AMBUSH_JIN_IDS,
   REINFORCEMENT_WAVES,
 } from '../src/sim/aiController';
+import {
+  assignMatchlockRankBands,
+  evaluateSquadLosState,
+  evaluateSquadScreenState,
+  getMatchlockLosOutputMultiplier,
+  type DoctrineSquadView,
+} from '../src/sim/combatDoctrine';
+import {
+  DOCTRINE_GEOMETRY_TUNING,
+  FORD_STALL_TUNING,
+  MATCHLOCK_TUNING,
+  MING_ARCHER_TUNING,
+  SCREEN_TUNING,
+} from '../src/sim/combatTuning';
 import {
   computeLineFormationTargets,
   computePreserveFormationTargets,
@@ -52,6 +72,7 @@ import {
   resolvePalisadeCollision,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
+import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 
 test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier parity', () => {
   setActiveScenario('sarhu');
@@ -407,7 +428,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   );
   assert.equal(isInWagonCover(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z), false);
 
-  // 4. 演武校场：三段击鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
+  // 4. 演武校场：分层轮放鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
   const train = new SyncSimulationClient(0.5, 'training', 0.05);
   train.setPaused(false);
   train.selectSquads(['train-fire'], false);
@@ -420,7 +441,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   assert.ok((fireSqInit.tacticalFlags & TACTICAL_FLAG.ATTACK_MOVE) !== 0);
   assert.equal(fireSqInit.waypoints.length, 2);
 
-  // 推进接敌并检视鸟铳三段击（开局 fire 初始装填 0.95，停步后 0.5s 内首轮 + ~4s 后第二轮）
+  // 推进接敌并检视鸟铳分层轮放（开局 fire 初始装填 0.95，停步后 0.5s 内首轮 + ~3.6s 后第二轮）
   let matchlockVolleys = 0;
   for (let i = 0; i < Math.ceil(14 / 0.05); i++) {
     train.tick(0.05, 1);
@@ -430,7 +451,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
       if (ev.type === 'matchlock_volley') matchlockVolleys += 1;
     }
   }
-  assert.ok(matchlockVolleys >= 2, `Expected >=2 3-rank matchlock volleys within 14s, got ${matchlockVolleys}`);
+  assert.ok(matchlockVolleys >= 2, `Expected >=2 staggered matchlock volleys within 14s, got ${matchlockVolleys}`);
 
   const metaAfter = train.getMetaState();
   const spearSq = metaAfter.squads.find((s) => s.id === 'train-spear')!;
@@ -708,4 +729,847 @@ test('Phase 1: Training ground regression freeze (size, key points, procedural t
   assert.ok(Math.abs(sampleTerrainHeight(0, 0) - sarhuOriginH) < 1e-6);
   setActiveScenario('training');
   assert.ok(Math.abs(sampleTerrainHeight(0, 0) - trainCenterH) < 1e-6);
+});
+
+test('Doctrine Test 2: matchlock LOS occlusion (OBSTRUCTED vs flank/highland CLEAR >=50% output diff) and archer arc bypass', () => {
+  // 1. 营级射界纯函数判定：密阵正挡 OBSTRUCTED vs 翼侧 CLEAR vs 高地 Δh >= 1.8m CLEAR vs 步弓曲射 CLEAR
+  const makeDocSq = (
+    overrides: Partial<DoctrineSquadView> &
+      Pick<DoctrineSquadView, 'id' | 'faction' | 'unitType' | 'centerX' | 'centerZ'>,
+  ): DoctrineSquadView => ({
+    centerY: 5.0,
+    facing: Math.PI * 0.5,
+    aliveCount: 40,
+    formationShape: 'dense',
+    orderState: 'STEADY',
+    isCavalry: false,
+    evacuated: false,
+    isAmbient: false,
+    ...overrides,
+  });
+
+  const enemy = makeDocSq({
+    id: 'jin-target',
+    faction: 'laterjin',
+    unitType: 'laterjin_heavy_melee',
+    centerX: 20,
+    centerZ: 0,
+    facing: -Math.PI * 0.5,
+  });
+  const frontShield = makeDocSq({
+    id: 'ming-front',
+    faction: 'ming',
+    unitType: 'ming_shield_guard',
+    centerX: 0,
+    centerZ: 0,
+    formationShape: 'dense',
+  });
+  const matchlockBlocked = makeDocSq({
+    id: 'ming-gun',
+    faction: 'ming',
+    unitType: 'ming_matchlock',
+    centerX: -14,
+    centerZ: 0,
+    centerY: 5.0,
+  });
+  const matchlockFlank = makeDocSq({
+    ...matchlockBlocked,
+    centerZ: 14,
+  });
+  const matchlockHighland = makeDocSq({
+    ...matchlockBlocked,
+    centerY: 5.0 + DOCTRINE_GEOMETRY_TUNING.LOS_HEIGHT_ADVANTAGE_M,
+  });
+  const archerBehind = makeDocSq({
+    id: 'ming-arch',
+    faction: 'ming',
+    unitType: 'ming_archer',
+    centerX: -18,
+    centerZ: 0,
+    centerY: 5.0,
+  });
+
+  const losBlocked = evaluateSquadLosState(matchlockBlocked, enemy, [
+    matchlockBlocked,
+    frontShield,
+    enemy,
+  ]);
+  const losFlank = evaluateSquadLosState(matchlockFlank, enemy, [
+    matchlockFlank,
+    frontShield,
+    enemy,
+  ]);
+  const losHighland = evaluateSquadLosState(matchlockHighland, enemy, [
+    matchlockHighland,
+    frontShield,
+    enemy,
+  ]);
+  const losArcher = evaluateSquadLosState(archerBehind, enemy, [
+    archerBehind,
+    frontShield,
+    enemy,
+  ]);
+
+  assert.equal(losBlocked, 'OBSTRUCTED');
+  assert.equal(losFlank, 'CLEAR');
+  assert.equal(losHighland, 'CLEAR');
+  assert.equal(losArcher, 'CLEAR');
+  assert.equal(getMatchlockLosOutputMultiplier('OBSTRUCTED'), MATCHLOCK_TUNING.OBSTRUCTED_OUTPUT_MUL);
+  assert.ok(
+    MATCHLOCK_TUNING.OBSTRUCTED_OUTPUT_MUL <= 0.5,
+    `OBSTRUCTED_OUTPUT_MUL must be <= 0.5, got ${MATCHLOCK_TUNING.OBSTRUCTED_OUTPUT_MUL}`,
+  );
+
+  // 2. 真实仿真对比：平地被己方密阵刀盾正挡 vs 移出侧翼，鸟铳有效射击/输出差 >= 50%，步弓全程不受阻持续曲射
+  const runLosScenario = (flankClear: boolean) => {
+    setActiveScenario('training');
+    invalidateTerrainCache();
+    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    client.setPaused(false);
+    // 将长枪与骑兵移离射击通道，确保仅考察 train-shield 对 train-fire / train-arch 的遮挡
+    client.selectSquads(['train-spear'], false);
+    client.issueMove(-45, -36);
+    client.selectSquads(['train-cav'], false);
+    client.issueMove(-45, 36);
+
+    // 刀盾停在 (4, 0) 密阵正挡或侧移至 (4, -22) 留出射击通道
+    client.selectSquads(['train-shield'], false);
+    client.setFormationShape('dense');
+    client.issueMove(4, flankClear ? -22 : 0);
+
+    // 鸟铳停在 (-8, 0) 对齐东方敌军，步弓停在 (-12, 0) 隔前排曲射
+    client.selectSquads(['train-fire'], false);
+    client.issueMove(-8, 0);
+    client.selectSquads(['train-arch'], false);
+    client.issueMove(-12, 0);
+
+    // 先推进 8s 让部队到位就位，再统计随后 16s 的射界与输出
+    for (let i = 0; i < Math.ceil(8 / 0.05); i++) {
+      client.tick(0.05, 1);
+      const discard: BattleEvent[] = [];
+      client.drainEvents(discard);
+    }
+
+    let matchlockShots = 0;
+    let archerVolleys = 0;
+    let sawObstructed = false;
+    let sawClear = false;
+    let archerEverObstructed = false;
+
+    for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+      client.tick(0.05, 1);
+      const evs: BattleEvent[] = [];
+      client.drainEvents(evs);
+      for (const ev of evs) {
+        if (ev.type === 'matchlock_volley' && ev.squadId === 'train-fire') {
+          matchlockShots += ev.count;
+        } else if (ev.type === 'arrow_volley' && ev.squadId === 'train-arch') {
+          archerVolleys += 1;
+          assert.equal(ev.fireMode, 'ARC_FIRE');
+        }
+      }
+      if (i % 5 === 0) {
+        const meta = client.getMetaState();
+        const fireSq = meta.squads.find((s) => s.id === 'train-fire')!;
+        const archSq = meta.squads.find((s) => s.id === 'train-arch')!;
+        if (fireSq.losState === 'OBSTRUCTED') sawObstructed = true;
+        if (fireSq.losState === 'CLEAR') sawClear = true;
+        if (archSq.losState === 'OBSTRUCTED') archerEverObstructed = true;
+      }
+    }
+
+    const endMeta = client.getMetaState();
+    const archEnd = endMeta.squads.find((s) => s.id === 'train-arch')!;
+    return {
+      matchlockShots,
+      archerVolleys,
+      sawObstructed,
+      sawClear,
+      archerEverObstructed,
+      archerQuiver: archEnd.quiverRatio,
+    };
+  };
+
+  const blockedRun = runLosScenario(false);
+  const clearRun = runLosScenario(true);
+
+  assert.equal(blockedRun.sawObstructed, true, 'Expected train-fire to enter OBSTRUCTED behind dense shield');
+  assert.equal(clearRun.sawClear, true, 'Expected train-fire to achieve CLEAR on open flank');
+  assert.ok(clearRun.matchlockShots > 0, 'Expected clear-flank matchlock to fire shots');
+  assert.ok(
+    blockedRun.matchlockShots <= clearRun.matchlockShots * 0.5,
+    `Expected OBSTRUCTED matchlock output <= 50% of CLEAR: blocked=${blockedRun.matchlockShots} vs clear=${clearRun.matchlockShots}`,
+  );
+  assert.equal(blockedRun.archerEverObstructed, false, 'ming_archer must never become OBSTRUCTED by frontline allies');
+  assert.ok(blockedRun.archerVolleys >= 3, `Expected ming_archer to sustain arc volleys behind shield, got ${blockedRun.archerVolleys}`);
+  assert.ok(blockedRun.archerQuiver < 1.0, `Expected ming_archer quiverRatio to decrease, got ${blockedRun.archerQuiver}`);
+});
+
+test('Doctrine Test 3: matchlock vs archer tactical division (heavy armor AP & morale shock vs behind-line arc sustainability)', () => {
+  // 1. 静态数值与 combatTuning.ts 严格对齐断言
+  assert.equal(UNIT_PROFILES.ming_archer.maxHp, MING_ARCHER_TUNING.MAX_HP);
+  assert.equal(UNIT_PROFILES.ming_archer.armor, MING_ARCHER_TUNING.ARMOR);
+  assert.equal(UNIT_PROFILES.ming_archer.moveSpeed, MING_ARCHER_TUNING.MOVE_SPEED);
+  assert.equal(UNIT_PROFILES.ming_archer.rangedRange, MING_ARCHER_TUNING.RANGED_RANGE_M);
+  assert.equal(UNIT_PROFILES.ming_archer.rangedMinRange, MING_ARCHER_TUNING.RANGED_MIN_RANGE_M);
+  assert.equal(UNIT_PROFILES.ming_archer.rangedDamage, MING_ARCHER_TUNING.RANGED_DAMAGE);
+  assert.equal(UNIT_PROFILES.ming_archer.armorPen, MING_ARCHER_TUNING.ARMOR_PEN);
+  assert.equal(MING_ARCHER_TUNING.QUIVER_SIZE, 36);
+  assert.equal(UNIT_PROFILES.ming_matchlock.armorPen, MATCHLOCK_TUNING.ARMOR_PEN);
+  assert.ok(
+    UNIT_PROFILES.ming_matchlock.armorPen > UNIT_PROFILES.ming_archer.armorPen * 2.5,
+    'Matchlock armorPen must vastly exceed archer armorPen',
+  );
+
+  // 2. 真实仿真对比：相同射距打击寨门重步守卫（laterjin_heavy_melee，armor=34）
+  const measureAgainstHeavy = (shooterId: 'train-fire' | 'train-arch') => {
+    setActiveScenario('training');
+    invalidateTerrainCache();
+    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    client.setPaused(false);
+    // 将近战友军驻守北侧拦截敌骑且不与寨门重步混战，纯净测量单发远程对重甲伤害与士气震慑
+    client.selectSquads(['train-shield'], false);
+    client.issueMove(-2, -20);
+    client.selectSquads(['train-spear'], false);
+    client.issueMove(-8, -26);
+    client.selectSquads(['train-cav'], false);
+    client.issueMove(-14, -34);
+    const otherRanged = shooterId === 'train-fire' ? 'train-arch' : 'train-fire';
+    client.selectSquads([otherRanged], false);
+    client.issueMove(-72, 42);
+
+    client.selectSquads([shooterId], false);
+    if (shooterId === 'train-fire') {
+      client.setFireMode('SALVO_FIRE');
+    }
+    client.issueMove(6, 10);
+
+    for (let i = 0; i < Math.ceil(22 / 0.05); i++) {
+      client.tick(0.05, 1);
+      const discard: BattleEvent[] = [];
+      client.drainEvents(discard);
+    }
+    client.selectSquads(['train-shield', 'train-spear', 'train-cav'], false);
+    client.issueCommand('HOLD_FORMATION');
+    client.selectSquads([shooterId], false);
+    client.issueAttackSquad('train-jin-gate');
+
+    const beforeHeavy = client.getMetaState().squads.find((s) => s.id === 'train-jin-gate')!;
+    const beforeHpTotal = client
+      .getFullState()
+      .soldiers.filter((s) => s.squadId === 'train-jin-gate' && s.alive)
+      .reduce((sum, s) => sum + s.hpRatio * UNIT_PROFILES.laterjin_heavy_melee.maxHp * 0.56, 0);
+
+    let totalShots = 0;
+    let minHeavyMorale = beforeHeavy.morale;
+    for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+      client.tick(0.05, 1);
+      const evs: BattleEvent[] = [];
+      client.drainEvents(evs);
+      for (const ev of evs) {
+        if (ev.squadId === shooterId && (ev.type === 'matchlock_volley' || ev.type === 'arrow_volley')) {
+          totalShots += ev.count;
+        }
+      }
+      const curHeavy = client.getMetaState().squads.find((s) => s.id === 'train-jin-gate')!;
+      if (curHeavy.morale < minHeavyMorale) minHeavyMorale = curHeavy.morale;
+    }
+
+    const afterHpTotal = client
+      .getFullState()
+      .soldiers.filter((s) => s.squadId === 'train-jin-gate' && s.alive)
+      .reduce((sum, s) => sum + s.hpRatio * UNIT_PROFILES.laterjin_heavy_melee.maxHp * 0.56, 0);
+    const dmgDealt = Math.max(0, beforeHpTotal - afterHpTotal);
+    const moraleDrop = Math.max(0, beforeHeavy.morale - minHeavyMorale);
+    const shooterMeta = client.getMetaState().squads.find((s) => s.id === shooterId)!;
+    return {
+      totalShots,
+      dmgDealt,
+      dmgPerShot: totalShots > 0 ? dmgDealt / totalShots : 0,
+      moraleDropPerShot: totalShots > 0 ? moraleDrop / totalShots : 0,
+      quiverRatio: shooterMeta.quiverRatio,
+    };
+  };
+
+  const gunStats = measureAgainstHeavy('train-fire');
+  const archStats = measureAgainstHeavy('train-arch');
+
+  assert.ok(gunStats.totalShots > 0 && archStats.totalShots > 0, 'Both ranged units must fire at heavy target');
+  assert.ok(
+    gunStats.dmgPerShot > archStats.dmgPerShot * 2.0,
+    `Expected matchlock dmg/shot against heavy armor > 2x archer: gun=${gunStats.dmgPerShot.toFixed(2)} vs arch=${archStats.dmgPerShot.toFixed(2)}`,
+  );
+  assert.ok(
+    gunStats.moraleDropPerShot > archStats.moraleDropPerShot * 1.5,
+    `Expected matchlock morale shock/shot against heavy armor > 1.5x archer: gun=${gunStats.moraleDropPerShot.toFixed(3)} vs arch=${archStats.moraleDropPerShot.toFixed(3)}`,
+  );
+  assert.ok(archStats.quiverRatio < 1.0, 'Expected ming_archer to consume real quiver arrows');
+
+  // C9：校验步弓 3.2–7m 死区修复（敌军在 5.5m 内自动拔刀近战，无射不出也砍不到的死区）
+  setActiveScenario('training');
+  invalidateTerrainCache();
+  const c9Sim = new BattleSimulation(undefined, 0.5, 'training');
+  c9Sim.setPaused(false);
+  const rawSquads = (c9Sim as unknown as {
+    squads: Array<{
+      id: string;
+      centerX: number;
+      centerZ: number;
+      targetX: number;
+      targetZ: number;
+      command: string;
+      members: Array<{
+        alive: boolean;
+        x: number;
+        z: number;
+        weaponState: 0 | 1;
+        inMelee: boolean;
+      }>;
+    }>;
+  }).squads;
+  const archRaw = rawSquads.find((s) => s.id === 'train-arch')!;
+  const jinGateRaw = rawSquads.find((s) => s.id === 'train-jin-gate')!;
+  archRaw.centerX = 0;
+  archRaw.centerZ = 20;
+  archRaw.targetX = 0;
+  archRaw.targetZ = 20;
+  archRaw.command = 'HOLD_FORMATION';
+  for (const m of archRaw.members) {
+    m.x = 0;
+    m.z = 20;
+  }
+  jinGateRaw.centerX = 5.5;
+  jinGateRaw.centerZ = 20;
+  jinGateRaw.targetX = 5.5;
+  jinGateRaw.targetZ = 20;
+  for (const m of jinGateRaw.members) {
+    m.x = 5.5;
+    m.z = 20;
+  }
+  for (let i = 0; i < 40; i++) c9Sim.stepOnly(0.05);
+  const drewSaber = archRaw.members.some((m) => m.alive && m.weaponState === 1);
+  assert.equal(drewSaber, true, 'C9: ming_archer must draw saber when enemy is within 5.5m (no 3.2–7m dead zone)');
+});
+
+test('Doctrine Test 4: matchlock RANK_FIRE (sticky depth-row waves + C2 cooldown & remnant fix) vs SALVO_FIRE', () => {
+  // 1. 校验 assignMatchlockRankBands 按真实纵深横排划分前/中/后班次（非 i % 3 隔列点射）
+  const grid: { x: number; z: number; alive: boolean; slotRank: number }[] = [];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 10; col++) {
+      grid.push({ x: 10 - row * 2, z: (col - 4.5) * 1.2, alive: true, slotRank: 0 });
+    }
+  }
+  const orderScratch: number[] = [];
+  const projScratch: number[] = [];
+  assignMatchlockRankBands(grid, Math.PI * 0.5, MATCHLOCK_TUNING.RANK_COUNT, orderScratch, projScratch);
+
+  const avgXByRank = [0, 0, 0];
+  const countByRank = [0, 0, 0];
+  for (const m of grid) {
+    avgXByRank[m.slotRank] += m.x;
+    countByRank[m.slotRank] += 1;
+  }
+  assert.deepEqual(countByRank, [10, 10, 10]);
+  assert.ok(avgXByRank[0] / 10 > avgXByRank[1] / 10 + 1.5);
+  assert.ok(avgXByRank[1] / 10 > avgXByRank[2] / 10 + 1.5);
+
+  // 2. 真实仿真对比：RANK_FIRE（平稳多班错峰）vs SALVO_FIRE（大峰值 + 长装填低谷）
+  const recordCadence = (mode: 'RANK_FIRE' | 'SALVO_FIRE') => {
+    setActiveScenario('training');
+    invalidateTerrainCache();
+    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    client.setPaused(false);
+    client.selectSquads(['train-shield'], false);
+    client.issueMove(6, -12);
+    client.selectSquads(['train-spear'], false);
+    client.issueMove(0, -20);
+    client.selectSquads(['train-cav'], false);
+    client.issueMove(-4, -30);
+    client.selectSquads(['train-arch'], false);
+    client.issueMove(-68, 42);
+
+    client.selectSquads(['train-fire'], false);
+    client.setFireMode(mode);
+    client.issueMove(4, 12);
+
+    const volleys: Array<{ t: number; count: number; rankIndex?: number }> = [];
+    for (let i = 0; i < Math.ceil(48 / 0.05); i++) {
+      client.tick(0.05, 1);
+      const t = client.getMetaState().timeSec;
+      const evs: BattleEvent[] = [];
+      client.drainEvents(evs);
+      for (const ev of evs) {
+        if (ev.type === 'matchlock_volley' && ev.squadId === 'train-fire') {
+          volleys.push({ t, count: ev.count, rankIndex: ev.rankIndex });
+        }
+      }
+    }
+    return volleys;
+  };
+
+  const rankVolleys = recordCadence('RANK_FIRE');
+  const salvoVolleys = recordCadence('SALVO_FIRE');
+
+  assert.ok(
+    rankVolleys.length >= 4,
+    `Expected RANK_FIRE to emit >=4 staggered waves, got ${rankVolleys.length}`,
+  );
+  assert.ok(
+    salvoVolleys.length >= 2,
+    `Expected SALVO_FIRE to emit >=2 salvos, got ${salvoVolleys.length}`,
+  );
+
+  const distinctRanks = new Set(rankVolleys.map((v) => v.rankIndex));
+  assert.ok(distinctRanks.size >= 3, `Expected RANK_FIRE to cycle all 3 depth ranks, saw ${[...distinctRanks]}`);
+
+  const maxRankBurst = Math.max(...rankVolleys.map((v) => v.count));
+  const firstSalvoPeak = salvoVolleys[0].count;
+  assert.ok(
+    firstSalvoPeak >= maxRankBurst * 2.0,
+    `Expected SALVO_FIRE peak (${firstSalvoPeak}) >= 2x RANK_FIRE single-rank burst (${maxRankBurst})`,
+  );
+
+  const rankGap = rankVolleys[1].t - rankVolleys[0].t;
+  const salvoGap = salvoVolleys[1].t - salvoVolleys[0].t;
+  assert.ok(
+    salvoGap > rankGap * 2.2 && salvoGap >= MATCHLOCK_TUNING.SALVO_RELOAD_SEC * 0.78,
+    `Expected SALVO_FIRE reload trough (${salvoGap.toFixed(1)}s) >> RANK_FIRE gap (${rankGap.toFixed(1)}s)`,
+  );
+
+  // 3. C2 回归：残编 (<6 人) 在 RANK_FIRE 下不得绕过本班装填冷却导致 3 倍射速飙升
+  setActiveScenario('training');
+  invalidateTerrainCache();
+  const remSim = new BattleSimulation(undefined, 0.5, 'training');
+  remSim.setPaused(false);
+  const remSquads = (remSim as unknown as {
+    squads: Array<{
+      id: string;
+      centerX: number;
+      centerZ: number;
+      targetX: number;
+      targetZ: number;
+      ranksDirty: boolean;
+      members: Array<{ alive: boolean; x: number; z: number; slotRank: number }>;
+    }>;
+  }).squads;
+  const remFire = remSquads.find((s) => s.id === 'train-fire')!;
+  remFire.members.forEach((m, idx) => {
+    if (idx >= 4) m.alive = false;
+    else {
+      m.x = 6;
+      m.z = 12 + idx * 1.1;
+    }
+  });
+  remFire.centerX = 6;
+  remFire.centerZ = 13.5;
+  remFire.targetX = 6;
+  remFire.targetZ = 13.5;
+  remFire.ranksDirty = true;
+  let remnantShots = 0;
+  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+    remSim.stepOnly(0.05);
+    const evs = remSim.getMetaStateWithoutSoldiers().events;
+    for (const ev of evs) {
+      if (ev.type === 'matchlock_volley' && ev.squadId === 'train-fire') {
+        remnantShots += ev.count;
+      }
+    }
+  }
+  // 4 人在 16s 内即使按单人 ~9.6s 满装填最多射 2 轮 (=8 发)，绝不可能像旧 bug 那样每 3.6s 齐射 4 人 (=20 发)
+  assert.ok(
+    remnantShots <= 10,
+    `C2: remnant <6 matchlock squad must not spike fire rate (expected <=10 shots in 16s, got ${remnantShots})`,
+  );
+});
+
+test('Doctrine Test 5: calibrated SCREEN_BAND (with hysteresis & Sarhu opening) and SCREENED vs EXPOSED cavalry charge', () => {
+  // 1. C1 校准后的掩护扇区几何判定与迟滞防抖校验
+  assert.ok(
+    DOCTRINE_GEOMETRY_TUNING.SCREEN_BAND_MIN_M <= 6.0,
+    `SCREEN_BAND_MIN_M must cover 8m auto-layer spacing, got ${DOCTRINE_GEOMETRY_TUNING.SCREEN_BAND_MIN_M}`,
+  );
+  assert.ok(
+    DOCTRINE_GEOMETRY_TUNING.SCREEN_BAND_MAX_M >= 94.0,
+    `SCREEN_BAND_MAX_M must cover Sarhu opening 62–94m depth, got ${DOCTRINE_GEOMETRY_TUNING.SCREEN_BAND_MAX_M}`,
+  );
+  assert.equal(DOCTRINE_GEOMETRY_TUNING.SCREEN_HALF_ANGLE_DEG, 55.0);
+  assert.equal(SCREEN_TUNING.SCREENED_MORALE_DECAY_MUL, 0.65);
+  assert.equal(SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_MATCHLOCK, 1.8);
+  assert.equal(SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_ARCHER, 1.5);
+
+  const makeView = (
+    overrides: Partial<DoctrineSquadView> &
+      Pick<DoctrineSquadView, 'id' | 'faction' | 'unitType' | 'centerX' | 'centerZ'>,
+  ): DoctrineSquadView => ({
+    centerY: 5.0,
+    facing: Math.PI * 0.5,
+    aliveCount: 32,
+    formationShape: 'line',
+    orderState: 'STEADY',
+    isCavalry: false,
+    evacuated: false,
+    isAmbient: false,
+    ...overrides,
+  });
+
+  const gun = makeView({ id: 'gun', faction: 'ming', unitType: 'ming_matchlock', centerX: 0, centerZ: 0 });
+  const jinCav = makeView({
+    id: 'jcav',
+    faction: 'laterjin',
+    unitType: 'laterjin_cavalry',
+    centerX: 120,
+    centerZ: 0,
+    isCavalry: true,
+  });
+  const spearClose = makeView({
+    id: 'spear-close',
+    faction: 'ming',
+    unitType: 'ming_spearman',
+    centerX: 8,
+    centerZ: 1,
+  });
+  const spearSarhuDepth = makeView({
+    id: 'spear-sarhu',
+    faction: 'ming',
+    unitType: 'ming_spearman',
+    centerX: 72,
+    centerZ: 4,
+  });
+  const spearTooFar = makeView({
+    id: 'spear-far',
+    faction: 'ming',
+    unitType: 'ming_spearman',
+    centerX: 108,
+    centerZ: 0,
+  });
+  const spearBehind = makeView({
+    id: 'spear-back',
+    faction: 'ming',
+    unitType: 'ming_spearman',
+    centerX: -14,
+    centerZ: 0,
+  });
+
+  assert.equal(evaluateSquadScreenState(gun, [gun, spearClose, jinCav]).screenState, 'SCREENED');
+  assert.equal(evaluateSquadScreenState(gun, [gun, spearSarhuDepth, jinCav]).screenState, 'SCREENED');
+  assert.equal(evaluateSquadScreenState(gun, [gun, spearTooFar, jinCav]).screenState, 'EXPOSED');
+  assert.equal(evaluateSquadScreenState(gun, [gun, spearBehind, jinCav]).screenState, 'EXPOSED');
+
+  // 迟滞校验：处于边界外扩缓冲带内的前排，当 prevScreenState === 'SCREENED' 时保持 SCREENED 不抖动
+  const spearHyst = makeView({
+    id: 'spear-hyst',
+    faction: 'ming',
+    unitType: 'ming_spearman',
+    centerX: DOCTRINE_GEOMETRY_TUNING.SCREEN_BAND_MAX_M + 1.5,
+    centerZ: 0,
+  });
+  assert.equal(
+    evaluateSquadScreenState(gun, [gun, spearHyst, jinCav], 'SCREENED').screenState,
+    'SCREENED',
+  );
+  assert.equal(
+    evaluateSquadScreenState(gun, [gun, spearHyst, jinCav], 'EXPOSED').screenState,
+    'EXPOSED',
+  );
+
+  // 萨尔浒默认开局不动：所有 4 支明军远程营（ming-fire-1/2, ming-arch-1/2）必须稳定判 SCREENED、无 EXPOSED_ALERT
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+  const openingClient = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  openingClient.setPaused(false);
+  for (let i = 0; i < 20; i++) openingClient.tick(0.05, 1);
+  const openingMeta = openingClient.getMetaState();
+  for (const id of ['ming-fire-1', 'ming-fire-2', 'ming-arch-1', 'ming-arch-2']) {
+    const sq = openingMeta.squads.find((s) => s.id === id)!;
+    assert.equal(sq.screenState, 'SCREENED', `Sarhu opening ${id} must be SCREENED, got ${sq.screenState}`);
+    assert.equal(
+      (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0,
+      false,
+      `Sarhu opening ${id} must not trigger EXPOSED_ALERT`,
+    );
+  }
+
+  // 2. 真实仿真对比：同等敌骑冲击下，EXPOSED 孤立鸟铳营比 SCREENED 有前排护阵营士气崩溃显著更快
+  const runCavChargeTrial = (withScreen: boolean) => {
+    setActiveScenario('training');
+    invalidateTerrainCache();
+    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    client.setPaused(false);
+    client.selectSquads(['train-arch'], false);
+    client.issueMove(-74, 44);
+
+    client.selectSquads(['train-fire'], false);
+    client.toggleFireAtWill();
+    client.issueMove(-2, 0);
+
+    if (withScreen) {
+      client.selectSquads(['train-spear'], false);
+      client.setFormationShape('dense');
+      client.issueMove(-16, 6);
+      client.selectSquads(['train-shield'], false);
+      client.setFormationShape('dense');
+      client.issueMove(10, 0);
+      client.selectSquads(['train-cav'], false);
+      client.issueMove(-4, -14);
+    } else {
+      for (const id of ['train-spear', 'train-shield', 'train-cav']) {
+        client.selectSquads([id], false);
+        client.issueMove(-74, 44);
+      }
+    }
+
+    let sawExpectedScreenState = false;
+    let firstRoutSec: number | null = null;
+    let minFireMorale = 100;
+
+    for (let i = 0; i < Math.ceil(65 / 0.05); i++) {
+      client.tick(0.05, 1);
+      if (i % 5 === 0) {
+        const meta = client.getMetaState();
+        const fireSq = meta.squads.find((s) => s.id === 'train-fire')!;
+        if (meta.timeSec >= 18 && meta.timeSec <= 40) {
+          if (withScreen && fireSq.screenState === 'SCREENED') sawExpectedScreenState = true;
+          if (!withScreen && fireSq.screenState === 'EXPOSED') sawExpectedScreenState = true;
+        }
+        if (fireSq.morale < minFireMorale) minFireMorale = fireSq.morale;
+        if (firstRoutSec === null && (fireSq.orderState === 'ROUTED' || fireSq.morale <= 22)) {
+          firstRoutSec = meta.timeSec;
+        }
+      }
+    }
+
+    const endFire = client.getMetaState().squads.find((s) => s.id === 'train-fire')!;
+    return {
+      sawExpectedScreenState,
+      firstRoutSec,
+      minFireMorale,
+      endMorale: endFire.morale,
+      endAlive: endFire.aliveCount,
+    };
+  };
+
+  const exposedTrial = runCavChargeTrial(false);
+  const screenedTrial = runCavChargeTrial(true);
+
+  assert.equal(exposedTrial.sawExpectedScreenState, true, 'Expected isolated train-fire to enter EXPOSED');
+  assert.equal(screenedTrial.sawExpectedScreenState, true, 'Expected spear-covered train-fire to enter SCREENED');
+  assert.ok(
+    exposedTrial.firstRoutSec !== null,
+    `Expected EXPOSED matchlock to rout under unscreened cavalry charge (minMorale=${exposedTrial.minFireMorale.toFixed(1)})`,
+  );
+  assert.ok(
+    screenedTrial.minFireMorale > exposedTrial.minFireMorale + 20 &&
+      (screenedTrial.firstRoutSec === null || screenedTrial.firstRoutSec > exposedTrial.firstRoutSec! + 8),
+    `Expected SCREENED matchlock to hold morale far better than EXPOSED: screened(min=${screenedTrial.minFireMorale.toFixed(1)}, rout=${screenedTrial.firstRoutSec}) vs exposed(min=${exposedTrial.minFireMorale.toFixed(1)}, rout=${exposedTrial.firstRoutSec})`,
+  );
+});
+
+test('S1 Regression: evacuation settlement triggers EVACUATED_PARTIAL when >=30% evacuated and remaining active squads are withdrawing, but NOT while frontline is still fighting', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  const setupEvacScenario = (remainingAllWithdrawing: boolean) => {
+    const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+    sim.setPaused(false);
+    const internals = sim as unknown as {
+      evacuatedSoldiers: number;
+      squads: Array<{
+        id: string;
+        faction: string;
+        isVanguardPlayer: boolean;
+        evacuated: boolean;
+        command: string;
+        orderState: string;
+        members: Array<{ alive: boolean }>;
+      }>;
+    };
+
+    const vanguard = internals.squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+    assert.equal(vanguard.length, 11);
+
+    // 6 营已避出（确保 evacRatio >= 0.30 且剩余未避出人数仍远高于坍缩阈值）
+    let evacCount = 0;
+    for (let i = 0; i < 6; i++) {
+      const sq = vanguard[i];
+      sq.evacuated = true;
+      sq.command = 'WITHDRAW';
+      evacCount += sq.members.filter((m) => m.alive).length;
+    }
+    internals.evacuatedSoldiers = evacCount;
+
+    for (let i = 6; i < vanguard.length; i++) {
+      vanguard[i].evacuated = false;
+      vanguard[i].orderState = 'STEADY';
+      vanguard[i].command = remainingAllWithdrawing ? 'WITHDRAW' : 'HOLD_FORMATION';
+    }
+
+    sim.stepOnly(0.05);
+    return sim.getMetaStateWithoutSoldiers();
+  };
+
+  const settled = setupEvacScenario(true);
+  assert.ok(
+    settled.evacuatedSoldiers / settled.mingInitial >= 0.3,
+    `Expected evacRatio >= 0.30, got ${(settled.evacuatedSoldiers / settled.mingInitial).toFixed(2)}`,
+  );
+  assert.equal(
+    settled.outcome,
+    'EVACUATED_PARTIAL',
+    `S1: Expected EVACUATED_PARTIAL when >=30% evacuated and all remaining active squads withdrawing, got ${settled.outcome}`,
+  );
+
+  const stillFighting = setupEvacScenario(false);
+  assert.equal(
+    stillFighting.outcome,
+    'ONGOING',
+    `S1 control: Must stay ONGOING when frontline squads are still fighting (not withdrawing), got ${stillFighting.outcome}`,
+  );
+});
+
+test('S2 Regression: stalled Later Jin squad in Suzi ford triggers breakout and moves toward dry landing point after timeout', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  sim.setPaused(false);
+  const internals = sim as unknown as {
+    squads: Array<{
+      id: string;
+      faction: string;
+      centerX: number;
+      centerZ: number;
+      targetX: number;
+      targetZ: number;
+      inFord: boolean;
+      fordStallSec: number;
+      fordAnchorX: number;
+      fordAnchorZ: number;
+      fordBreakoutTimer: number;
+      members: Array<{ alive: boolean; x: number; z: number }>;
+    }>;
+  };
+
+  const jinHeavy = internals.squads.find((s) => s.faction === 'laterjin' && s.id === 'jin-heavy-1')!;
+  assert.ok(jinHeavy, 'Expected jin-heavy-1 in sarhu scenario');
+
+  const fx = WORLD.suziSouthFord.x;
+  const fz = WORLD.suziSouthFord.z;
+  assert.equal(isInRiverFord(fx, fz), true, 'Expected suziSouthFord center to be inside ford');
+
+  // 将该营置于浅滩并卡住目标点在浅滩原地
+  jinHeavy.centerX = fx;
+  jinHeavy.centerZ = fz;
+  jinHeavy.fordAnchorX = fx;
+  jinHeavy.fordAnchorZ = fz;
+  jinHeavy.targetX = fx;
+  jinHeavy.targetZ = fz;
+  for (const m of jinHeavy.members) {
+    m.x = fx;
+    m.z = fz;
+  }
+
+  // 推进超过 FORD_STALL_TUNING.STALL_TIMEOUT_SEC，期间故意不让其自行提前离开浅滩，校验超时后强制切出干地登陆目标
+  const steps = Math.ceil((FORD_STALL_TUNING.STALL_TIMEOUT_SEC + 4.0) / 0.05);
+  let breakoutTriggered = false;
+  for (let i = 0; i < steps; i++) {
+    if (!breakoutTriggered) {
+      jinHeavy.targetX = fx;
+      jinHeavy.targetZ = fz;
+      for (const m of jinHeavy.members) {
+        m.x = fx;
+        m.z = fz;
+      }
+    }
+    sim.stepOnly(0.05);
+    if (jinHeavy.fordBreakoutTimer > 0) {
+      breakoutTriggered = true;
+    }
+  }
+
+  assert.equal(breakoutTriggered, true, 'S2: Expected stalled Jin squad in ford to trigger ford breakout');
+  assert.equal(
+    isDeepWater(jinHeavy.targetX, jinHeavy.targetZ),
+    false,
+    'S2: Breakout landing target must not be deep water',
+  );
+  assert.ok(
+    Math.hypot(jinHeavy.targetX - fx, jinHeavy.targetZ - fz) >= 8.0,
+    `S2: Breakout landing target must move away from stalled ford (${jinHeavy.targetX.toFixed(1)}, ${jinHeavy.targetZ.toFixed(1)})`,
+  );
+
+  // 继续推进 8s 验证营队实际离开浅滩卡点
+  for (let i = 0; i < Math.ceil(8 / 0.05); i++) {
+    sim.stepOnly(0.05);
+  }
+  const movedDist = Math.hypot(jinHeavy.centerX - fx, jinHeavy.centerZ - fz);
+  assert.ok(
+    movedDist >= 3.0,
+    `S2: Expected Jin squad to physically move away from ford stall point after breakout, moved=${movedDist.toFixed(2)}m`,
+  );
+});
+
+test('S3 Regression: Garrison auto-selection avoids cross-river forts when a same-bank friendly fort exists', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  const mingForts = getFortificationsForScenario('sarhu').filter((f) => f.faction === 'ming');
+  assert.ok(mingForts.length >= 2, 'Expected multiple Ming forts on sarhu map');
+
+  const eastFort = mingForts.find((f) => f.id === 'east_slope_redoubt')!;
+  const westFort = mingForts.find((f) => f.id === 'sarhu_east_palisade')!;
+  assert.ok(eastFort && westFort, 'Expected east_slope_redoubt and sarhu_east_palisade');
+
+  // 构造东半岛靠近苏子河东岸的点（z=120 处苏子河中心约 x=-99，故 x=-40 为苏子河东岸干地）
+  const probeEast = { x: -40, z: 120 };
+  const crossesToWest = doesPathCrossRiver(probeEast.x, probeEast.z, westFort.center.x, westFort.center.z, 'sarhu');
+  const crossesToEast = doesPathCrossRiver(probeEast.x, probeEast.z, eastFort.center.x, eastFort.center.z, 'sarhu');
+  assert.equal(crossesToWest, true, 'Expected path from east bank to west camp palisade to cross river');
+  assert.equal(crossesToEast, false, 'Expected path on east bank to east slope redoubt not to cross river');
+
+  // 构造一个模拟场景：对岸营垒更近（110m，位于河西 x=-150），同岸营垒稍远（180m，位于河东 x=140）
+  const nearCrossFort = {
+    ...westFort,
+    id: 'mock_near_cross_river',
+    center: { x: -150, z: 120 },
+  };
+  const farSameBankFort = {
+    ...eastFort,
+    id: 'mock_far_same_bank',
+    center: { x: 140, z: 120 },
+  };
+  assert.equal(
+    doesPathCrossRiver(probeEast.x, probeEast.z, nearCrossFort.center.x, nearCrossFort.center.z, 'sarhu'),
+    true,
+  );
+  assert.equal(
+    doesPathCrossRiver(probeEast.x, probeEast.z, farSameBankFort.center.x, farSameBankFort.center.z, 'sarhu'),
+    false,
+  );
+
+  const pickedSameBank = selectBestFriendlyFortForGarrison(
+    'sarhu',
+    probeEast.x,
+    probeEast.z,
+    [],
+    [nearCrossFort, farSameBankFort],
+  );
+  assert.ok(pickedSameBank);
+  assert.equal(
+    pickedSameBank!.fort.id,
+    'mock_far_same_bank',
+    `S3: Must choose same-bank fort over closer cross-river fort, got ${pickedSameBank!.fort.id}`,
+  );
+  assert.equal(pickedSameBank!.crossesRiver, false);
+
+  // 仅当同岸无任何友军营垒时，才允许选对岸营垒并标出 crossesRiver=true
+  const pickedFallback = selectBestFriendlyFortForGarrison(
+    'sarhu',
+    probeEast.x,
+    probeEast.z,
+    [],
+    [nearCrossFort],
+  );
+  assert.ok(pickedFallback);
+  assert.equal(pickedFallback!.fort.id, 'mock_near_cross_river');
+  assert.equal(pickedFallback!.crossesRiver, true);
 });

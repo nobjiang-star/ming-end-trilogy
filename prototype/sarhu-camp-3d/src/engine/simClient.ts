@@ -3,6 +3,7 @@ import {
   type BattleEvent,
   type Faction,
   type FormationShape,
+  type RangedFireMode,
   type ScenarioId,
   type SimulationState,
   type SoldierSnapshot,
@@ -63,6 +64,8 @@ export interface ISimulationClient {
   issueAttackSquad(targetSquadId: string, forceCharge?: boolean): void;
   setFormationShape(shape: FormationShape): void;
   toggleFireAtWill(): boolean;
+  toggleFireMode(): RangedFireMode;
+  setFireMode(mode: 'RANK_FIRE' | 'SALVO_FIRE'): void;
   setPaused(paused: boolean): void;
   togglePause(): void;
   reset(scaleRatio?: number, scenario?: ScenarioId): void;
@@ -285,6 +288,17 @@ export class SyncSimulationClient implements ISimulationClient {
     const next = this.sim.toggleFireAtWill();
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
     return next;
+  }
+
+  public toggleFireMode(): RangedFireMode {
+    const next = this.sim.toggleFireMode();
+    this.metaState = this.sim.getMetaStateWithoutSoldiers();
+    return next;
+  }
+
+  public setFireMode(mode: 'RANK_FIRE' | 'SALVO_FIRE'): void {
+    this.sim.setFireMode(mode);
+    this.metaState = this.sim.getMetaStateWithoutSoldiers();
   }
 
   public setPaused(paused: boolean): void {
@@ -679,6 +693,48 @@ export class WorkerSimulationClient implements ISimulationClient {
     }
     this.postAction({ kind: 'toggleFireAtWill' });
     return next;
+  }
+
+  public toggleFireMode(): RangedFireMode {
+    let anyMatchlock = false;
+    let allSalvo = true;
+    for (let i = 0; i < this.metaState.squads.length; i++) {
+      const sq = this.metaState.squads[i];
+      if (
+        sq.selected &&
+        sq.faction === 'ming' &&
+        sq.isVanguardPlayer &&
+        !sq.evacuated &&
+        sq.aliveCount > 0 &&
+        sq.unitType === 'ming_matchlock'
+      ) {
+        anyMatchlock = true;
+        if (sq.fireMode !== 'SALVO_FIRE') allSalvo = false;
+      }
+    }
+    const next: 'RANK_FIRE' | 'SALVO_FIRE' = anyMatchlock
+      ? allSalvo
+        ? 'RANK_FIRE'
+        : 'SALVO_FIRE'
+      : 'RANK_FIRE';
+    for (let i = 0; i < this.metaState.squads.length; i++) {
+      const sq = this.metaState.squads[i];
+      if (sq.selected && sq.unitType === 'ming_matchlock') {
+        sq.fireMode = next;
+      }
+    }
+    this.postAction({ kind: 'toggleFireMode' });
+    return next;
+  }
+
+  public setFireMode(mode: 'RANK_FIRE' | 'SALVO_FIRE'): void {
+    for (let i = 0; i < this.metaState.squads.length; i++) {
+      const sq = this.metaState.squads[i];
+      if (sq.selected && sq.unitType === 'ming_matchlock') {
+        sq.fireMode = mode;
+      }
+    }
+    this.postAction({ kind: 'setFireMode', mode });
   }
 
   public setPaused(paused: boolean): void {

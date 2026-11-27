@@ -1,4 +1,5 @@
 import type { UnitType } from '../shared/contracts';
+import { MATCHLOCK_TUNING, MING_ARCHER_TUNING } from './combatTuning';
 
 export interface UnitProfile {
   maxHp: number;
@@ -26,7 +27,7 @@ export interface UnitProfile {
 const DEG_TO_RAD = Math.PI / 180;
 
 /**
- * 八类步骑兵种战斗数值定义表（1619 史实建制比例，含质量/护甲/盾格挡/拒马反骑与弓铳分化参数）。
+ * 八类步骑兵种战斗数值定义表（【游戏平衡初值】，非史实测量值；含质量/护甲/盾格挡/拒骑与明军五兵种参数）。
  */
 export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
   ming_spearman: {
@@ -78,7 +79,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     moveSpeed: 1.45,
     mass: 68,
     armor: 6,
-    armorPen: 0.62,
+    armorPen: MATCHLOCK_TUNING.ARMOR_PEN,
     shieldBlockProb: 0,
     shieldHalfAngleCos: 1,
     shieldBlockRed: 0,
@@ -86,9 +87,9 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     meleeWindupSec: 0.62,
     meleeInterval: 2.6,
     meleeRange: 1.65,
-    rangedRange: 44.0,
-    rangedMinRange: 6.0,
-    rangedDamage: 32.0,
+    rangedRange: MATCHLOCK_TUNING.RANGED_RANGE_M,
+    rangedMinRange: MATCHLOCK_TUNING.RANGED_MIN_RANGE_M,
+    rangedDamage: MATCHLOCK_TUNING.RANGED_DAMAGE,
     chargePower: 3.0,
     antiCavMultiplier: 0.85,
     moraleBase: 64,
@@ -96,26 +97,27 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     fordSpeedMul: 0.65,
   },
   ming_archer: {
-    maxHp: 110,
-    moveSpeed: 1.65,
-    mass: 72,
-    armor: 10,
-    armorPen: 0.24,
+    // 【游戏平衡初值】，非史实测量值；明军第五兵种：后排高抛曲射步弓【游戏改编】
+    maxHp: MING_ARCHER_TUNING.MAX_HP,
+    moveSpeed: MING_ARCHER_TUNING.MOVE_SPEED,
+    mass: MING_ARCHER_TUNING.MASS,
+    armor: MING_ARCHER_TUNING.ARMOR,
+    armorPen: MING_ARCHER_TUNING.ARMOR_PEN,
     shieldBlockProb: 0,
     shieldHalfAngleCos: Math.cos(35 * DEG_TO_RAD),
     shieldBlockRed: 0,
-    meleeDamage: 8.5,
-    meleeWindupSec: 0.54,
-    meleeInterval: 2.3,
-    meleeRange: 1.85,
-    rangedRange: 46.0,
-    rangedMinRange: 6.0,
-    rangedDamage: 15.5,
-    chargePower: 4.5,
-    antiCavMultiplier: 0.9,
-    moraleBase: 68,
-    fatigueRate: 0.95,
-    fordSpeedMul: 0.68,
+    meleeDamage: MING_ARCHER_TUNING.MELEE_DAMAGE,
+    meleeWindupSec: MING_ARCHER_TUNING.MELEE_WINDUP_SEC,
+    meleeInterval: MING_ARCHER_TUNING.MELEE_INTERVAL_SEC,
+    meleeRange: MING_ARCHER_TUNING.MELEE_RANGE_M,
+    rangedRange: MING_ARCHER_TUNING.RANGED_RANGE_M,
+    rangedMinRange: MING_ARCHER_TUNING.RANGED_MIN_RANGE_M,
+    rangedDamage: MING_ARCHER_TUNING.RANGED_DAMAGE,
+    chargePower: MING_ARCHER_TUNING.CHARGE_POWER,
+    antiCavMultiplier: MING_ARCHER_TUNING.ANTI_CAV_MUL,
+    moraleBase: MING_ARCHER_TUNING.MORALE_BASE,
+    fatigueRate: MING_ARCHER_TUNING.FATIGUE_RATE,
+    fordSpeedMul: MING_ARCHER_TUNING.FORD_SPEED_MUL,
   },
   ming_cavalry: {
     maxHp: 178,

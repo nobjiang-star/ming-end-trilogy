@@ -43,8 +43,10 @@ import {
   type UnitType,
 } from './shared/contracts';
 import {
+  doesPathCrossRiver,
   findFortificationAt,
   getFortificationsForScenario,
+  selectBestFriendlyFortForGarrison,
   type FortificationRuntimeState,
 } from './shared/fortifications';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
@@ -166,6 +168,7 @@ class SarhuBattleApp {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
+  private readonly cameraNightFillLight: THREE.PointLight;
 
   private readonly textures: AssetTextureSet;
   private env: BattlefieldEnv;
@@ -300,6 +303,10 @@ class SarhuBattleApp {
     this.rimLight.position.set(-130, 52, -95);
     this.scene.add(this.rimLight);
 
+    // S4：夜间/举火阶段镜头跟随柔和补光（保持夜晚氛围的同时确保阵型与地形可读）
+    this.cameraNightFillLight = new THREE.PointLight('#9cb8dc', 0, 260, 1.1);
+    this.scene.add(this.cameraNightFillLight);
+
     this.postPipeline = new BattlePostPipeline(
       this.renderer,
       this.scene,
@@ -396,6 +403,9 @@ class SarhuBattleApp {
       },
       onToggleFireAtWill: () => {
         this.toggleFireAction();
+      },
+      onToggleFireMode: () => {
+        this.toggleFireModeAction();
       },
       onToggleAttackMoveMode: () => {
         this.toggleAttackMoveMode();
@@ -885,6 +895,7 @@ class SarhuBattleApp {
         this.refreshHudNow();
       },
       onToggleFireAtWill: () => this.toggleFireAction(),
+      onToggleFireMode: () => this.toggleFireModeAction(),
       onToggleAttackMoveMode: () => this.toggleAttackMoveMode(),
       onToggleLockFormation: () => this.toggleLockFormationMode(),
       onToggleWorldBanners: () => this.toggleWorldBanners(),
@@ -1211,7 +1222,10 @@ class SarhuBattleApp {
 
     const allForts = getFortificationsForScenario(this.scenario);
     const friendlyForts = allForts.filter((f) => f.faction === 'ming');
+    const avgX = infantry.reduce((sum, s) => sum + s.centerX, 0) / infantry.length;
+    const avgZ = infantry.reduce((sum, s) => sum + s.centerZ, 0) / infantry.length;
     let fort = targetFortId ? allForts.find((f) => f.id === targetFortId) : undefined;
+    let crossesRiver = false;
     if (fort && fort.faction !== 'ming') {
       this.sound.playCommandReject();
       this.hud.showToast('此为敌军木寨，不可直接登墙守垒', 'warn');
@@ -1223,20 +1237,21 @@ class SarhuBattleApp {
         this.hud.showToast('当前战场暂无友军营垒可登墙守垒', 'info');
         return;
       }
-      const avgX = infantry.reduce((sum, s) => sum + s.centerX, 0) / infantry.length;
-      const avgZ = infantry.reduce((sum, s) => sum + s.centerZ, 0) / infantry.length;
       const fortStates =
         (st as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
-      let bestDist = Infinity;
-      for (const candidate of friendlyForts) {
-        const rt = fortStates.find((fs) => fs.id === candidate.id);
-        const breachedPenalty = rt?.gateBreached ? 90 : 0;
-        const d = Math.hypot(candidate.center.x - avgX, candidate.center.z - avgZ) + breachedPenalty;
-        if (d < bestDist) {
-          bestDist = d;
-          fort = candidate;
-        }
+      const picked = selectBestFriendlyFortForGarrison(
+        this.scenario,
+        avgX,
+        avgZ,
+        fortStates,
+        friendlyForts,
+      );
+      if (picked) {
+        fort = picked.fort;
+        crossesRiver = picked.crossesRiver;
       }
+    } else {
+      crossesRiver = doesPathCrossRiver(avgX, avgZ, fort.center.x, fort.center.z, this.scenario);
     }
     if (!fort) return;
 
@@ -1258,7 +1273,24 @@ class SarhuBattleApp {
     this.vfx.spawnCommandPulse(fort.center.x, fort.center.z, 'garrison', wallTopY);
     this.hud.flashFortTarget(fort.id);
     this.sound.playFormationSwitch('dense');
-    this.hud.showToast(`指令 ${infantry.length} 营登墙守垒【${fort.name}】`, 'good');
+
+    // S6：清晰拆分弓铳登墙、近战步营护门与骑兵野战分流反馈；S3：跨河时附加半渡预警
+    const wallSquads = infantry.filter(
+      (s) => s.unitType === 'ming_archer' || s.unitType === 'ming_matchlock',
+    );
+    const gateSquads = infantry.filter(
+      (s) => s.unitType !== 'ming_archer' && s.unitType !== 'ming_matchlock',
+    );
+    const cavSquads = selectedMing.filter((s) => s.isCavalry);
+    const parts: string[] = [];
+    if (wallSquads.length > 0) parts.push(`${wallSquads.length} 营弓铳登墙俯射`);
+    if (gateSquads.length > 0) parts.push(`${gateSquads.length} 营步兵护门守垒`);
+    const cavNote = cavSquads.length > 0 ? `；${cavSquads.length} 营骑兵保持野战机动` : '';
+    const riverWarn = crossesRiver ? '（⚠ 需渡河，注意半渡受击）' : '';
+    this.hud.showToast(
+      `指令 ${parts.join('、')}【${fort.name}】${cavNote}${riverWarn}`,
+      crossesRiver ? 'warn' : 'good',
+    );
     this.tutorial.notifyAction('tactical_cmd');
     this.refreshHudNow();
   }
@@ -1299,6 +1331,40 @@ class SarhuBattleApp {
     this.sound.playFireToggle(enabled);
     if (hadSel) this.tutorial.notifyAction('tactical_cmd');
     this.refreshHudNow();
+  }
+
+  private toggleFireModeAction(): void {
+    this.sound.unlock();
+    if (this.checkSelectedAllRoutedAndNotify()) return;
+    const selectedMing = this.simClient
+      .getMetaState()
+      .squads.filter(
+        (s) =>
+          s.selected &&
+          s.faction === 'ming' &&
+          s.isVanguardPlayer &&
+          !s.evacuated &&
+          s.aliveCount > 0 &&
+          s.orderState !== 'ROUTED',
+      );
+    const hasMatchlock = selectedMing.some((s) => s.unitType === 'ming_matchlock');
+    if (hasMatchlock) {
+      const nextMode = this.simClient.toggleFireMode();
+      this.sound.playFireToggle(nextMode === 'SALVO_FIRE');
+      this.hud.showToast(
+        nextMode === 'SALVO_FIRE'
+          ? '鸟铳切换为【齐射爆发】(V)：全营同步齐射，破甲与士气震慑最大化'
+          : '鸟铳切换为【分层轮放】(V)：纵深错峰轮射，持续火力压制',
+        'info',
+      );
+      this.tutorial.notifyAction('tactical_cmd');
+      this.refreshHudNow();
+      return;
+    }
+    const hasArcher = selectedMing.some((s) => s.unitType === 'ming_archer');
+    if (hasArcher) {
+      this.hud.showToast('步弓固定高抛曲射，无需切换', 'info');
+    }
   }
 
   private togglePauseAction(): void {
@@ -1864,6 +1930,13 @@ class SarhuBattleApp {
         rimLight: this.rimLight,
       },
     );
+    // S4：夜间/举火阶段相机跟随柔和补光
+    this.cameraNightFillLight.position.set(
+      this.cameraCtrl.target.x,
+      this.cameraCtrl.target.y + 38,
+      this.cameraCtrl.target.z,
+    );
+    this.cameraNightFillLight.intensity = state.nightTorchIntensity * 1.45;
 
     const renderBuf = this.simClient.getRenderBuffer();
     const events = substepEvents ?? state.events;

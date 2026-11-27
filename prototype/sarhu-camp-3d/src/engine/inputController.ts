@@ -68,6 +68,7 @@ export interface RtsInputCallbacks {
   onCommandKey: (cmd: SquadCommand) => void;
   onCycleFormationShape: () => void;
   onToggleFireAtWill: () => void;
+  onToggleFireMode: () => void;
   onToggleAttackMoveMode: () => void;
   onToggleLockFormation: () => void;
   onToggleWorldBanners: () => void;
@@ -662,19 +663,20 @@ export class RtsInputController {
     this.keysDown.add(ev.code);
 
     if (ev.code.startsWith('Digit') && !ev.metaKey && !ev.altKey) {
-      const num = Number(ev.code.slice(5));
-      if (num >= 1 && num <= 9) {
+      const rawNum = Number(ev.code.slice(5));
+      const slotIdx = rawNum === 0 ? 9 : rawNum >= 1 && rawNum <= 9 ? rawNum - 1 : -1;
+      if (slotIdx >= 0) {
         this.cb.onUnlockAudio();
         if (ev.ctrlKey) {
           ev.preventDefault();
-          this.cb.onSaveControlGroup(num - 1);
+          this.cb.onSaveControlGroup(slotIdx);
           return;
         }
         const now = performance.now();
         const doubleTap = this.lastDigitKey === ev.code && now - this.lastDigitTime < 360;
         this.lastDigitKey = ev.code;
         this.lastDigitTime = now;
-        this.cb.onSelectDigitSquad(num - 1, ev.shiftKey, doubleTap);
+        this.cb.onSelectDigitSquad(slotIdx, ev.shiftKey, doubleTap);
         return;
       }
     }
@@ -748,6 +750,10 @@ export class RtsInputController {
       case 'KeyN':
         this.cb.onUnlockAudio();
         this.cb.onToggleFireAtWill();
+        break;
+      case 'KeyV':
+        this.cb.onUnlockAudio();
+        this.cb.onToggleFireMode();
         break;
       case 'KeyF':
         this.cb.onFocusBookmark('vanguard', this.cb.getScenarioConfig().id);

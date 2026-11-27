@@ -3047,13 +3047,13 @@ export class BattleSoundEngine {
     this.attachSpatialNodesCleanup(out, lastOsc, nodes);
   }
 
-  /** 藤牌/木盾空腔闷击 + 刀锋弹开啸鸣 */
+  /** 北边木胎圆牌空腔闷击 + 刀锋弹开啸鸣 */
   private playShieldBlockImpact(out: SpatialChain, t: number, amp: number): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const nodes: AudioNode[] = [];
 
-    // 1. 藤牌/木盾空腔低频闷响
+    // 1. 木胎圆牌空腔低频闷响
     const body = ctx.createOscillator();
     body.type = 'triangle';
     body.frequency.setValueAtTime(215 * jitter(0.12), t);

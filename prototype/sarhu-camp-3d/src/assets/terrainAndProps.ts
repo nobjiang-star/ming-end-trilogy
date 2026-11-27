@@ -981,7 +981,7 @@ function buildPalisadesAndCampProps(
     }
   }
 
-  // 6 门滞留西岸重型铁炮（大将军炮/大型佛郎机，非红夷大炮）
+  // 6 门西岸滞留火器占位（具体炮型未定，非红夷炮）
   const cannonInst = new THREE.InstancedMesh(barrelGeo, ironMat, 6);
   cannonInst.castShadow = true;
   for (let i = 0; i < 6; i++) {
@@ -2401,28 +2401,34 @@ export function buildBattlefieldEnvironment(
     }
     if (lights.scene.fog instanceof THREE.FogExp2) {
       lights.scene.fog.color.copy(tmpColor);
-      // 960m 大地图雾距后移，保证高空总览看清五段纵深与远方吉林崖
+      // 960m 大地图雾距后移，入夜保留清晰战术轮廓避免黑雾吞没阵型（S4）
       lights.scene.fog.density =
-        0.00085 + windSandIntensity * 0.0014 + nightTorchIntensity * 0.0008;
+        0.00085 + windSandIntensity * 0.0012 + nightTorchIntensity * 0.00045;
     }
 
     if (lights.skyUpdater) {
       lights.skyUpdater(tmpColor, windSandIntensity, nightTorchIntensity);
     } else if (lights.skyMat) {
-      const skyBri = 1.0 - windSandIntensity * 0.18 - nightTorchIntensity * 0.74;
-      lights.skyMat.color.setScalar(Math.max(0.18, skyBri));
+      const skyBri = 1.0 - windSandIntensity * 0.18 - nightTorchIntensity * 0.62;
+      lights.skyMat.color.setScalar(Math.max(0.28, skyBri));
     }
 
     lights.sunLight.color
       .copy(colSunDay)
       .lerp(colSunSand, windSandIntensity * 0.65)
-      .lerp(colSunNight, nightTorchIntensity * 0.85);
-    lights.sunLight.intensity = 2.65 * (1 - windSandIntensity * 0.35 - nightTorchIntensity * 0.7);
-    lights.hemiLight.intensity = 0.62 * (1 - nightTorchIntensity * 0.62);
-    lights.rimLight.intensity = 0.44 * (1 + nightTorchIntensity * 0.3);
-    lights.scene.environmentIntensity =
+      .lerp(colSunNight, nightTorchIntensity * 0.8);
+    // S4: 抬高夜间/举火阶段主光、半球环境光、轮廓光与 IBL 下限，保留夜战氛围同时保证部队轮廓与地形清晰可读
+    lights.sunLight.intensity = Math.max(
+      0.68,
+      2.65 * (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.62),
+    );
+    lights.hemiLight.intensity = Math.max(0.48, 0.66 * (1 - nightTorchIntensity * 0.28));
+    lights.rimLight.intensity = Math.max(0.54, 0.46 * (1 + nightTorchIntensity * 0.58));
+    lights.scene.environmentIntensity = Math.max(
+      0.28,
       (lights.baseEnvIntensity ?? 0.68) *
-      (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.72);
+        (1 - windSandIntensity * 0.22 - nightTorchIntensity * 0.48),
+    );
     lights.setNightGradeMix?.(nightTorchIntensity);
 
     camps.flagUniforms.uFlagWind.value = 0.45 + windSandIntensity * 0.95;

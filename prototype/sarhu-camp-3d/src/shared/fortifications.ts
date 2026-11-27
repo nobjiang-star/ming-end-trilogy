@@ -6,6 +6,12 @@
  *  - 零 Three.js 依赖，可在 simWorker / Node 测试 / 渲染主线程直接运行。
  */
 import type { Faction, ScenarioId, Vec2 } from './contracts';
+import {
+  sarhuHunRiverCenterZ,
+  sarhuIsDeepWater,
+  sarhuIsInFord,
+  sarhuSuziRiverCenterX,
+} from './sarhuTerrain';
 
 export type FortificationKind =
   | 'earth_palisade'
@@ -837,4 +843,94 @@ export function computeRampartAssignments(
   }
 
   return out;
+}
+
+function getSarhuBankRegion(x: number, z: number): 'north_hun' | 'sw_camp' | 'east_peninsula' {
+  if (z < sarhuHunRiverCenterZ(x)) return 'north_hun';
+  if (x < sarhuSuziRiverCenterX(z)) return 'sw_camp';
+  return 'east_peninsula';
+}
+
+/**
+ * S3 路径渡河检测纯函数：判断从 (fromX, fromZ) 行军至 (toX, toZ) 是否必须跨越浅滩/深水或跨岸。
+ * 训练场无水系，恒返回 false；第一关同时检查起终点河岸分区与沿线采样点。
+ */
+export function doesPathCrossRiver(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  scenario: ScenarioId = 'sarhu',
+): boolean {
+  if (scenario === 'training') return false;
+  if (!Number.isFinite(fromX) || !Number.isFinite(fromZ) || !Number.isFinite(toX) || !Number.isFinite(toZ)) {
+    return false;
+  }
+  if (getSarhuBankRegion(fromX, fromZ) !== getSarhuBankRegion(toX, toZ)) {
+    return true;
+  }
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-3) return false;
+  const steps = Math.max(8, Math.min(64, Math.ceil(dist / 6.0)));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const px = fromX + dx * t;
+    const pz = fromZ + dz * t;
+    if (sarhuIsInFord(px, pz) || sarhuIsDeepWater(px, pz)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface GarrisonFortSelection {
+  fort: FortificationDef;
+  crossesRiver: boolean;
+}
+
+/**
+ * S3 登墙守垒择垒纯函数：优先选择同岸无需渡河的友军营垒，对需渡河/跨浅滩候选施加大额惩罚，
+ * 仅当同岸无合适友军营垒时才选对岸并标记 crossesRiver = true。
+ */
+export function selectBestFriendlyFortForGarrison(
+  scenario: ScenarioId,
+  fromX: number,
+  fromZ: number,
+  fortStates?: readonly FortificationRuntimeState[],
+  candidateForts?: readonly FortificationDef[],
+): GarrisonFortSelection | null {
+  const friendlyForts = (candidateForts ?? getList(scenario)).filter((f) => f.faction === 'ming');
+  if (friendlyForts.length === 0) return null;
+
+  let bestFort: FortificationDef | null = null;
+  let bestCrossesRiver = false;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < friendlyForts.length; i++) {
+    const candidate = friendlyForts[i];
+    const rt = fortStates?.find((fs) => fs.id === candidate.id);
+    const breachedPenalty = rt?.gateBreached ? 90 : 0;
+    const crossesRiver = doesPathCrossRiver(
+      fromX,
+      fromZ,
+      candidate.center.x,
+      candidate.center.z,
+      scenario,
+    );
+    // 【游戏平衡初值】，非史实测量值：跨河/浅滩惩罚 650m，确保同岸任意友军营垒严格优先于对岸
+    const riverPenalty = crossesRiver ? 650 : 0;
+    const score =
+      Math.hypot(candidate.center.x - fromX, candidate.center.z - fromZ) +
+      breachedPenalty +
+      riverPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestFort = candidate;
+      bestCrossesRiver = crossesRiver;
+    }
+  }
+
+  return bestFort ? { fort: bestFort, crossesRiver: bestCrossesRiver } : null;
 }

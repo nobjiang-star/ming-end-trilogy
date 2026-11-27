@@ -1,7 +1,10 @@
 /**
- * 模块：formations（960x960 雪寒山河七兵种编队、步骑双坡度红线、木栅/冰河三渡口寻路与零 GC 空间哈希避让）
- * 依据：docs/design/2026-11-26-第一关大地图纵深与30分钟节奏重做方案.md（阶段 1）
+ * 模块：formations（960x960 雪寒山河八兵种编队、步骑双坡度红线、木栅/冰河三渡口寻路与零 GC 空间哈希避让）
+ * 依据：
+ * - docs/design/2026-11-26-第一关大地图纵深与30分钟节奏重做方案.md（阶段 1）
+ * - docs/design/2026-11-27-明军五兵种与协同交战机制重构方案.md（五层统一自动分层）
  */
+import { FORMATION_DEPTH_OFFSETS } from './combatTuning';
 import {
   COMBAT_MAIN_SLOPE,
   MAX_CAVALRY_SLOPE,
@@ -1826,6 +1829,254 @@ function deoverlapSquadTargets(
   }
 }
 
+/**
+ * 统一五层步骑协同自动分层求解器（单点多营移动与右键拖线拉阵共用同一套层序）【游戏改编】：
+ * - 第 1 线：圆牌刀盾前排（基准 0m）
+ * - 第 2 线：步营长枪 / 后金重步次排（基准 -6.0m）
+ * - 第 3 线：火绳鸟铳中排（基准 -14.0m）
+ * - 第 4 线：步弓后排高抛曲射（基准 -20.0m）
+ * - 两翼偏后：战骑护肩（基准 -16.0m 且外移，严禁超前步兵正面）
+ */
+function computeUnifiedLayeredTargets(
+  squadCenters: readonly Vec2[],
+  anchorX: number,
+  anchorZ: number,
+  avgX: number,
+  avgZ: number,
+  facing: number,
+  fwdX: number,
+  fwdZ: number,
+  rightX: number,
+  rightZ: number,
+  unitTypes: readonly UnitType[],
+  footprints: readonly SquadFootprint[],
+  hasDynamicCounts: boolean,
+  lineSpanLen: number | null,
+  gapMargin: number,
+): SquadMoveTarget[] | null {
+  const n = squadCenters.length;
+  const shieldIndices: number[] = [];
+  const spearIndices: number[] = [];
+  const matchlockIndices: number[] = [];
+  const archerIndices: number[] = [];
+  const cavIndices: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const ut = unitTypes[i];
+    if (isCavalryUnit(ut)) cavIndices.push(i);
+    else if (ut === 'ming_shield_guard') shieldIndices.push(i);
+    else if (ut === 'ming_matchlock') matchlockIndices.push(i);
+    else if (ut === 'ming_archer' || ut === 'laterjin_archer') archerIndices.push(i);
+    else spearIndices.push(i);
+  }
+
+  const roleGroups =
+    (shieldIndices.length > 0 ? 1 : 0) +
+    (spearIndices.length > 0 ? 1 : 0) +
+    (matchlockIndices.length > 0 ? 1 : 0) +
+    (archerIndices.length > 0 ? 1 : 0) +
+    (cavIndices.length > 0 ? 1 : 0);
+
+  if (roleGroups < 2) return null;
+
+  const results = new Array<SquadMoveTarget>(n);
+  const sortBucket = (indices: number[]): number[] => {
+    const subCenters = indices.map((idx) => squadCenters[idx]);
+    const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
+    return localOrder.map((localIdx) => indices[localIdx]);
+  };
+  const maxDepthOf = (indices: readonly number[]): number => {
+    let m = 0;
+    for (const idx of indices) m = Math.max(m, footprints[idx].depth);
+    return m;
+  };
+
+  let infHalfSpan = 9.0;
+  const placeInfantryLayer = (
+    indices: number[],
+    fwdOff: number,
+    spanScale: number,
+    minStep: number,
+  ): void => {
+    const ordered = sortBucket(indices);
+    const cnt = ordered.length;
+    if (cnt === 0) return;
+
+    const offsets = new Array<number>(cnt);
+    offsets[0] = 0;
+    const baseUniformStep =
+      lineSpanLen !== null && cnt > 1
+        ? Math.max(minStep, (lineSpanLen * spanScale) / cnt)
+        : minStep;
+
+    for (let slot = 1; slot < cnt; slot++) {
+      const prevFp = footprints[ordered[slot - 1]];
+      const curFp = footprints[ordered[slot]];
+      const fpStep = (prevFp.width + curFp.width) * 0.5 + gapMargin;
+      const step =
+        hasDynamicCounts || lineSpanLen === null
+          ? Math.max(baseUniformStep, fpStep)
+          : baseUniformStep;
+      offsets[slot] = offsets[slot - 1] + step;
+    }
+
+    const halfTotal = offsets[cnt - 1] * 0.5;
+    const edgeHalfW =
+      Math.max(footprints[ordered[0]].width, footprints[ordered[cnt - 1]].width) * 0.5;
+    infHalfSpan = Math.max(
+      infHalfSpan,
+      halfTotal + (hasDynamicCounts || lineSpanLen === null ? edgeHalfW : 4.0),
+    );
+
+    for (let slot = 0; slot < cnt; slot++) {
+      const lat = offsets[slot] - halfTotal;
+      const safe = nudgeToSafeTerrain(
+        anchorX + rightX * lat + fwdX * fwdOff,
+        anchorZ + rightZ * lat + fwdZ * fwdOff,
+        1.0,
+        false,
+      );
+      results[ordered[slot]] = { x: safe.x, z: safe.z, facing };
+    }
+  };
+
+  const shieldDepth = maxDepthOf(shieldIndices);
+  const spearDepth = maxDepthOf(spearIndices);
+  const matchlockDepth = maxDepthOf(matchlockIndices);
+  const archerDepth = maxDepthOf(archerIndices);
+
+  const hasShield = shieldIndices.length > 0;
+  const hasSpear = spearIndices.length > 0;
+  const hasMatchlock = matchlockIndices.length > 0;
+  const hasArcher = archerIndices.length > 0;
+  const hasMelee = hasShield || hasSpear;
+  const hasInf = hasMelee || hasMatchlock || hasArcher;
+
+  let shieldFwdOff = FORMATION_DEPTH_OFFSETS.SHIELD_M;
+  if (hasShield) {
+    placeInfantryLayer(shieldIndices, shieldFwdOff, 0.85, 12.0);
+  }
+
+  let spearFwdOff = hasShield ? FORMATION_DEPTH_OFFSETS.SPEAR_M : 0;
+  if (hasShield && hasDynamicCounts) {
+    spearFwdOff = Math.min(
+      spearFwdOff,
+      shieldFwdOff - Math.max(6.0, (shieldDepth + spearDepth) * 0.5 + 2.4),
+    );
+  }
+  if (hasSpear) {
+    placeInfantryLayer(spearIndices, spearFwdOff, 0.9, 12.0);
+  }
+
+  let matchlockFwdOff = 0;
+  if (hasMatchlock) {
+    if (hasShield && hasSpear) {
+      matchlockFwdOff = FORMATION_DEPTH_OFFSETS.MATCHLOCK_M;
+      if (hasDynamicCounts) {
+        matchlockFwdOff = Math.min(
+          matchlockFwdOff,
+          spearFwdOff - Math.max(7.5, (spearDepth + matchlockDepth) * 0.5 + 2.8),
+        );
+      }
+    } else if (hasMelee) {
+      const frontOff = hasShield ? shieldFwdOff : spearFwdOff;
+      const frontD = hasShield ? shieldDepth : spearDepth;
+      matchlockFwdOff = Math.min(
+        -11.0,
+        frontOff - (hasDynamicCounts ? Math.max(8.5, (frontD + matchlockDepth) * 0.5 + 2.8) : 11.0),
+      );
+    }
+    placeInfantryLayer(matchlockIndices, matchlockFwdOff, 0.72, 11.5);
+  }
+
+  let archerFwdOff = 0;
+  if (hasArcher) {
+    if (hasMatchlock) {
+      archerFwdOff = Math.min(
+        FORMATION_DEPTH_OFFSETS.ARCHER_M,
+        matchlockFwdOff -
+          (hasDynamicCounts ? Math.max(6.0, (matchlockDepth + archerDepth) * 0.5 + 2.4) : 6.0),
+      );
+    } else if (hasShield && hasSpear) {
+      archerFwdOff = Math.min(
+        FORMATION_DEPTH_OFFSETS.MATCHLOCK_M,
+        spearFwdOff -
+          (hasDynamicCounts ? Math.max(7.5, (spearDepth + archerDepth) * 0.5 + 2.6) : 8.0),
+      );
+    } else if (hasMelee) {
+      const frontOff = hasShield ? shieldFwdOff : spearFwdOff;
+      const frontD = hasShield ? shieldDepth : spearDepth;
+      archerFwdOff = Math.min(
+        -12.0,
+        frontOff - (hasDynamicCounts ? Math.max(9.0, (frontD + archerDepth) * 0.5 + 2.6) : 12.0),
+      );
+    }
+    placeInfantryLayer(archerIndices, archerFwdOff, 0.7, 11.0);
+  }
+
+  if (cavIndices.length > 0) {
+    const orderedCav = sortBucket(cavIndices);
+    const cCount = orderedCav.length;
+    const cavFwdOff = hasMelee
+      ? Math.min(
+          FORMATION_DEPTH_OFFSETS.CAVALRY_M,
+          hasSpear ? spearFwdOff - 8.5 : shieldFwdOff - 12.0,
+        )
+      : hasInf
+        ? -10.0
+        : 0;
+    let maxCavW = 10.0;
+    for (const ci of orderedCav) maxCavW = Math.max(maxCavW, footprints[ci].width);
+    const wingStart =
+      infHalfSpan +
+      (hasDynamicCounts || lineSpanLen === null
+        ? Math.max(
+            FORMATION_DEPTH_OFFSETS.CAVALRY_WING_EXTRA_LATERAL_M * 0.5,
+            maxCavW * 0.5 + gapMargin,
+          )
+        : 9.5);
+    const wingStep = Math.max(11.5, maxCavW + gapMargin);
+
+    if (cCount === 1) {
+      const idx = orderedCav[0];
+      const sideDot =
+        (squadCenters[idx].x - avgX) * rightX + (squadCenters[idx].z - avgZ) * rightZ;
+      const lat = sideDot < 0 ? -wingStart : wingStart;
+      const safe = nudgeToSafeTerrain(
+        anchorX + rightX * lat + fwdX * cavFwdOff,
+        anchorZ + rightZ * lat + fwdZ * cavFwdOff,
+        1.0,
+        true,
+      );
+      results[idx] = { x: safe.x, z: safe.z, facing };
+    } else {
+      const leftCount = cCount >> 1;
+      for (let i = 0; i < leftCount; i++) {
+        const lat = -(wingStart + (leftCount - 1 - i) * wingStep);
+        const safe = nudgeToSafeTerrain(
+          anchorX + rightX * lat + fwdX * cavFwdOff,
+          anchorZ + rightZ * lat + fwdZ * cavFwdOff,
+          1.0,
+          true,
+        );
+        results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+      }
+      for (let i = leftCount; i < cCount; i++) {
+        const lat = wingStart + (i - leftCount) * wingStep;
+        const safe = nudgeToSafeTerrain(
+          anchorX + rightX * lat + fwdX * cavFwdOff,
+          anchorZ + rightZ * lat + fwdZ * cavFwdOff,
+          1.0,
+          true,
+        );
+        results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
+      }
+    }
+  }
+
+  return results;
+}
+
 export function computeMultiSquadTargets(
   squadCenters: readonly Vec2[],
   destX: number,
@@ -1868,13 +2119,39 @@ export function computeMultiSquadTargets(
   const fwdZ = Math.cos(facing);
   const rightX = Math.cos(facing);
   const rightZ = -Math.sin(facing);
-  const gapMargin = isOnWithdrawalPath(safeDest.x, safeDest.z) ? 2.6 : 4.2;
+  const gapMargin = isOnWithdrawalPath(safeDest.x, safeDest.z) ? 2.6 : 3.8;
 
   const footprints: SquadFootprint[] = new Array(n);
   let totalSingleRowWidth = 0;
   for (let i = 0; i < n; i++) {
     footprints[i] = estimateSquadFootprint(unitTypes?.[i], squadCounts?.[i]);
     totalSingleRowWidth += footprints[i].width + (i > 0 ? gapMargin : 0);
+  }
+
+  // 混编单点移动与拖线拉阵严格走同一套五层自动分层（盾 0 → 枪 -6 → 铳 -14 → 弓 -20 → 骑两翼 -16）
+  if (unitTypes && unitTypes.length === n) {
+    const hasDynamicCounts = Boolean(squadCounts && squadCounts.length === n);
+    const layered = computeUnifiedLayeredTargets(
+      squadCenters,
+      safeDest.x,
+      safeDest.z,
+      avgX,
+      avgZ,
+      facing,
+      fwdX,
+      fwdZ,
+      rightX,
+      rightZ,
+      unitTypes,
+      footprints,
+      hasDynamicCounts,
+      null,
+      gapMargin,
+    );
+    if (layered) {
+      deoverlapSquadTargets(layered, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.0);
+      return layered;
+    }
   }
 
   const results = new Array<SquadMoveTarget>(n);
@@ -1912,91 +2189,8 @@ export function computeMultiSquadTargets(
     return midOff + edgeHalf;
   };
 
-  // 混编单点行军维持轻度纵深（依据 1619 审校 §3.1 D：火铳相对前排退后 >=8m、骑兵居外翼偏后 >=6m，不压成一字平排）
-  let usedMixedDepth = false;
-  if (unitTypes && unitTypes.length === n) {
-    const meleeRow: number[] = [];
-    const rangedRow: number[] = [];
-    const cavIndices: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const ut = unitTypes[i];
-      if (isCavalryUnit(ut)) cavIndices.push(i);
-      else if (ut === 'ming_matchlock' || ut === 'ming_archer' || ut === 'laterjin_archer') rangedRow.push(i);
-      else meleeRow.push(i);
-    }
-    const roleGroups =
-      (meleeRow.length > 0 ? 1 : 0) +
-      (rangedRow.length > 0 ? 1 : 0) +
-      (cavIndices.length > 0 ? 1 : 0);
-
-    if (roleGroups >= 2) {
-      usedMixedDepth = true;
-      let frontMaxDepth = 6.5;
-      let rangedMaxDepth = 6.5;
-      for (const idx of meleeRow) frontMaxDepth = Math.max(frontMaxDepth, footprints[idx].depth);
-      for (const idx of rangedRow) rangedMaxDepth = Math.max(rangedMaxDepth, footprints[idx].depth);
-
-      let infHalfSpan = 9.0;
-      if (meleeRow.length > 0) {
-        infHalfSpan = Math.max(infHalfSpan, placeRow(meleeRow, 0));
-      }
-      if (rangedRow.length > 0) {
-        const rangedFwdOff =
-          meleeRow.length > 0 ? -Math.max(8.0, (frontMaxDepth + rangedMaxDepth) * 0.5 + 2.4) : 0;
-        infHalfSpan = Math.max(infHalfSpan, placeRow(rangedRow, rangedFwdOff));
-      }
-      if (cavIndices.length > 0) {
-        const subCenters = cavIndices.map((idx) => squadCenters[idx]);
-        const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
-        const orderedCav = localOrder.map((li) => cavIndices[li]);
-        const cCount = orderedCav.length;
-        const hasInf = meleeRow.length > 0 || rangedRow.length > 0;
-        const cavFwdOff = hasInf ? -Math.max(6.0, frontMaxDepth * 0.5 + 2.0) : 0;
-        let maxCavW = 10.0;
-        for (const ci of orderedCav) maxCavW = Math.max(maxCavW, footprints[ci].width);
-        const wingStart = infHalfSpan + maxCavW * 0.5 + gapMargin;
-        const wingStep = Math.max(12.0, maxCavW + gapMargin);
-        if (cCount === 1) {
-          const idx = orderedCav[0];
-          const sideDot =
-            (squadCenters[idx].x - avgX) * rightX + (squadCenters[idx].z - avgZ) * rightZ;
-          const lat = sideDot < 0 ? -wingStart : wingStart;
-          const safe = nudgeToSafeTerrain(
-            safeDest.x + rightX * lat + fwdX * cavFwdOff,
-            safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
-            1.0,
-            true,
-          );
-          results[idx] = { x: safe.x, z: safe.z, facing };
-        } else {
-          const leftCount = cCount >> 1;
-          for (let i = 0; i < leftCount; i++) {
-            const lat = -(wingStart + (leftCount - 1 - i) * wingStep);
-            const safe = nudgeToSafeTerrain(
-              safeDest.x + rightX * lat + fwdX * cavFwdOff,
-              safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
-              1.0,
-              true,
-            );
-            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
-          }
-          for (let i = leftCount; i < cCount; i++) {
-            const lat = wingStart + (i - leftCount) * wingStep;
-            const safe = nudgeToSafeTerrain(
-              safeDest.x + rightX * lat + fwdX * cavFwdOff,
-              safeDest.z + rightZ * lat + fwdZ * cavFwdOff,
-              1.0,
-              true,
-            );
-            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
-          }
-        }
-      }
-    }
-  }
-
   // 大军团（>=5 营且单排展开超过 130m 的同兵种编组）自动分前后两梯队，避免两侧撞崖或被河岸挤回叠成一团
-  if (!usedMixedDepth && n >= 5 && totalSingleRowWidth > 130) {
+  if (n >= 5 && totalSingleRowWidth > 130) {
     const frontRow: number[] = [];
     const rearRow: number[] = [];
     const allOrd = sortSquadIndicesByAxis(squadCenters, avgX, avgZ, fwdX, fwdZ);
@@ -2014,7 +2208,7 @@ export function computeMultiSquadTargets(
 
     placeRow(frontRow, rowGap * 0.45);
     placeRow(rearRow, -rowGap * 0.55);
-  } else if (!usedMixedDepth) {
+  } else {
     const allIndices = new Array<number>(n);
     for (let i = 0; i < n; i++) allIndices[i] = i;
     placeRow(allIndices, 0);
@@ -2081,11 +2275,12 @@ export function computePreserveFormationTargets(
 }
 
 /**
- * 多营右键拖拽拉阵型线解算器（四层明末步骑协同自动分层，依据 ADR-042 & docs/design/明末1619军阵排布与战法设计方案.md）：
- * - 第 1 线：藤牌刀盾（0m 前沿抗箭盾墙）
- * - 第 2 线：步营长枪 / 后金重步（动态纵深 ≥6.0m 跨盾拒马/支撑）
- * - 第 3 线：火绳鸟铳 / 后金弓步（动态纵深 ≥14.0m 隔盾三段击 / 抛射）
- * - 第 4 线：左右外翼偏后骑兵（动态纵深 ≥15.0m 外翼护肩，单骑按点积就近分翼，严禁超前步阵）
+ * 多营右键拖拽拉阵型线解算器（与单点多营移动共用统一五层步骑协同自动分层）【游戏改编】：
+ * - 第 1 线：圆牌刀盾（0m 前沿抗箭盾墙）
+ * - 第 2 线：步营长枪 / 后金重步（-6.0m 跨盾拒骑/支撑）
+ * - 第 3 线：火绳鸟铳（-14.0m 分层轮放/齐射）
+ * - 第 4 线：步弓（-20.0m 后排高抛曲射）
+ * - 左右外翼偏后：战骑护肩（-16.0m 且外移，严禁超前步兵正面）
  */
 export function computeLineFormationTargets(
   squadCenters: readonly Vec2[],
@@ -2160,167 +2355,29 @@ export function computeLineFormationTargets(
   for (let i = 0; i < n; i++) {
     footprints[i] = estimateSquadFootprint(unitTypes?.[i], squadCounts?.[i]);
   }
-  const maxDepthOf = (indices: readonly number[]): number => {
-    let m = 0;
-    for (const idx of indices) m = Math.max(m, footprints[idx].depth);
-    return m;
-  };
-
   if (unitTypes && unitTypes.length === n) {
-    const shieldIndices: number[] = [];
-    const spearMeleeIndices: number[] = [];
-    const rangedIndices: number[] = [];
-    const cavIndices: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const ut = unitTypes[i];
-      if (isCavalryUnit(ut)) cavIndices.push(i);
-      else if (ut === 'ming_matchlock' || ut === 'ming_archer' || ut === 'laterjin_archer') rangedIndices.push(i);
-      else if (ut === 'ming_shield_guard') shieldIndices.push(i);
-      else spearMeleeIndices.push(i);
-    }
-    const roleGroups =
-      (shieldIndices.length > 0 ? 1 : 0) +
-      (spearMeleeIndices.length > 0 ? 1 : 0) +
-      (rangedIndices.length > 0 ? 1 : 0) +
-      (cavIndices.length > 0 ? 1 : 0);
-
-    if (roleGroups >= 2) {
-      const results = new Array<SquadMoveTarget>(n);
-      const sortBucket = (indices: number[]): number[] => {
-        const subCenters = indices.map((idx) => squadCenters[idx]);
-        const localOrder = sortSquadIndicesByAxis(subCenters, avgX, avgZ, rightX, rightZ);
-        return localOrder.map((localIdx) => indices[localIdx]);
-      };
-
-      let infHalfSpan = 9.0;
-      const placeInfantryRow = (
-        indices: number[],
-        fwdOff: number,
-        spanScale: number,
-        minStep: number,
-      ): void => {
-        const ordered = sortBucket(indices);
-        const cnt = ordered.length;
-        const offsets = new Array<number>(cnt);
-        offsets[0] = 0;
-        const baseUniformStep = cnt > 1 ? Math.max(minStep, (lineLen * spanScale) / cnt) : 0;
-        for (let slot = 1; slot < cnt; slot++) {
-          const prevFp = footprints[ordered[slot - 1]];
-          const curFp = footprints[ordered[slot]];
-          const dynStep = hasDynamicCounts
-            ? Math.max(baseUniformStep, (prevFp.width + curFp.width) * 0.5 + 3.2)
-            : baseUniformStep;
-          offsets[slot] = offsets[slot - 1] + dynStep;
-        }
-        const halfTotal = cnt > 0 ? offsets[cnt - 1] * 0.5 : 0;
-        const edgeHalfW =
-          cnt > 0
-            ? Math.max(footprints[ordered[0]].width, footprints[ordered[cnt - 1]].width) * 0.5
-            : 4.0;
-        infHalfSpan = Math.max(infHalfSpan, halfTotal + (hasDynamicCounts ? edgeHalfW : 4.0));
-        for (let slot = 0; slot < cnt; slot++) {
-          const offset = offsets[slot] - halfTotal;
-          const safe = nudgeToSafeTerrain(
-            midX + rightX * offset + fwdX * fwdOff,
-            midZ + rightZ * offset + fwdZ * fwdOff,
-            1.0,
-          );
-          results[ordered[slot]] = { x: safe.x, z: safe.z, facing };
-        }
-      };
-
-      const shieldDepth = maxDepthOf(shieldIndices);
-      const spearDepth = maxDepthOf(spearMeleeIndices);
-      const rangedDepth = maxDepthOf(rangedIndices);
-
-      if (shieldIndices.length > 0) {
-        placeInfantryRow(shieldIndices, 0, 0.85, 12.0);
-      }
-
-      const sFwdOff =
-        shieldIndices.length > 0
-          ? hasDynamicCounts
-            ? -Math.max(6.0, (shieldDepth + spearDepth) * 0.5 + 2.8)
-            : -6.0
-          : 0;
-      if (spearMeleeIndices.length > 0) {
-        placeInfantryRow(spearMeleeIndices, sFwdOff, 0.9, 12.0);
-      }
-
-      if (rangedIndices.length > 0) {
-        const rFwdOff =
-          shieldIndices.length > 0 && spearMeleeIndices.length > 0
-            ? hasDynamicCounts
-              ? sFwdOff - Math.max(8.0, (spearDepth + rangedDepth) * 0.5 + 3.2)
-              : -14.0
-            : shieldIndices.length > 0 || spearMeleeIndices.length > 0
-              ? hasDynamicCounts
-                ? -Math.max(11.0, (Math.max(shieldDepth, spearDepth) + rangedDepth) * 0.5 + 3.4)
-                : -11.0
-              : 0;
-        placeInfantryRow(rangedIndices, rFwdOff, 0.68, 11.5);
-      }
-
-      if (cavIndices.length > 0) {
-        const orderedCav = sortBucket(cavIndices);
-        const cCount = orderedCav.length;
-        const hasMelee = shieldIndices.length > 0 || spearMeleeIndices.length > 0;
-        const hasInf = hasMelee || rangedIndices.length > 0;
-        const cFwdOff = hasMelee
-          ? hasDynamicCounts
-            ? Math.min(-15.0, sFwdOff - 7.5)
-            : -15.0
-          : hasInf
-            ? -9.0
-            : 0;
-        let maxCavW = 10.0;
-        for (const ci of orderedCav) maxCavW = Math.max(maxCavW, footprints[ci].width);
-        const wingStart = infHalfSpan + (hasDynamicCounts ? maxCavW * 0.5 + 4.8 : 9.5);
-        const wingStep = hasDynamicCounts ? Math.max(11.0, maxCavW + 3.6) : 11.0;
-
-        if (cCount === 1) {
-          const idx = orderedCav[0];
-          const sideDot =
-            (squadCenters[idx].x - avgX) * rightX + (squadCenters[idx].z - avgZ) * rightZ;
-          const offset = sideDot < 0 ? -wingStart : wingStart;
-          const safe = nudgeToSafeTerrain(
-            midX + rightX * offset + fwdX * cFwdOff,
-            midZ + rightZ * offset + fwdZ * cFwdOff,
-            1.0,
-            true,
-          );
-          results[idx] = { x: safe.x, z: safe.z, facing };
-        } else {
-          const leftCount = cCount >> 1;
-          const rightStart = leftCount;
-          for (let i = 0; i < leftCount; i++) {
-            const offset = -(wingStart + (leftCount - 1 - i) * wingStep);
-            const safe = nudgeToSafeTerrain(
-              midX + rightX * offset + fwdX * cFwdOff,
-              midZ + rightZ * offset + fwdZ * cFwdOff,
-              1.0,
-              true,
-            );
-            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
-          }
-          for (let i = rightStart; i < cCount; i++) {
-            const wingIdx = i - rightStart;
-            const offset = wingStart + wingIdx * wingStep;
-            const safe = nudgeToSafeTerrain(
-              midX + rightX * offset + fwdX * cFwdOff,
-              midZ + rightZ * offset + fwdZ * cFwdOff,
-              1.0,
-              true,
-            );
-            results[orderedCav[i]] = { x: safe.x, z: safe.z, facing };
-          }
-        }
-      }
-
+    const layered = computeUnifiedLayeredTargets(
+      squadCenters,
+      midX,
+      midZ,
+      avgX,
+      avgZ,
+      facing,
+      fwdX,
+      fwdZ,
+      rightX,
+      rightZ,
+      unitTypes,
+      footprints,
+      hasDynamicCounts,
+      lineLen,
+      3.2,
+    );
+    if (layered) {
       if (hasDynamicCounts) {
-        deoverlapSquadTargets(results, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.0);
+        deoverlapSquadTargets(layered, unitTypes, squadCounts, rightX, rightZ, fwdX, fwdZ, 2.0);
       }
-      return results;
+      return layered;
     }
   }
 

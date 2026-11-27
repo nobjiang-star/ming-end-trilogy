@@ -91,12 +91,12 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     tag: '第二步 · 选中部队',
     title: '点将编队',
     bodyHtml:
-      '<strong>左键</strong>点击我军红色旗牌、<strong>左键拖动</strong>框选多营，或点击左侧「演武四营」列表；快捷键 <span class="tut-kbd">1–4</span> 选营（双击定焦），<span class="tut-kbd">Ctrl+A</span> 全选四营。',
+      '<strong>左键</strong>点击我军红色旗牌、<strong>左键拖动</strong>框选多营，或点击左侧「演武五营」列表；快捷键 <span class="tut-kbd">1–5</span> 选营（双击定焦），<span class="tut-kbd">Ctrl+A</span> 全选五营。',
     tip: '左键点蓝色旗牌可只读查看敌情；按住 Shift+左键 可逐营加选。',
     tasks: [
       {
         id: 'sel',
-        label: '点选红旗牌、拖框或按 1–4 / Ctrl+A 选中演武四营',
+        label: '点选红旗牌、拖框或按 1–5 / Ctrl+A 选中演武五营',
         actions: ['select_squad'],
       },
     ],
@@ -126,8 +126,8 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     tag: '第四步 · 兵种协同',
     title: '阵法与军令',
     bodyHtml:
-      '底部阵法栏（<span class="tut-kbd">Z</span>）可切换横阵 / 密阵 / 散阵 / 圆·锋矢；命令坞下达 <span class="tut-kbd">H</span> 守阵拒骑、<span class="tut-kbd">G</span> 登墙守垒、<span class="tut-kbd">C</span> 全速冲锋、<span class="tut-kbd">T</span> 集火索敌与 <span class="tut-kbd">X</span> 止步。',
-    tip: '步营弓手与火铳按 G 或右键友军营垒即可登墙俯射（射程+28%～38%、女墙掩护-55%伤），长枪按 H 对骑兵 2.35× 拒马反制；可按 Space 暂停或 [ / ] 切 1×–4×。',
+      '底部阵法栏（<span class="tut-kbd">Z</span>）可切换横阵 / 密阵 / 散阵 / 圆·锋矢；火铳可按 <span class="tut-kbd">V</span> 切换分层轮放/齐射爆发；命令坞下达 <span class="tut-kbd">H</span> 守阵拒骑、<span class="tut-kbd">G</span> 登墙守垒、<span class="tut-kbd">C</span> 全速冲锋、<span class="tut-kbd">T</span> 集火索敌与 <span class="tut-kbd">X</span> 止步。',
+    tip: '步营弓手高抛曲射不受前排平射遮挡，弓手与火铳按 G 或右键友军营垒即可登墙俯射（射程+28%～38%、女墙掩护-55%伤），长枪按 H 对骑兵 2.35× 拒马反制；可按 Space 暂停或 [ / ] 切 1×–4×。',
     tasks: [
       {
         id: 'shape',
@@ -151,8 +151,8 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     tag: '第五步 · 进攻与占寨',
     title: '破敌攻寨',
     bodyHtml:
-      '选中四营方阵（可按 <span class="tut-kbd">Ctrl+A</span>），<strong>右键点击蓝色敌军/旗牌</strong>或按 <span class="tut-kbd">T / C</span> 发起进攻；击溃东侧木寨 3 队守军后，进驻<strong>东侧敌军木寨</strong>旗台完成占领！',
-    tip: '火绳鸟铳停步即可齐射破重甲，长枪与刀盾从正面宽门攻入木寨，骑营绕侧冲击弓手。',
+      '选中五营方阵（可按 <span class="tut-kbd">Ctrl+A</span>），<strong>右键点击蓝色敌军/旗牌</strong>或按 <span class="tut-kbd">T / C</span> 发起进攻；击溃东侧木寨守军后，进驻<strong>东侧敌军木寨</strong>旗台完成占领！',
+    tip: '火绳鸟铳需清净射界方能发挥破甲威力，步弓可越过前排曲射压制，长枪与圆牌刀盾护翼护门，骑营绕侧冲击敌弓。',
     tasks: [
       {
         id: 'atk',
@@ -190,16 +190,16 @@ const KEY_REF_GROUPS: readonly {
       ['左键点兵 / 双击', '选营 / 双击全选同兵种'],
       ['左键拖动框选', '框选多支方阵编队'],
       ['Shift + 左键 / Esc', '加选部队 / 退出或取消'],
-      ['1–9 · Ctrl+1–9', '选营(双击定焦) / 设编组'],
+      ['1–9/0 · Ctrl+1–9/0', '选营(双击定焦) / 设编组'],
     ],
   },
   {
     title: '调兵与阵法',
     items: [
       ['右键地面 / 点舆图', '行军（Shift+右键设路标）'],
-      ['右键拖线 / L·Ctrl', '混编分层拉阵 / 锁阵推进'],
+      ['右键拖线 / L·Ctrl', '五层混编拉阵 / 锁阵推进'],
       ['M+左键 / 右键敌阵', '推进接敌 / 集火冲锋'],
-      ['Z · N', '轮换阵法 / 鸟铳停火'],
+      ['Z · V · N', '轮换阵法 / 轮放·齐射 / 停火'],
     ],
   },
   {

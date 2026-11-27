@@ -9,8 +9,10 @@ import {
   type Faction,
   type OrderState,
   type SquadCommand,
+  type SquadScreenState,
   type UnitType,
 } from '../shared/contracts';
+import { AI_FLANK_TUNING } from './combatTuning';
 import {
   fastIsInForest,
   hypot,
@@ -61,6 +63,7 @@ export interface AiSquadView {
   meleeBoggedSec?: number;
   garrisonFortId?: string | null;
   onWallRatio?: number;
+  screenState?: SquadScreenState;
 }
 
 export interface JinSquadSpawnSpec {
@@ -667,8 +670,9 @@ export class LaterJinAIController {
       const isBracedSpearThreat =
         m.unitType === 'ming_spearman' &&
         (m.command === 'HOLD_FORMATION' || m.command === 'STOP') &&
-        d < 23.0;
-      const isCavChargeThreat = m.unitType === 'ming_cavalry' && d < 19.0;
+        d < AI_FLANK_TUNING.SCREEN_AVOID_RADIUS_M;
+      const isCavChargeThreat =
+        m.unitType === 'ming_cavalry' && d < AI_FLANK_TUNING.SCREEN_AVOID_RADIUS_M - 2.0;
       if ((isBracedSpearThreat || isCavChargeThreat) && d < bestDist) {
         bestDist = d;
         best = m;
@@ -678,6 +682,14 @@ export class LaterJinAIController {
   }
 
   private isTargetIsolated(target: AiSquadView, mingActive: readonly AiSquadView[]): boolean {
+    const isMingRanged =
+      target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer';
+    if (isMingRanged && target.screenState === 'SCREENED') {
+      return false;
+    }
+    if (isMingRanged && target.screenState === 'EXPOSED') {
+      return true;
+    }
     for (const m of mingActive) {
       if (m.id === target.id || m.orderState === 'ROUTED') continue;
       if (
@@ -767,6 +779,15 @@ export class LaterJinAIController {
     const boggedSec = jin.meleeBoggedSec ?? 0;
     const nearestThreat = this.findNearestCavalryThreat(jin, mingActive);
     const targetIsolated = this.isTargetIsolated(target, mingActive);
+    const targetIsMingRanged =
+      target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer';
+    const targetExposedRanged = targetIsMingRanged && target.screenState === 'EXPOSED';
+    const targetScreenedRanged = targetIsMingRanged && target.screenState === 'SCREENED';
+
+    // 若目标远程营重新获得长枪/明骑掩护（SCREENED），立刻中止未接战的切后冲锋，收敛回游射避锋【游戏改编】
+    if (targetScreenedRanged && mem.mode === 'SABER_CHARGE' && jin.meleeRatio < 0.25) {
+      mem.chargeCommitTimer = 0;
+    }
 
     // 1. 脱离重整态（带滞回退出）
     const shouldEnterDisengage =
@@ -804,22 +825,28 @@ export class LaterJinAIController {
       };
     }
 
-    // 2. 归弓拔刀决死突击态（严格过滤正面拒马长枪，确保只抓侧背/动摇/孤立/耗尽弹药机会）
+    // 2. 归弓拔刀决死突击态（严格过滤正面拒马长枪、登墙守军与受掩护的 SCREENED 远程营；优先切入 EXPOSED 孤立远程营）
+    const exposedRangedCutCharge =
+      targetExposedRanged && nearestThreat === null && dist < 34.0;
     const chargeOpportunity =
       !frontalBracedSpear &&
       !(target.garrisonFortId && (target.onWallRatio ?? 0) > 0.35) &&
+      (!targetScreenedRanged ||
+        target.orderState === 'ROUTED' ||
+        target.morale < 32 ||
+        quiverRatio <= 0.12) &&
       (target.morale < 42 ||
         target.orderState === 'WAVERING' ||
         target.orderState === 'ROUTED' ||
-        ((target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer') &&
-          targetIsolated &&
-          dist < 34) ||
-        (!targetBracedSpear && inFrontDot < -0.25 && dist < 32) ||
+        exposedRangedCutCharge ||
+        (targetIsMingRanged && targetIsolated && dist < 34 && nearestThreat === null) ||
+        (!targetBracedSpear && inFrontDot < -0.25 && dist < 32 && nearestThreat === null) ||
         quiverRatio <= 0.15 ||
         jin.meleeRatio >= 0.32);
     const staySaberCharge =
       mem.mode === 'SABER_CHARGE' &&
       mem.chargeCommitTimer > 0 &&
+      !targetScreenedRanged &&
       !(frontalBracedSpear && jin.meleeRatio < 0.25);
 
     if (chargeOpportunity || staySaberCharge) {
@@ -850,11 +877,12 @@ export class LaterJinAIController {
       };
     }
 
-    // 3. 遇枪后撤盘马回射（带 26m / 2s 滞回）
+    // 3. 遇枪/护翼明骑后撤盘马回射（带 26m / 2s 滞回）
     const shouldEnterKite =
       quiverRatio > 0.08 &&
-      (frontalBracedSpear && dist < 23.0 ||
+      ((frontalBracedSpear && dist < 23.0) ||
         nearestThreat !== null ||
+        (targetScreenedRanged && dist < 24.0) ||
         (dist < 14.0 && target.orderState !== 'ROUTED'));
     const shouldStayKite =
       mem.mode === 'PARTHIAN_KITE' &&
@@ -896,8 +924,41 @@ export class LaterJinAIController {
       };
     }
 
-    // 4. 侧翼高速穿插掠射（鸟铳/长枪侧背暴露时压制射界）
-    if (quiverRatio > 0.15 && inFrontDot < 0.25 && dist <= 34.0) {
+    // 4. 针对 EXPOSED 明军远程营主动绕翼切后（或侧翼高速掠射）【游戏改编】
+    if (
+      targetExposedRanged &&
+      nearestThreat === null &&
+      !(target.garrisonFortId && (target.onWallRatio ?? 0) > 0.35) &&
+      dist <= AI_FLANK_TUNING.FLANK_CUT_MAX_DIST_M
+    ) {
+      this.switchMode(mem, 'FLANK_HARASS');
+      const perpX = dist > 0.1 ? -dz / dist : 0;
+      const perpZ = dist > 0.1 ? dx / dist : 0;
+      const flankBias =
+        dist > 38 ? AI_FLANK_TUNING.FLANK_OFFSET_M : AI_FLANK_TUNING.FLANK_OFFSET_M * 0.55;
+      const rearLead = -tFwdX * 8.0;
+      const rearLeadZ = -tFwdZ * 8.0;
+      const cutGoal = nudgeToSafeTerrain(
+        target.centerX + perpX * flankBias * mem.flankSign + rearLead,
+        target.centerZ + perpZ * flankBias * mem.flankSign + rearLeadZ,
+        1.2,
+        true,
+      );
+      return {
+        squadId: jin.id,
+        mode: 'FLANK_HARASS',
+        command: 'MOVE',
+        targetX: cutGoal.x,
+        targetZ: cutGoal.z,
+        facing: safeAtan2(cutGoal.x - jin.centerX, cutGoal.z - jin.centerZ, toTargetFacing),
+        preferMelee: dist < 36,
+        targetSquadId: target.id,
+        weaponMode: dist < 34 ? 1 : 0,
+        orbitSpeedMul: 1.24,
+      };
+    }
+
+    if (quiverRatio > 0.15 && inFrontDot < 0.25 && dist <= 34.0 && !targetScreenedRanged) {
       this.switchMode(mem, 'FLANK_HARASS');
       const flankPt = this.computeOrbitWaypoint(jin, mem, target, ux, uz, dist, 20.0);
       return {
@@ -1182,7 +1243,16 @@ export class LaterJinAIController {
 
     for (const m of mingActive) {
       let score = hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
-      if (m.unitType === 'ming_matchlock' || m.unitType === 'ming_archer') score -= 28;
+      const isMingRanged = m.unitType === 'ming_matchlock' || m.unitType === 'ming_archer';
+      if (isMingRanged) {
+        score -= m.unitType === 'ming_matchlock' ? 18 : 14;
+        if (m.screenState === 'EXPOSED') {
+          score -= AI_FLANK_TUNING.EXPOSED_RANGED_PRIORITY_BONUS;
+        } else if (m.screenState === 'SCREENED') {
+          // 受掩护的明军远程营降低切后冲动，转为外围游射或另寻破绽【游戏改编】
+          score -= AI_FLANK_TUNING.SCREENED_RANGED_PENALTY;
+        }
+      }
       if (m.garrisonFortId && (m.onWallRatio ?? 0) > 0.3) score += 95;
       if (m.orderState === 'ROUTED' && m.isVanguardPlayer !== false) score -= 22;
       else if (m.orderState === 'WAVERING') score -= 16;

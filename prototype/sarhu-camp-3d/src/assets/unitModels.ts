@@ -573,7 +573,7 @@ function buildJinVisorGeometry(isArmy = false): THREE.BufferGeometry {
   return geo;
 }
 
-/** 后金毛缘护耳垂帘（完整遮住后脑与双耳，绝无辫子！） */
+/** 后金毛缘护耳垂帘（完整遮住后脑与双耳，严禁清中后期发式） */
 function buildJinFurFlapGeometry(isArmy = false): THREE.BufferGeometry {
   const geo = new THREE.CylinderGeometry(
     0.118,
@@ -1251,7 +1251,7 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   jinBrowBand.rotateY(-Math.PI * 0.575);
 
   const shieldBody = buildRoundShieldGeometry(isArmy ? 14 : 24, isArmy);
-  // 藤牌外沿粗藤编环浮雕轮廓
+  // 北方木皮圆牌外沿包铁护边浮雕轮廓
   const shieldRimRing = new THREE.TorusGeometry(0.382, 0.018, isArmy ? 4 : 8, isArmy ? 14 : 24);
   shieldRimRing.translate(0, 0, 0.005);
   const shieldBoss = new THREE.SphereGeometry(
@@ -2484,13 +2484,13 @@ export function createSoldierRig(
     }
     rightArm.forearm.add(weapon);
   } else if (unitType === 'ming_shield_guard') {
-    // 左臂粗藤圆牌（浮雕编环 + 中心铁脐 + 外倾 18° 迎向俯视镜头）
+    // C9：北方边军深褐木皮包铁圆牌（非南兵浅黄藤牌，中心铁脐 + 外倾 18° 迎向俯视镜头）
     shieldGroup = new THREE.Group();
     shieldGroup.position.set(0.08, -0.16, 0.06);
     shieldGroup.rotation.set(0.18, Math.PI * 0.42, -0.24);
     shieldGroup.add(
-      new THREE.Mesh(geos.shieldBody, equipVar === 1 ? mats.leatherWarm : mats.rattanShield),
-      new THREE.Mesh(geos.shieldRimRing, mats.leatherWarm),
+      new THREE.Mesh(geos.shieldBody, equipVar === 1 ? mats.walnutStock : mats.leatherWarm),
+      new THREE.Mesh(geos.shieldRimRing, mats.darkIron),
       new THREE.Mesh(geos.shieldBoss, equipVar === 1 ? mats.antiqueBrass : mats.darkIron),
     );
     leftArm.forearm.add(shieldGroup);
@@ -2540,7 +2540,7 @@ export function createSoldierRig(
     );
     rightArm.forearm.add(weapon);
   } else if (isMingArcher) {
-    // 1619 明军步营弓手：左手木反曲弓（右手拉弦搭箭）
+    // C9：1619 明军步营弓手：左手木反曲角弓（红羽箭尾辨识）+ 右手自卫腰刀（近战/箭尽拔刀与弓严格互斥）
     weapon.position.set(0, -0.295, 0.035);
     const bowLimbs = new THREE.Mesh(geos.recurveBow, mats.woodShaft);
     const gripWrap = new THREE.Mesh(geos.bowGrip, mats.leatherDark);
@@ -2557,7 +2557,7 @@ export function createSoldierRig(
       arrowGroup.add(
         new THREE.Mesh(geos.arrowShaft, mats.woodShaft),
         new THREE.Mesh(geos.arrowTip, mats.brightSteel),
-        new THREE.Mesh(geos.arrowFletch, mats.whiteCollar),
+        new THREE.Mesh(geos.arrowFletch, mats.crimsonSash),
       );
       arrowGroup.position.set(-0.015, 0.02, -0.13);
       arrowGroup.visible = false;
@@ -2566,6 +2566,17 @@ export function createSoldierRig(
     }
     bowGroup = weapon;
     leftArm.forearm.add(weapon);
+
+    meleeSaber = new THREE.Group();
+    meleeSaber.position.set(0, -0.295, 0.025);
+    meleeSaber.rotation.x = Math.PI * 0.45;
+    meleeSaber.add(
+      new THREE.Mesh(geos.saberBlade, mats.brightSteel),
+      new THREE.Mesh(geos.saberGuard, mats.antiqueBrass),
+      new THREE.Mesh(geos.saberGrip, mats.leatherWarm),
+    );
+    meleeSaber.visible = false;
+    rightArm.forearm.add(meleeSaber);
   } else {
     // 后金弓箭步兵 / 后金八旗弓骑：左手反曲弓 + 右手腰刀（严格互斥显隐）
     weapon.position.set(0, -0.295, 0.035);
@@ -2811,7 +2822,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   const isMingArcher = (rig.unitType as string) === 'ming_archer';
   const isBowman = isJinArcher || isMingArcher;
   const wantSaber =
-    isJinArcher &&
+    isBowman &&
     (snap.weaponState !== undefined
       ? snap.weaponState === 1
       : anim === 'melee' || anim === 'charge');
@@ -3166,12 +3177,12 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       } else {
         torsoY = Math.max(-2.6, Math.min(2.1, -1.35 + upperTwist));
       }
-      torsoX = 0.04;
+      torsoX = isMingArcher ? -0.06 : 0.04;
       headY = isCav ? 1.38 : 1.18;
-      lArmX = -0.08;
+      lArmX = isMingArcher ? -0.22 : -0.08;
       lArmZ = 1.52;
       lForeX = -0.04;
-      weapX = 1.55;
+      weapX = isMingArcher ? 1.42 : 1.55;
       weapY = 1.55;
       if (isFire) {
         rArmX = -0.18;

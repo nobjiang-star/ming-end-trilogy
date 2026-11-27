@@ -5,7 +5,7 @@
  *  - 第一关 sarhu 使用 512×512 同源烘焙高度图与步/骑双通行掩码（src/shared/sarhuTerrain.ts）；
  *  - 训练场 training 维持原小图（TRAINING_WORLD）与原程序化地形，不随第一关放大；
  *  - 严格区分【史实】/【推论】/【合理复原】/【玩法改编】；
- *  - 辽东边军使用「车营、步营、骑营」，严禁京师三大营/乌真超哈/关宁铁骑/红夷大炮/清中后期辫发与马铠。
+ *  - 辽东边军使用「车营、步营、骑营」，严禁京师三大营、乌真超哈、清中后期发式与重装马铠，且不设重型西洋火炮。
  */
 import {
   CAVALRY_MAX_SLOPE_DEG,
@@ -89,6 +89,15 @@ export function isMingUnit(unitType: UnitType): boolean {
   );
 }
 
+/** 营级射界状态（4Hz 评估）【游戏改编】 */
+export type SquadLosState = 'CLEAR' | 'PARTIAL' | 'OBSTRUCTED';
+
+/** 营级前排掩护状态（4Hz 评估）【游戏改编】 */
+export type SquadScreenState = 'SCREENED' | 'EXPOSED';
+
+/** 远程发射模式（鸟铳支持 RANK_FIRE/SALVO_FIRE 切换，步弓只读 ARC_FIRE）【游戏改编】 */
+export type RangedFireMode = 'RANK_FIRE' | 'SALVO_FIRE' | 'ARC_FIRE' | 'NONE';
+
 /** 网页版自适应性能档位 */
 export type PerformanceTier = 'smooth' | 'standard' | 'ultra' | 'grand7000';
 
@@ -105,7 +114,7 @@ export type SquadCommand =
   | 'WITHDRAW'
   | 'GARRISON';
 
-/** 主动阵法样式：常规横阵 / 密盾拒骑阵 / 疏散抗箭阵 / 步兵四面圆阵·骑兵楔形冲阵 */
+/** 主动阵法样式：常规横阵 / 密盾拒骑阵 / 疏散抗箭阵 / 步兵四面圆阵·骑兵锋矢冲阵 */
 export type FormationShape = 'line' | 'dense' | 'loose' | 'special';
 
 /** 地形三大自然河岸分区 */
@@ -181,6 +190,9 @@ export const TACTICAL_FLAG = {
   GATE_SYNERGY: 1 << 12,
   FORD_VULNERABLE: 1 << 13,
   FOREST_COVER: 1 << 14,
+  LOS_OBSTRUCTED: 1 << 15,
+  EXPOSED_ALERT: 1 << 16,
+  SCREENED_COVER: 1 << 17,
 } as const;
 
 export const TACTICAL_FLAGS = TACTICAL_FLAG;
@@ -218,7 +230,10 @@ export interface SquadSnapshot {
   inForest: boolean;
   inFord: boolean;
   onWithdrawalPath: boolean;
-  volleyReady: number; // 0..1 火绳鸟铳装填进度
+  volleyReady: number; // 0..1 鸟铳装填/步弓齐发就绪进度
+  losState: SquadLosState; // 营级射界状态（CLEAR / PARTIAL / OBSTRUCTED）
+  screenState: SquadScreenState; // 营级前排掩护状态（SCREENED / EXPOSED）
+  fireMode: RangedFireMode; // 远程发射模式（RANK_FIRE / SALVO_FIRE / ARC_FIRE / NONE）
   isVanguardPlayer: boolean;
   /** 外围非受控散兵/溃兵/友军哨营 */
   isAmbient?: boolean;
@@ -294,6 +309,12 @@ export interface BattleEvent {
   blocked?: boolean;
   heavyHit?: boolean;
   facing?: number;
+  /** 步弓高抛曲射弧高（m，供 vfx.ts 复用箭池渲染高抛弧线，+0 DC） */
+  arcHeight?: number;
+  /** 远程发射模式（供 vfx.ts 区分分层轮放错峰硝烟与全营齐射烟墙） */
+  fireMode?: RangedFireMode;
+  /** 分层轮放当前开火班次索引（0=前排 / 1=中排 / 2=后排） */
+  rankIndex?: number;
 }
 
 export interface SimulationState {
@@ -321,6 +342,8 @@ export interface SimulationState {
   scaleRatio: number; // 0.25 (流畅 600) | 0.5 (千人 1200) | 1.0 (大战 2400)
   objectives: TacticalObjective[];
   battleRating: BattleRating;
+  /** S2 长期零交战/残敌滞留浅滩提醒文案（无僵持时为 null） */
+  stalemateWarning?: string | null;
   squads: SquadSnapshot[];
   soldiers: SoldierSnapshot[];
   fortifications?: FortificationRuntimeState[];

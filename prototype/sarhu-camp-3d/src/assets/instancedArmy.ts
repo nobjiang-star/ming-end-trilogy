@@ -52,7 +52,7 @@ const UNIT_TYPES: readonly UnitType[] = [
   'ming_archer' as UnitType,
 ];
 
-const VAT_MESH_COUNT = 10; // 0..7 主武器态（含 index 7=ming_archer）；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀
+const VAT_MESH_COUNT = 11; // 0..7 主武器态（含 index 7=ming_archer）；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀；10=ming_archer 拔刀
 const VAT_ROW_WIDTH = 1024;
 const VAT_FRAME_COUNT = 20;
 
@@ -573,7 +573,7 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
         finalizeLod1Part(new THREE.ConeGeometry(0.056, 0.16, 4, 1, true), -0.28, 2.98, 0.6, crimsonCol, maxH, 0, 1, 0, 0.26),
       );
     } else if (unitType === 'ming_shield_guard') {
-      // Convex round rattan shield tilted slightly upward for clear tactical readability + iron boss
+      // 北方木皮铁边圆牌（深褐漆木 + 中心铁脐）
       const shPts = [
         new THREE.Vector2(0.001, 0.095),
         new THREE.Vector2(0.24, 0.054),
@@ -582,7 +582,7 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
       const shGeo = new THREE.LatheGeometry(shPts, 6);
       shGeo.rotateX(Math.PI * 0.5);
       shGeo.computeVertexNormals();
-      parts.push(finalizeLod1Part(shGeo, 0.28, 1.06, 0.32, 0xb89658, maxH, 0, 0, 0, -0.18, 0.28));
+      parts.push(finalizeLod1Part(shGeo, 0.28, 1.06, 0.32, 0x7c4628, maxH, 0, 0, 0, -0.18, 0.28));
       parts.push(
         finalizeLod1Part(new THREE.ConeGeometry(0.088, 0.06, 4, 1, true), 0.3, 1.08, 0.4, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.18, 0.28),
       );
@@ -799,15 +799,16 @@ function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
             ctx.fillStyle = '#d3d9df';
             ctx.fillRect(sx - 1 + (isSide ? sideDir * 4 : 0), y0 + 6, 4, 9);
           } else if (ut === 'ming_shield_guard') {
-            ctx.fillStyle = '#c8a056';
+            // C9：北方边军深褐木皮包铁圆牌（非浅黄南兵藤牌）
+            ctx.fillStyle = '#6e3c24';
             if (isSide) {
               ctx.fillRect(cx + sideDir * 7 - 3, y0 + 72, 6, 24);
             } else {
               ctx.beginPath();
               ctx.arc(isBack ? cx + 8 : cx - 8, y0 + 84, isBack ? 10 : 13, 0, Math.PI * 2);
               ctx.fill();
-              ctx.strokeStyle = '#6f5129';
-              ctx.lineWidth = 2;
+              ctx.strokeStyle = '#3d434a';
+              ctx.lineWidth = 2.2;
               ctx.stroke();
             }
           } else if (ut === 'ming_matchlock') {
@@ -1470,6 +1471,7 @@ export class InstancedArmyRenderer {
       ...UNIT_TYPES.map((unitType) => ({ unitType, weaponState: 0 as const })),
       { unitType: 'laterjin_archer', weaponState: 1 },
       { unitType: 'laterjin_cavalry', weaponState: 1 },
+      { unitType: 'ming_archer' as UnitType, weaponState: 1 },
     ];
 
     for (let sIdx = 0; sIdx < slotDefs.length; sIdx++) {
@@ -2415,11 +2417,17 @@ if (vInstParams2.y > 0.05) {
     this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-    // 解析 0..9 VAT 网格槽（0..7 主武器态含 ming_archer；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀）
+    // 解析 0..10 VAT 网格槽（0..7 主武器态含 ming_archer；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀；10=ming_archer 拔刀）
     const effectiveWeapon: 0 | 1 =
-      !isDead && weaponState === 1 && (uIdx === 4 || uIdx === 6) ? 1 : 0;
+      !isDead && weaponState === 1 && (uIdx === 4 || uIdx === 6 || uIdx === 7) ? 1 : 0;
     const slotIdx =
-      effectiveWeapon === 1 ? (uIdx === 4 ? 8 : 9) : Math.max(0, Math.min(7, uIdx));
+      effectiveWeapon === 1
+        ? uIdx === 4
+          ? 8
+          : uIdx === 6
+            ? 9
+            : 10
+        : Math.max(0, Math.min(7, uIdx));
 
     let slot = this.vatSlots[slotIdx];
     const writeIdx = slot.count;

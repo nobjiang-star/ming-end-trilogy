@@ -29,6 +29,8 @@ export type WorkerSimAction =
   | { kind: 'issueAttackSquad'; targetSquadId: string; forceCharge?: boolean }
   | { kind: 'setFormationShape'; shape: FormationShape }
   | { kind: 'toggleFireAtWill' }
+  | { kind: 'toggleFireMode' }
+  | { kind: 'setFireMode'; mode: 'RANK_FIRE' | 'SALVO_FIRE' }
   | { kind: 'setPaused'; paused: boolean }
   | { kind: 'togglePause' }
   | { kind: 'reset'; scaleRatio: number; scenario: ScenarioId; defaultSelected?: string[] };
@@ -207,6 +209,12 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         break;
       case 'toggleFireAtWill':
         sim.toggleFireAtWill();
+        break;
+      case 'toggleFireMode':
+        sim.toggleFireMode();
+        break;
+      case 'setFireMode':
+        sim.setFireMode(a.mode);
         break;
       case 'setPaused':
         sim.setPaused(a.paused);

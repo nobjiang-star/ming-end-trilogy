@@ -6,6 +6,7 @@ import {
   ANIM_STATE_LIST,
   SOLDIER_FLOAT_STRIDE,
   UNIT_TYPE_LIST,
+  UNIT_TYPE_TO_INDEX,
   UPPER_YAW_OCTANT_RAD,
   createSoldierRenderBuffer,
   decodeAlive,
@@ -30,17 +31,22 @@ import {
   type VoicePlayRequest,
 } from '../src/audio/voiceDirector';
 import { SyncSimulationClient } from '../src/engine/simClient';
+import { LaterJinAIController, type AiSquadView } from '../src/sim/aiController';
 import {
+  computeLineFormationTargets,
   computeMultiSquadTargets,
   getMaxTraversableSlope,
+  isTraversableTarget,
   resolvePalisadeCollision,
   resolvePalisadeCollisionInto,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 import {
+  WORLD,
   isCavalryUnit,
   isDeepWater,
+  isMingUnit,
   setActiveScenario,
   type Faction,
   type SoldierSnapshot,
@@ -531,5 +537,380 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
   assert.ok(
     jinArchAfter.quiverRatio < 1.0,
     `Expected Later Jin foot archer quiverRatio to drop after volleys, got ${jinArchAfter.quiverRatio}`,
+  );
+});
+
+test('Doctrine Test 1: ming_archer (index 7) renderBuffer round-trip and 5-layer mixed formation without deadlock or deep water', () => {
+  // 1. 协议位宽与 index 7 严格校验：3-bit unitTypeIdx (0..7) 无越界、不破坏 0..6 既有组合
+  assert.equal(UNIT_TYPE_LIST.length, 8);
+  assert.equal(UNIT_TYPE_LIST[7], 'ming_archer');
+  assert.equal(UNIT_TYPE_TO_INDEX.ming_archer, 7);
+  assert.equal(isMingUnit('ming_archer'), true);
+
+  for (let a = 0; a < ANIM_STATE_LIST.length; a++) {
+    for (const alive of [false, true]) {
+      for (const weaponState of [0, 1] as const) {
+        for (let variant = 0; variant < 4; variant++) {
+          for (let octant = 0; octant < 8; octant++) {
+            for (const hitFlash of [false, true]) {
+              const fl = encodeSoldierFlags(
+                7,
+                a,
+                alive,
+                'ming',
+                weaponState,
+                variant,
+                octant,
+                hitFlash,
+              );
+              assert.equal(decodeUnitTypeIndex(fl), 7);
+              assert.equal(decodeAnimIndex(fl), a);
+              assert.equal(decodeAlive(fl), alive);
+              assert.equal(decodeFaction(fl), 'ming');
+              assert.equal(decodeWeaponState(fl), weaponState);
+              assert.equal(decodeAttackVariant(fl), variant);
+              assert.equal(decodeUpperYawOctant(fl), octant);
+              assert.equal(decodeHitFlash(fl), hitFlash);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const archerBuf = createSoldierRenderBuffer(8);
+  packSnapshotsToRenderBuffer(
+    [
+      {
+        id: 'ming-arch-test-0',
+        squadId: 'ming-arch-1',
+        faction: 'ming',
+        unitType: 'ming_archer',
+        x: 12.5,
+        y: 3.2,
+        z: -4.0,
+        facing: 1.57,
+        alive: true,
+        hpRatio: 0.85,
+        anim: 'melee',
+        animTime: 0.4,
+        inMelee: true,
+        slope: 0.05,
+        inForest: false,
+        inFord: false,
+        speedRatio: 0.2,
+        hitRecoil: 0,
+        weaponState: 1,
+        attackVariant: 2,
+        upperYawRad: 0.72,
+        hitFlash: false,
+      },
+    ],
+    archerBuf,
+    new Map([['ming-arch-1', 5]]),
+  );
+  assert.equal(decodeUnitTypeIndex(archerBuf.flags[0]), 7);
+  assert.equal(UNIT_TYPE_LIST[decodeUnitTypeIndex(archerBuf.flags[0])], 'ming_archer');
+  assert.equal(decodeWeaponState(archerBuf.flags[0]), 1);
+  assert.equal(decodeAttackVariant(archerBuf.flags[0]), 2);
+
+  // 2. 五兵种混编（盾/枪/铳/弓/骑）单点移动与拖线拉阵走统一 5 层分层：
+  // 刀盾(0m) > 长枪(-6m) > 鸟铳(-14m) > 步弓(-20m)，两翼骑兵(-16m)居中后外翼
+  setActiveScenario('sarhu');
+  const vx = WORLD.vanguardCenter.x;
+  const vz = WORLD.vanguardCenter.z;
+  const mixedCenters = [
+    { x: vx, z: vz - 8 },
+    { x: vx - 4, z: vz + 4 },
+    { x: vx - 12, z: vz - 4 },
+    { x: vx - 18, z: vz + 2 },
+    { x: vx - 14, z: vz - 24 },
+    { x: vx - 14, z: vz + 24 },
+  ];
+  const mixedTypes = [
+    'ming_shield_guard',
+    'ming_spearman',
+    'ming_matchlock',
+    'ming_archer',
+    'ming_cavalry',
+    'ming_cavalry',
+  ] as const;
+  const mixedCounts = [110, 114, 86, 65, 70, 70];
+
+  const moveTargets = computeMultiSquadTargets(
+    mixedCenters,
+    vx + 22,
+    vz,
+    Math.PI * 0.5,
+    mixedTypes,
+    mixedCounts,
+  );
+  const lineTargets = computeLineFormationTargets(
+    mixedCenters,
+    { x: vx + 22, z: vz - 22 },
+    { x: vx + 22, z: vz + 22 },
+    1.38,
+    mixedTypes,
+    mixedCounts,
+  );
+
+  for (const [label, targets] of [
+    ['multiMove', moveTargets],
+    ['dragLine', lineTargets],
+  ] as const) {
+    assert.equal(targets.length, 6, `${label}: expected 6 targets`);
+    assert.ok(
+      targets[0].x > targets[1].x + 3.5,
+      `${label}: shield must lead spear (${targets[0].x.toFixed(1)} vs ${targets[1].x.toFixed(1)})`,
+    );
+    assert.ok(
+      targets[1].x > targets[2].x + 4.5,
+      `${label}: spear must lead matchlock (${targets[1].x.toFixed(1)} vs ${targets[2].x.toFixed(1)})`,
+    );
+    assert.ok(
+      targets[2].x > targets[3].x + 3.5,
+      `${label}: matchlock must lead archer (${targets[2].x.toFixed(1)} vs ${targets[3].x.toFixed(1)})`,
+    );
+    assert.ok(
+      targets[4].x < targets[0].x - 6.0 && targets[5].x < targets[0].x - 6.0,
+      `${label}: wing cavalry must stay behind front shield line`,
+    );
+    const cavZs = [targets[4].z, targets[5].z].sort((a, b) => a - b);
+    const infMinZ = Math.min(targets[0].z, targets[1].z, targets[2].z, targets[3].z);
+    const infMaxZ = Math.max(targets[0].z, targets[1].z, targets[2].z, targets[3].z);
+    assert.ok(cavZs[0] < infMinZ - 3.0 && cavZs[1] > infMaxZ + 3.0, `${label}: cavalry must guard outer wings`);
+
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const isCav = isCavalryUnit(mixedTypes[i]);
+      assert.equal(isDeepWater(t.x, t.z), false, `${label}: target ${i} fell into deep water`);
+      assert.equal(isTraversableTarget(t.x, t.z, isCav), true, `${label}: target ${i} untraversable`);
+      for (let j = i + 1; j < targets.length; j++) {
+        const sep = Math.hypot(t.x - targets[j].x, t.z - targets[j].z);
+        assert.ok(sep >= 4.5, `${label}: squads ${i} and ${j} collapsed (${sep.toFixed(1)}m)`);
+      }
+    }
+  }
+
+  // 3. 萨尔浒十一营混编下达推进指令 10 秒：保留 11 营（1.0x=1000, 0.5x=501）、无卡死、无 NaN、无落深水
+  const fullSim = new BattleSimulation(undefined, 1.0, 'sarhu');
+  assert.equal(fullSim.getMetaStateWithoutSoldiers().mingInitial, 1000);
+  const sarhuSim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  assert.equal(sarhuSim.getMetaStateWithoutSoldiers().mingInitial, 501);
+  sarhuSim.setPaused(false);
+  sarhuSim.selectAllMingSquads();
+  sarhuSim.issueMove(vx + 36, vz - 6);
+  for (let i = 0; i < Math.ceil(10 / 0.05); i++) {
+    sarhuSim.stepOnly(0.05);
+  }
+  const stateAfter = sarhuSim.getState();
+  const vanguardAfter = stateAfter.squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
+  assert.equal(vanguardAfter.length, 11);
+  for (const s of stateAfter.soldiers) {
+    assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z));
+    if (s.alive) assert.equal(isDeepWater(s.x, s.z), false);
+  }
+});
+
+test('Doctrine Test 6: LaterJinAIController flanks EXPOSED Ming ranged squad and converges to skirmish/avoid when SCREENED', () => {
+  setActiveScenario('sarhu');
+
+  const makeView = (
+    overrides: Partial<AiSquadView> &
+      Pick<AiSquadView, 'id' | 'faction' | 'unitType' | 'centerX' | 'centerZ'>,
+  ): AiSquadView => ({
+    facing: overrides.faction === 'ming' ? Math.PI * 0.5 : -Math.PI * 0.5,
+    aliveCount: 60,
+    initialCount: 60,
+    morale: 75,
+    orderState: 'STEADY',
+    command: 'HOLD_FORMATION',
+    meleeRatio: 0,
+    inCamp: false,
+    onWithdrawalPath: false,
+    evacuated: false,
+    quiverRatio: 0.9,
+    isVanguardPlayer: overrides.faction === 'ming',
+    screenState: 'SCREENED',
+    ...overrides,
+  });
+
+  // Case A: 明军鸟铳处于 EXPOSED 孤立状态 -> 后金骑兵优先锁敌并绕翼切后（FLANK_HARASS）
+  const aiExposed = new LaterJinAIController();
+  aiExposed.reset(1.0, false);
+  aiExposed.registerSquad(
+    {
+      id: 'jin-cav-test',
+      name: '测试旗骑',
+      unitType: 'laterjin_cavalry',
+      count: 80,
+      spawnX: 52,
+      spawnZ: 8,
+      facing: -Math.PI * 0.5,
+      role: 'flank_envelop',
+      activationDelaySec: 0,
+      waveIndex: 1,
+    },
+    0,
+  );
+
+  const exposedSquads: AiSquadView[] = [
+    makeView({
+      id: 'ming-shield-far',
+      faction: 'ming',
+      unitType: 'ming_shield_guard',
+      centerX: -12,
+      centerZ: -44,
+    }),
+    makeView({
+      id: 'ming-fire-exposed',
+      faction: 'ming',
+      unitType: 'ming_matchlock',
+      centerX: 12,
+      centerZ: 8,
+      screenState: 'EXPOSED',
+    }),
+    makeView({
+      id: 'jin-cav-test',
+      faction: 'laterjin',
+      unitType: 'laterjin_cavalry',
+      centerX: 52,
+      centerZ: 8,
+    }),
+  ];
+
+  const resExposed = aiExposed.update(0.5, 50, exposedSquads);
+  const dirExposed = resExposed.directives.get('jin-cav-test');
+  assert.ok(dirExposed, 'Expected AI directive for exposed scenario');
+  assert.equal(
+    dirExposed!.targetSquadId,
+    'ming-fire-exposed',
+    `Expected Jin cavalry to prioritize EXPOSED matchlock, got ${dirExposed!.targetSquadId}`,
+  );
+  assert.equal(
+    dirExposed!.mode,
+    'FLANK_HARASS',
+    `Expected Jin cavalry to flank-cut EXPOSED matchlock (FLANK_HARASS), got ${dirExposed!.mode}`,
+  );
+
+  // Case B: 明军补齐长枪护翼且远程营恢复 SCREENED -> 后金骑兵收敛为拉扯/避锋
+  const aiScreened = new LaterJinAIController();
+  aiScreened.reset(1.0, false);
+  aiScreened.registerSquad(
+    {
+      id: 'jin-cav-test',
+      name: '测试旗骑',
+      unitType: 'laterjin_cavalry',
+      count: 80,
+      spawnX: 46,
+      spawnZ: 8,
+      facing: -Math.PI * 0.5,
+      role: 'flank_envelop',
+      activationDelaySec: 0,
+      waveIndex: 1,
+    },
+    0,
+  );
+
+  const screenedSquads: AiSquadView[] = [
+    makeView({
+      id: 'ming-spear-screen',
+      faction: 'ming',
+      unitType: 'ming_spearman',
+      centerX: 28,
+      centerZ: 8,
+      command: 'HOLD_FORMATION',
+    }),
+    makeView({
+      id: 'ming-fire-screened',
+      faction: 'ming',
+      unitType: 'ming_matchlock',
+      centerX: 12,
+      centerZ: 8,
+      screenState: 'SCREENED',
+    }),
+    makeView({
+      id: 'jin-cav-test',
+      faction: 'laterjin',
+      unitType: 'laterjin_cavalry',
+      centerX: 46,
+      centerZ: 8,
+    }),
+  ];
+
+  const resScreened = aiScreened.update(0.5, 50, screenedSquads);
+  const dirScreened = resScreened.directives.get('jin-cav-test');
+  assert.ok(dirScreened, 'Expected AI directive for screened scenario');
+  assert.ok(
+    dirScreened!.mode === 'PARTHIAN_KITE' || dirScreened!.mode === 'SKIRMISH_ORBIT',
+    `Expected Jin cavalry to converge to PARTHIAN_KITE/SKIRMISH_ORBIT when SCREENED, got ${dirScreened!.mode}`,
+  );
+  assert.equal(dirScreened!.preferMelee, false, 'Screened target must deter reckless melee cut-in');
+
+  // Case C: 对孤立步弓（ming_archer EXPOSED）同样触发绕翼切后；补明骑护翼后转为避锋拉扯
+  const aiArcher = new LaterJinAIController();
+  aiArcher.reset(1.0, false);
+  aiArcher.registerSquad(
+    {
+      id: 'jin-cav-arch-test',
+      name: '测试游骑',
+      unitType: 'laterjin_cavalry',
+      count: 80,
+      spawnX: 48,
+      spawnZ: -10,
+      facing: -Math.PI * 0.5,
+      role: 'east_flank',
+      activationDelaySec: 0,
+      waveIndex: 1,
+    },
+    0,
+  );
+  const resArchExposed = aiArcher.update(0.5, 50, [
+    makeView({
+      id: 'ming-arch-exposed',
+      faction: 'ming',
+      unitType: 'ming_archer',
+      centerX: 10,
+      centerZ: -10,
+      screenState: 'EXPOSED',
+    }),
+    makeView({
+      id: 'jin-cav-arch-test',
+      faction: 'laterjin',
+      unitType: 'laterjin_cavalry',
+      centerX: 48,
+      centerZ: -10,
+    }),
+  ]);
+  assert.equal(resArchExposed.directives.get('jin-cav-arch-test')?.mode, 'FLANK_HARASS');
+
+  const resArchEscorted = aiArcher.update(0.5, 52, [
+    makeView({
+      id: 'ming-arch-exposed',
+      faction: 'ming',
+      unitType: 'ming_archer',
+      centerX: 10,
+      centerZ: -10,
+      screenState: 'SCREENED',
+    }),
+    makeView({
+      id: 'ming-cav-escort',
+      faction: 'ming',
+      unitType: 'ming_cavalry',
+      centerX: 28,
+      centerZ: -10,
+    }),
+    makeView({
+      id: 'jin-cav-arch-test',
+      faction: 'laterjin',
+      unitType: 'laterjin_cavalry',
+      centerX: 46,
+      centerZ: -10,
+    }),
+  ]);
+  const escMode = resArchEscorted.directives.get('jin-cav-arch-test')?.mode;
+  assert.ok(
+    escMode === 'PARTHIAN_KITE' || escMode === 'SKIRMISH_ORBIT',
+    `Expected escort Ming cavalry to force Jin cav back to PARTHIAN_KITE/SKIRMISH_ORBIT, got ${escMode}`,
   );
 });
