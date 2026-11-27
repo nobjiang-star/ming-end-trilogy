@@ -28,7 +28,7 @@ import { getAssetTextures, type AssetTextureSet } from './textures';
 type NormalParticleKind = 'smoke' | 'dust';
 type AdditiveParticleKind = 'flash' | 'spark';
 
-export type CommandPulseKind = 'move' | 'attack' | 'hold' | 'withdraw' | 'blocked';
+export type CommandPulseKind = 'move' | 'attack' | 'hold' | 'withdraw' | 'blocked' | 'garrison';
 
 interface PooledNormalParticle {
   active: boolean;
@@ -79,6 +79,7 @@ interface PooledArrow {
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
+  isMing: boolean;
   matrix: THREE.Matrix4;
 }
 
@@ -573,8 +574,10 @@ export class BattleVfxManager {
   private readonly arrows: PooledArrow[] = [];
   private arrowCursor = 0;
 
-  private readonly trailPositions = new Float32Array(MAX_ARROWS * 6);
+  private readonly trailPositions = new Float32Array(MAX_ARROWS * 6 * 3);
+  private readonly trailColors = new Float32Array(MAX_ARROWS * 6 * 3);
   private readonly trailPosAttr: THREE.BufferAttribute;
+  private readonly trailColAttr: THREE.BufferAttribute;
   private readonly trailGeo: THREE.BufferGeometry;
   private readonly trailMat: THREE.LineBasicMaterial;
   private readonly trailLines: THREE.LineSegments;
@@ -743,6 +746,7 @@ export class BattleVfxManager {
         vel: new THREE.Vector3(),
         age: 0,
         maxAge: 8,
+        isMing: false,
         matrix: new THREE.Matrix4(),
       });
     }
@@ -750,12 +754,15 @@ export class BattleVfxManager {
     this.trailGeo = new THREE.BufferGeometry();
     this.trailPosAttr = new THREE.BufferAttribute(this.trailPositions, 3);
     this.trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.trailColAttr = new THREE.BufferAttribute(this.trailColors, 3);
+    this.trailColAttr.setUsage(THREE.DynamicDrawUsage);
     this.trailGeo.setAttribute('position', this.trailPosAttr);
+    this.trailGeo.setAttribute('color', this.trailColAttr);
     this.trailGeo.setDrawRange(0, 0);
     this.trailMat = new THREE.LineBasicMaterial({
-      color: 0xd8d3c8,
+      vertexColors: true,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.62,
       depthWrite: false,
     });
     this.trailLines = new THREE.LineSegments(this.trailGeo, this.trailMat);
@@ -1151,6 +1158,8 @@ transformed.y -= fx * fx * 0.055;`,
     const dirZ = dz / dist;
     const perpX = -dirZ;
     const perpZ = dirX;
+    const originGround = sampleTerrainHeight(ev.x, ev.z);
+    const originWallLift = Math.max(0, ev.y - originGround);
 
     // 每次齐射喷出 20–32 团厚重白灰前装硝烟与枪口火光
     const puffCount = clamp(Math.ceil((ev.count ?? 36) * 0.65), 20, 32);
@@ -1162,7 +1171,8 @@ transformed.y -= fx * fx * 0.055;`,
       const depth = (Math.random() - 0.3) * 1.8;
       const ox = ev.x + perpX * lateral + dirX * (0.65 + depth);
       const oz = ev.z + perpZ * lateral + dirZ * (0.65 + depth);
-      const oy = sampleTerrainHeight(ox, oz) + 1.38;
+      const oy =
+        sampleTerrainHeight(ox, oz) + (originWallLift > 0.4 ? originWallLift : 0) + 1.38;
 
       if (s % 2 === 0 || s < 14) {
         this.spawnAdditiveParticle({
@@ -1201,20 +1211,42 @@ transformed.y -= fx * fx * 0.055;`,
   private spawnArrowVolley(ev: BattleEvent): void {
     const tx = ev.targetX ?? ev.x - 16;
     const tz = ev.targetZ ?? ev.z + 16;
-    const arrowCount = clamp(Math.ceil((ev.count ?? 40) * 0.45), 24, 48);
+    const isMingArcher =
+      ev.faction === 'ming' || (ev.unitType as string | undefined) === 'ming_archer';
+    const arrowCount = clamp(
+      Math.ceil((ev.count ?? 40) * (isMingArcher ? 0.5 : 0.45)),
+      24,
+      isMingArcher ? 52 : 48,
+    );
+
+    const originGround = sampleTerrainHeight(ev.x, ev.z);
+    const originWallLift = Math.max(0, ev.y - originGround);
+    const targetGround = sampleTerrainHeight(tx, tz);
+    const targetWallLift =
+      ev.targetY !== undefined ? Math.max(0, ev.targetY - targetGround) : 0;
 
     for (let i = 0; i < arrowCount; i++) {
       const a = this.arrows[this.arrowCursor++ % this.arrows.length];
       const sx = ev.x + (Math.random() - 0.5) * 12.0;
       const sz = ev.z + (Math.random() - 0.5) * 9.5;
-      const sy = sampleTerrainHeight(sx, sz) + 1.58;
+      const sy =
+        sampleTerrainHeight(sx, sz) +
+        (originWallLift > 0.4 ? originWallLift : 0) +
+        1.58;
 
       const ex = tx + (Math.random() - 0.5) * 13.0;
       const ez = tz + (Math.random() - 0.5) * 13.0;
-      const ey = sampleTerrainHeight(ex, ez) + 0.3 + Math.random() * 0.45;
+      const ey =
+        sampleTerrainHeight(ex, ez) +
+        (targetWallLift > 0.4 ? targetWallLift : 0) +
+        0.3 +
+        Math.random() * 0.45;
 
       const horizDist = Math.hypot(ex - sx, ez - sz);
-      const flightTime = clamp(horizDist / 26 + (Math.random() - 0.5) * 0.14, 0.45, 1.55);
+      // 明军步营弓手高抛抛物线越墙弧射（清晰可辨的高弧弹道尾迹）
+      const flightTime = isMingArcher
+        ? clamp(horizDist / 20.5 + (Math.random() - 0.5) * 0.14, 0.55, 1.9)
+        : clamp(horizDist / 26 + (Math.random() - 0.5) * 0.14, 0.45, 1.55);
       const gravity = 15.5;
       const vx = (ex - sx) / flightTime;
       const vz = (ez - sz) / flightTime;
@@ -1224,6 +1256,7 @@ transformed.y -= fx * fx * 0.055;`,
       a.planted = false;
       a.age = 0;
       a.maxAge = 8.2 + Math.random() * 2.4;
+      a.isMing = isMingArcher;
       a.pos.set(sx, sy, sz);
       a.vel.set(vx, vy, vz);
 
@@ -1434,27 +1467,34 @@ transformed.y -= fx * fx * 0.055;`,
     this.stainMesh.instanceMatrix.needsUpdate = true;
   }
 
-  public spawnCommandPulse(x: number, z: number, kind: CommandPulseKind): void {
+  public spawnCommandPulse(
+    x: number,
+    z: number,
+    kind: CommandPulseKind,
+    yOverride?: number,
+  ): void {
     const p = this.pulses[this.pulseCursor++ % MAX_PULSES];
     const hex =
       kind === 'blocked'
         ? 0xef4444
         : kind === 'attack'
           ? 0xeb5646
-          : kind === 'hold'
-            ? 0x7ae394
-            : kind === 'withdraw'
-              ? 0xedd088
-              : 0xf4cf6b;
+          : kind === 'garrison'
+            ? 0x5ee886
+            : kind === 'hold'
+              ? 0x7ae394
+              : kind === 'withdraw'
+                ? 0xedd088
+                : 0xf4cf6b;
     this.tmpCol.setHex(hex);
     p.active = true;
     p.x = x;
-    p.y = sampleTerrainHeight(x, z) + 0.24;
+    p.y = yOverride !== undefined ? yOverride : sampleTerrainHeight(x, z) + 0.24;
     p.z = z;
     p.age = 0;
-    p.life = 0.6;
-    p.startScale = 0.8;
-    p.endScale = 3.6;
+    p.life = kind === 'garrison' ? 0.85 : 0.6;
+    p.startScale = kind === 'garrison' ? 1.4 : 0.8;
+    p.endScale = kind === 'garrison' ? 5.6 : 3.6;
     p.r = this.tmpCol.r;
     p.g = this.tmpCol.g;
     p.b = this.tmpCol.b;
@@ -1821,12 +1861,13 @@ transformed.y -= fx * fx * 0.055;`,
       const dz = sq.targetZ - sq.centerZ;
       const dist = Math.hypot(dx, dz);
       const isOffensive = sq.command === 'ATTACK' || sq.command === 'CHARGE';
+      const isGarrison = (sq.command as string) === 'GARRISON';
       const showCmd =
         isMing &&
         sq.isVanguardPlayer &&
         !sq.isAmbient &&
-        (sq.selected || sq.command === 'WITHDRAW' || isOffensive) &&
-        (sq.command === 'MOVE' || sq.command === 'WITHDRAW' || isOffensive) &&
+        (sq.selected || sq.command === 'WITHDRAW' || isOffensive || isGarrison) &&
+        (sq.command === 'MOVE' || sq.command === 'WITHDRAW' || isOffensive || isGarrison) &&
         dist > 2.2;
 
       if (showCmd) {
@@ -1834,11 +1875,13 @@ transformed.y -= fx * fx * 0.055;`,
         col.setHex(
           isOffensive
             ? 0xeb5646
-            : isAttackMove
-              ? 0xf0a040
-              : sq.command === 'WITHDRAW'
-                ? 0xedd088
-                : 0xf4f0e4,
+            : isGarrison
+              ? 0x5ee886
+              : isAttackMove
+                ? 0xf0a040
+                : sq.command === 'WITHDRAW'
+                  ? 0xedd088
+                  : 0xf4f0e4,
         );
 
         let tipFromX = sq.centerX;
@@ -2167,10 +2210,6 @@ transformed.y -= fx * fx * 0.055;`,
       }
 
       if (!a.planted) {
-        const prevX = a.pos.x;
-        const prevY = a.pos.y;
-        const prevZ = a.pos.z;
-
         a.vel.y -= gravity * safeDt;
         a.pos.addScaledVector(a.vel, safeDt);
 
@@ -2187,15 +2226,47 @@ transformed.y -= fx * fx * 0.055;`,
         a.matrix.copy(this.arrowDummy.matrix);
 
         if (!a.planted) {
-          const trailLen = 0.098;
-          const base = trailVertCount * 3;
-          this.trailPositions[base] = prevX - a.vel.x * trailLen;
-          this.trailPositions[base + 1] = prevY - a.vel.y * trailLen;
-          this.trailPositions[base + 2] = prevZ - a.vel.z * trailLen;
-          this.trailPositions[base + 3] = a.pos.x;
-          this.trailPositions[base + 4] = a.pos.y;
-          this.trailPositions[base + 5] = a.pos.z;
-          trailVertCount += 2;
+          // 三段真实抛物线弧形尾迹（零分配反推历史轨迹 + 渐变色）
+          const h1 = Math.min(a.age, 0.045);
+          const h2 = Math.min(a.age, 0.1);
+          const h3 = Math.min(a.age, 0.165);
+          const rHead = a.isMing ? 0.98 : 0.84;
+          const gHead = a.isMing ? 0.89 : 0.88;
+          const bHead = a.isMing ? 0.66 : 0.94;
+
+          const x1 = a.pos.x - a.vel.x * h1;
+          const y1 = a.pos.y - a.vel.y * h1 - 0.5 * gravity * h1 * h1;
+          const z1 = a.pos.z - a.vel.z * h1;
+
+          const x2 = a.pos.x - a.vel.x * h2;
+          const y2 = a.pos.y - a.vel.y * h2 - 0.5 * gravity * h2 * h2;
+          const z2 = a.pos.z - a.vel.z * h2;
+
+          const x3 = a.pos.x - a.vel.x * h3;
+          const y3 = a.pos.y - a.vel.y * h3 - 0.5 * gravity * h3 * h3;
+          const z3 = a.pos.z - a.vel.z * h3;
+
+          const tp = this.trailPositions;
+          const tc = this.trailColors;
+          let base = trailVertCount * 3;
+          // seg 1: head -> h1
+          tp[base] = a.pos.x; tp[base + 1] = a.pos.y; tp[base + 2] = a.pos.z;
+          tp[base + 3] = x1; tp[base + 4] = y1; tp[base + 5] = z1;
+          tc[base] = rHead; tc[base + 1] = gHead; tc[base + 2] = bHead;
+          tc[base + 3] = rHead * 0.72; tc[base + 4] = gHead * 0.72; tc[base + 5] = bHead * 0.72;
+          base += 6;
+          // seg 2: h1 -> h2
+          tp[base] = x1; tp[base + 1] = y1; tp[base + 2] = z1;
+          tp[base + 3] = x2; tp[base + 4] = y2; tp[base + 5] = z2;
+          tc[base] = rHead * 0.72; tc[base + 1] = gHead * 0.72; tc[base + 2] = bHead * 0.72;
+          tc[base + 3] = rHead * 0.42; tc[base + 4] = gHead * 0.42; tc[base + 5] = bHead * 0.42;
+          base += 6;
+          // seg 3: h2 -> h3
+          tp[base] = x2; tp[base + 1] = y2; tp[base + 2] = z2;
+          tp[base + 3] = x3; tp[base + 4] = y3; tp[base + 5] = z3;
+          tc[base] = rHead * 0.42; tc[base + 1] = gHead * 0.42; tc[base + 2] = bHead * 0.42;
+          tc[base + 3] = rHead * 0.16; tc[base + 4] = gHead * 0.16; tc[base + 5] = bHead * 0.16;
+          trailVertCount += 6;
         }
       }
 
@@ -2215,6 +2286,9 @@ transformed.y -= fx * fx * 0.055;`,
       this.trailPosAttr.clearUpdateRanges();
       this.trailPosAttr.addUpdateRange(0, trailVertCount * 3);
       this.trailPosAttr.needsUpdate = true;
+      this.trailColAttr.clearUpdateRanges();
+      this.trailColAttr.addUpdateRange(0, trailVertCount * 3);
+      this.trailColAttr.needsUpdate = true;
     }
 
     // 3.5 合批兵刃刀光/枪芒池

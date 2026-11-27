@@ -1944,7 +1944,8 @@ export function createSoldierRig(
   const equipVar = seed & 1;
   const heightScale = isArmy ? 1.0 : 0.97 + ((seed * 37) % 100) * 0.00065;
   const isCav = isCavalryUnit(unitType);
-  const isMing = isMingUnit(unitType);
+  const isMingArcher = (unitType as string) === 'ming_archer';
+  const isMing = isMingUnit(unitType) || isMingArcher;
   const isJinHeavyUnit = unitType === 'laterjin_heavy_melee';
 
   const root = new THREE.Group();
@@ -2062,21 +2063,28 @@ export function createSoldierRig(
   const isJinBowman = unitType === 'laterjin_archer' || unitType === 'laterjin_cavalry';
   const isJinHeavy = unitType === 'laterjin_heavy_melee';
 
-  const torsoMat = isMingHeavyArmored
-    ? mats.mingArmorVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
-    : isMingMatchlock
-      ? mats.mingClothVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
-      : isJinHeavy
-        ? mats.jinHeavyArmor
-        : mats.jinArmorVariants[equipVar === 1 ? (vIdx + 2) % 4 : vIdx];
+  const torsoMat =
+    isMingHeavyArmored || isMingArcher
+      ? mats.mingArmorVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
+      : isMingMatchlock
+        ? mats.mingClothVariants[equipVar === 1 ? (vIdx + 3) % 4 : vIdx]
+        : isJinHeavy
+          ? mats.jinHeavyArmor
+          : mats.jinArmorVariants[equipVar === 1 ? (vIdx + 2) % 4 : vIdx];
 
   const sleeveMat = !isMing ? mats.jinUnderCloth : mats.mingClothVariants[vIdx];
-  const trouserMat = isMingHeavyArmored
-    ? mats.mingTrouserSpear
-    : isMingMatchlock
-      ? mats.mingTrouserMatchlock
-      : mats.jinTrouser;
-  const shinMat = !isMing || isCav ? mats.leatherDark : isMingHeavyArmored ? mats.putteeLight : mats.putteeKhaki;
+  const trouserMat =
+    isMingHeavyArmored || isMingArcher
+      ? mats.mingTrouserSpear
+      : isMingMatchlock
+        ? mats.mingTrouserMatchlock
+        : mats.jinTrouser;
+  const shinMat =
+    !isMing || isCav
+      ? mats.leatherDark
+      : isMingHeavyArmored || isMingArcher
+        ? mats.putteeLight
+        : mats.putteeKhaki;
   const tassetMat = torsoMat;
   const skinMat = mats.skinVariants[(seed + 1) % mats.skinVariants.length];
 
@@ -2121,6 +2129,53 @@ export function createSoldierRig(
       scabbardMesh.rotation.set(0.58, -0.15, 0.24);
       torso.add(scabbardMesh);
     }
+  } else if (isMingArcher) {
+    // 1619 明军步营弓手：红边棉甲/甲裙 + 绯红腰带 + 右胯/背箭囊 + 左胯腰刀鞘（严禁清代装束）
+    const knot = new THREE.Mesh(geos.sashKnot, mats.crimsonSash);
+    knot.position.set(0.01, 0.048, 0.125);
+    const tailL = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
+    tailL.position.set(0.026, 0.04, 0.132);
+    tailL.rotation.z = 0.08;
+    const tailR = new THREE.Mesh(geos.sashTail, mats.crimsonSash);
+    tailR.position.set(-0.015, 0.036, 0.134);
+    tailR.rotation.z = -0.09;
+    tailR.scale.set(0.92, 0.88, 1);
+    const innerCollar = new THREE.Mesh(geos.neck, mats.whiteCollar);
+    innerCollar.position.y = 0.44;
+    innerCollar.scale.set(1.18, 0.55, 1.18);
+    const pouch = new THREE.Mesh(geos.pouch, mats.leatherWarm);
+    pouch.position.set(0.14, 0.03, 0.075);
+    pouch.rotation.y = 0.85;
+    torso.add(knot, tailL, tailR, innerCollar, pouch);
+
+    const quiverGroup = new THREE.Group();
+    quiverGroup.position.set(-0.175, 0.025, -0.055);
+    quiverGroup.rotation.set(-0.56, 0.16, -0.32);
+    const quiverMesh = new THREE.Mesh(geos.quiverBody, mats.leatherWarm);
+    quiverMesh.position.y = -0.34;
+    quiverGroup.add(quiverMesh);
+    const arrowCount = isArmy ? 3 : 5;
+    for (let a = 0; a < arrowCount; a++) {
+      const qArrow = new THREE.Group();
+      const spreadX = (a - (arrowCount - 1) * 0.5) * 0.018;
+      qArrow.position.set(spreadX, 0.06 + (a % 2) * 0.018, 0);
+      qArrow.rotation.x = -Math.PI / 2 + (a - (arrowCount - 1) * 0.5) * 0.04;
+      const shaft = new THREE.Mesh(geos.arrowShaft, mats.woodShaft);
+      shaft.scale.z = 0.58;
+      const fletch = new THREE.Mesh(geos.arrowFletch, mats.whiteCollar);
+      fletch.position.z = 0.36;
+      qArrow.add(shaft, fletch);
+      quiverGroup.add(qArrow);
+    }
+    torso.add(quiverGroup);
+
+    const scabbardMesh = new THREE.Mesh(geos.scabbard, mats.leatherDark);
+    scabbardMesh.position.set(0.175, 0.015, -0.02);
+    scabbardMesh.rotation.set(0.58, -0.15, 0.24);
+    const sGuard = new THREE.Mesh(geos.saberGuard, mats.antiqueBrass);
+    sGuard.position.set(0.175, 0.02, -0.015);
+    sGuard.rotation.set(0.58, -0.15, 0.24);
+    torso.add(scabbardMesh, sGuard);
   } else if (isMingMatchlock) {
     torso.add(new THREE.Mesh(geos.matchlockStrap, mats.leatherDark));
     const standCollar = new THREE.Mesh(geos.neck, mats.mingClothVariants[vIdx]);
@@ -2277,6 +2332,21 @@ export function createSoldierRig(
     const plume = new THREE.Mesh(geos.mingSpearPlume, mats.crimsonSash);
     plume.position.set(0, 0.13, -0.002);
     head.add(helmet, neckFlap, chinStrap, finial, plume);
+  } else if (isMingArcher) {
+    // 1619 明军步营弓手：明式笠形铁盔 + 布面护颈 + 颔带 + 红缨（无清式毛缘、无辫发）
+    const hat = new THREE.Mesh(geos.mingHatHelmet, mats.darkIron);
+    hat.position.set(0, 0.135, -0.002);
+    const neckFlap = new THREE.Mesh(geos.mingNeckFlap, mats.mingClothVariants[vIdx]);
+    neckFlap.position.set(0, 0.132, -0.004);
+    const chinStrap = new THREE.Mesh(geos.helmetChinStrap, mats.leatherDark);
+    const finial = new THREE.Mesh(geos.helmetFinial, mats.antiqueBrass);
+    finial.position.set(0, 0.31, -0.002);
+    head.add(hat, neckFlap, chinStrap, finial);
+    if (equipVar === 0) {
+      const plume = new THREE.Mesh(geos.mingHatPlume, mats.crimsonSash);
+      plume.position.set(0, 0.135, -0.002);
+      head.add(plume);
+    }
   } else if (isMingMatchlock) {
     const hat = new THREE.Mesh(geos.mingHatHelmet, mats.darkIron);
     hat.position.set(0, 0.135, -0.002);
@@ -2469,6 +2539,33 @@ export function createSoldierRig(
       new THREE.Mesh(geos.heavyPoleBlade, mats.brightSteel),
     );
     rightArm.forearm.add(weapon);
+  } else if (isMingArcher) {
+    // 1619 明军步营弓手：左手木反曲弓（右手拉弦搭箭）
+    weapon.position.set(0, -0.295, 0.035);
+    const bowLimbs = new THREE.Mesh(geos.recurveBow, mats.woodShaft);
+    const gripWrap = new THREE.Mesh(geos.bowGrip, mats.leatherDark);
+    gripWrap.position.set(0, 0, 0.062);
+    weapon.add(bowLimbs, gripWrap);
+
+    if (quality === 'high') {
+      bowStringGeo = new THREE.BufferGeometry();
+      const stringVerts = new Float32Array([0, 0.655, -0.125, 0, 0.0, -0.125, 0, -0.655, -0.125]);
+      bowStringGeo.setAttribute('position', new THREE.BufferAttribute(stringVerts, 3));
+      weapon.add(new THREE.Line(bowStringGeo, mats.bowString));
+
+      const arrowGroup = new THREE.Group();
+      arrowGroup.add(
+        new THREE.Mesh(geos.arrowShaft, mats.woodShaft),
+        new THREE.Mesh(geos.arrowTip, mats.brightSteel),
+        new THREE.Mesh(geos.arrowFletch, mats.whiteCollar),
+      );
+      arrowGroup.position.set(-0.015, 0.02, -0.13);
+      arrowGroup.visible = false;
+      drawnArrow = arrowGroup;
+      weapon.add(arrowGroup);
+    }
+    bowGroup = weapon;
+    leftArm.forearm.add(weapon);
   } else {
     // 后金弓箭步兵 / 后金八旗弓骑：左手反曲弓 + 右手腰刀（严格互斥显隐）
     weapon.position.set(0, -0.295, 0.035);
@@ -2711,6 +2808,8 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   rig.root.rotation.y += diff * (1 - Math.exp(-12 * safeDt));
 
   const isJinArcher = rig.unitType === 'laterjin_archer' || rig.unitType === 'laterjin_cavalry';
+  const isMingArcher = (rig.unitType as string) === 'ming_archer';
+  const isBowman = isJinArcher || isMingArcher;
   const wantSaber =
     isJinArcher &&
     (snap.weaponState !== undefined
@@ -2791,7 +2890,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     weapX = 0.36;
     weapY = 0.72;
     weapZ = -0.24;
-  } else if (isJinArcher) {
+  } else if (isBowman) {
     lArmX = -0.42;
     lArmZ = 0.18;
     lForeX = -0.48;
@@ -2983,7 +3082,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       lArmX = -1.22 - windup * 0.88 + lunge * 1.05;
       lForeX = -0.48 - windup * 0.2;
       weapX = 1.65 + strike * 0.56;
-    } else if (isJinArcher) {
+    } else if (isBowman) {
       torsoX = (isCav ? 0.28 : 0.18) - windup * 0.16 + lunge * 0.22;
       rArmX = -1.48 - windup * 0.68 + lunge * 1.28;
       rArmY = -0.36 + lunge * 0.82;
@@ -3054,7 +3153,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       weapX = 2.18 - recoil * 0.24;
       weapY = -0.14;
       weapZ = 0.12;
-    } else if (isJinArcher) {
+    } else if (isBowman) {
       const upperTwist = snap.upperYawRad ?? 0;
       if (!isCav) {
         pelvisY = 0.87;
@@ -3114,7 +3213,7 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
       weapX = -0.42;
       weapY = 0.32;
       weapZ = 0.28;
-    } else if (isJinArcher) {
+    } else if (isBowman) {
       torsoX = 0.08;
       torsoY = isCav ? Math.max(-2.6, Math.min(2.1, -0.65 + (snap.upperYawRad ?? 0) * 0.5)) : 0;
       headY = isCav ? 0.52 : 0.32;

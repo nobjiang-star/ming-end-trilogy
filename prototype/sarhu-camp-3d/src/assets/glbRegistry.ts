@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { UnitType } from '../shared/contracts';
 
-const DEFAULT_MODEL_PATHS: Record<UnitType, string> = {
+const DEFAULT_MODEL_PATHS = {
   ming_spearman: '/models/ming_spearman.glb',
   ming_shield_guard: '/models/ming_shield_guard.glb',
   ming_matchlock: '/models/ming_matchlock.glb',
@@ -11,7 +11,8 @@ const DEFAULT_MODEL_PATHS: Record<UnitType, string> = {
   laterjin_archer: '/models/laterjin_archer.glb',
   laterjin_heavy_melee: '/models/laterjin_heavy_melee.glb',
   laterjin_cavalry: '/models/laterjin_cavalry.glb',
-};
+  ming_archer: '/models/ming_archer.glb',
+} as Record<UnitType, string>;
 
 const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x74, 0x66] as const; // 'glTF'
 

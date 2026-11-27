@@ -64,12 +64,12 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     tag: '第一步 · 镜头掌控',
     title: '巡视校场',
     bodyHtml:
-      '<span class="tut-kbd">W A S D</span> / 方向键平移视野，<span class="tut-kbd">滚轮</span> 缩放远近，<span class="tut-kbd">Q / E</span>（或中键 / <span class="tut-kbd">Alt+左键</span>）旋转俯仰；点右下<strong>舆图</strong>或按 <span class="tut-kbd">F / G</span> 切换我军与敌寨视角。',
-    tip: '演练初期敌军暂缓行动，可先环视辽东校场四营方阵与东侧敌军木寨布局。',
+      '<span class="tut-kbd">W A S D</span> / 方向键平移视野，<span class="tut-kbd">滚轮</span> 缩放远近，<span class="tut-kbd">Q / E</span>（或中键 / <span class="tut-kbd">Alt+左键</span>）旋转俯仰；点右下<strong>舆图</strong>或顶栏按钮（<span class="tut-kbd">F / Alt+G</span>）切换我军与敌寨视角。',
+    tip: '演练初期敌军暂缓行动，可先环视辽东校场步骑方阵、木寨营垒与东侧敌军木寨布局。',
     tasks: [
       {
         id: 'pan',
-        label: '移动视野（WASD / 方向键 / 点舆图 / F·G）',
+        label: '移动视野（WASD / 方向键 / 点舆图 / 顶栏定位）',
         actions: ['camera_move'],
       },
       {
@@ -126,8 +126,8 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     tag: '第四步 · 兵种协同',
     title: '阵法与军令',
     bodyHtml:
-      '底部阵法栏（<span class="tut-kbd">Z</span>）可切换横阵 / 密阵 / 散阵 / 圆·楔阵；命令坞下达 <span class="tut-kbd">H</span> 守阵拒骑、<span class="tut-kbd">C</span> 全速冲锋、<span class="tut-kbd">T</span> 集火索敌与 <span class="tut-kbd">X</span> 止步。',
-    tip: '长枪按 H 守阵对骑兵造成 2.35× 拒马反制，藤牌遮矢，火绳鸟铳三段击轮射（N 控停火）；可随时按 Space 暂停或 [ / ] 切 1×–4× 倍速。',
+      '底部阵法栏（<span class="tut-kbd">Z</span>）可切换横阵 / 密阵 / 散阵 / 圆·锋矢；命令坞下达 <span class="tut-kbd">H</span> 守阵拒骑、<span class="tut-kbd">G</span> 登墙守垒、<span class="tut-kbd">C</span> 全速冲锋、<span class="tut-kbd">T</span> 集火索敌与 <span class="tut-kbd">X</span> 止步。',
+    tip: '步营弓手与火铳按 G 或右键友军营垒即可登墙俯射（射程+28%～38%、女墙掩护-55%伤），长枪按 H 对骑兵 2.35× 拒马反制；可按 Space 暂停或 [ / ] 切 1×–4×。',
     tasks: [
       {
         id: 'shape',
@@ -181,7 +181,7 @@ const KEY_REF_GROUPS: readonly {
       ['W A S D / 方向键', '平移战场视角'],
       ['滚轮 / Q · E', '缩放远近 / 旋转朝向'],
       ['中键 / Alt+左键拖', '自由旋转与俯仰'],
-      ['F / G / B · 点舆图', '跳前线 / 渡口·敌寨 / 大营'],
+      ['F / B · Alt+G · 舆图', '跳前线 / 大营 / 河口'],
     ],
   },
   {
@@ -203,12 +203,12 @@ const KEY_REF_GROUPS: readonly {
     ],
   },
   {
-    title: '军令与节奏',
+    title: '军令与守垒',
     items: [
       ['H / C / T / X', '守阵 / 冲锋 / 集火 / 止步'],
+      ['G / 右键营垒·旗牌', '弓铳登墙守垒·步营护门'],
       ['R', '西渡抚顺关【正式战场】'],
-      ['Space · [ / ]', '暂停布阵 / 切换 1×–4×'],
-      ['~ · F1', '旗牌显隐 / 速查'],
+      ['Space · [ / ] · F1', '暂停 / 1×–4× / 速查'],
     ],
   },
 ];
@@ -668,9 +668,9 @@ export class TutorialController {
 
           <h3 class="tutorial-title">操作指引已备 · 诸营听令出战</h3>
           <ul class="tutorial-summary-list">
-            <li><strong>攻克木寨</strong>：清空东侧三队假想敌并进驻东侧<strong>敌军木寨</strong>旗台，即可获「攻寨告捷」并解锁入战。</li>
-            <li><strong>阵法协同</strong>：长枪按 <span class="tut-kbd">H</span> 守阵拒骑，藤牌遮矢，鸟铳停步破甲，骑营蓄势侧冲。</li>
-            <li><strong>随时查阅</strong>：在正式战场中点顶栏<strong>「引导」</strong>或按 <span class="tut-kbd">F1</span> 可弹出键位速查表。</li>
+            <li><strong>攻克木寨</strong>：清空东侧假想敌并进驻东侧<strong>敌军木寨</strong>旗台，即可获「攻寨告捷」并解锁入战。</li>
+            <li><strong>登墙与协同</strong>：弓手/火铳按 <span class="tut-kbd">G</span> 或右键营垒登墙获<strong>登墙俯射</strong>与<strong>女墙掩护</strong>；长枪 <span class="tut-kbd">H</span> 拒骑护门，藤牌遮矢，骑营锋矢侧冲。</li>
+            <li><strong>随时查阅</strong>：在正式战场中点顶栏<strong>「引导」</strong>或按 <span class="tut-kbd">F1</span> 可弹出键位与地形营垒协同速查表。</li>
           </ul>
 
           <div class="tutorial-footer">
@@ -741,6 +741,18 @@ export class TutorialController {
         </div>
 
         <div class="tutorial-ref-grid">${groupsHtml}</div>
+
+        <div class="tut-synergy-box">
+          <div class="tut-ref-group-title">1619 兵种 × 营垒 × 地形 Plus 协同</div>
+          <div class="tut-synergy-items">
+            <span><strong>步营弓手</strong>：笠形铁盔配角弓，高抛越墙弧射、不惧风沙；</span>
+            <span><strong>登墙俯射</strong>：弓铳登土垣/护滩垒射程+28%（敌台+38%）、伤+20%、免骑兵践踏；</span>
+            <span><strong>女墙掩护</strong>：墙上守军受正面远程伤 -55%；</span>
+            <span><strong>守门协同</strong>：城门未破16m内友军士气与抗冲 +20%、守墙集火攻门敌军 +15%；</span>
+            <span><strong>居高临下</strong>：高差≥3.5m 增程+22%、俯冲近战+25%（仰攻耗疲+45%）；</span>
+            <span><strong>半渡受击 / 林木阻骑</strong>：浅滩受射伤 +25% 且阻火铳骑冲；林间步弓减伤30%、骑兵减速冲锋削弱40%。</span>
+          </div>
+        </div>
 
         <div class="tutorial-footer">
           <span class="tut-ref-footnote">按 F1 或点击顶栏「引导」可随时开关本面板</span>

@@ -26,6 +26,13 @@ export interface RtsInputCallbacks {
   isFinaleActive: () => boolean;
   isAttackMoveMode: () => boolean;
   findSquadAt: (wx: number, wz: number, faction?: Faction) => SquadSnapshot | null;
+  getFortHitTargets?: () => ReadonlyArray<{ fortId: string; object: THREE.Object3D }>;
+  findFortAt?: (
+    wx: number,
+    wz: number,
+    extraRadius?: number,
+  ) => { id: string; faction: Faction } | null;
+  canGarrisonSelected?: () => boolean;
 
   onUnlockAudio: () => void;
   onStartBriefing: () => void;
@@ -33,6 +40,7 @@ export interface RtsInputCallbacks {
   onResize: () => void;
   onRenderDirty: () => void;
   onHoverSquad: (sq: SquadSnapshot | null, hasMingSelected: boolean) => void;
+  onHoverFort?: (fortId: string | null, canGarrison: boolean) => void;
   onFormationPreview: (
     active: boolean,
     start: Vec2,
@@ -52,6 +60,8 @@ export interface RtsInputCallbacks {
   onAttackMoveOrder: (pt: Vec2) => void;
   onRightDragLine: (start: Vec2, end: Vec2) => void;
   onRightClickAttack: (enemySquad: SquadSnapshot) => void;
+  onRightClickFort?: (fortId: string) => void;
+  onGarrisonKey?: () => void;
   onSelectAllMing: () => void;
   onSelectDigitSquad: (digitIndex0Based: number, additive: boolean, doubleTap: boolean) => void;
   onSaveControlGroup: (groupIndex0Based: number) => void;
@@ -93,6 +103,7 @@ export class RtsInputController {
   private startedOnBanner = false;
   private rightBannerSquadId: string | null = null;
   private rightBannerRole: string | null = null;
+  private rightBannerFortId: string | null = null;
   private rightDragStartWorld: Vec2 | null = null;
   private rightDragLineActive = false;
   private lastDigitKey = '';
@@ -105,6 +116,7 @@ export class RtsInputController {
 
   private readonly insideCounts = new Int32Array(64);
   private readonly minMemberDists = new Float32Array(64);
+  private readonly fortObjectsScratch: THREE.Object3D[] = [];
 
   constructor(selectionBoxEl: HTMLElement, cb: RtsInputCallbacks) {
     this.selectionBoxEl = selectionBoxEl;
@@ -124,6 +136,38 @@ export class RtsInputController {
     const hits = this.raycaster.intersectObject(this.cb.getTerrainMesh(), true);
     if (hits.length > 0) return hits[0].point;
     return this.raycaster.ray.intersectPlane(this.fallbackPlane, this.tmpPlaneHit);
+  }
+
+  private pickFortMeshAt(clientX: number, clientY: number): string | null {
+    const hitTargets = this.cb.getFortHitTargets?.();
+    if (!hitTargets || hitTargets.length === 0) return null;
+    const canvas = this.cb.getCanvas();
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.ndc, this.cb.getCamera());
+
+    this.fortObjectsScratch.length = 0;
+    for (let i = 0; i < hitTargets.length; i++) {
+      this.fortObjectsScratch.push(hitTargets[i].object);
+    }
+    const hits = this.raycaster.intersectObjects(this.fortObjectsScratch, true);
+    if (hits.length === 0) return null;
+
+    let cur: THREE.Object3D | null = hits[0].object;
+    while (cur) {
+      if (typeof cur.userData?.fortId === 'string') {
+        return cur.userData.fortId;
+      }
+      for (let i = 0; i < hitTargets.length; i++) {
+        if (hitTargets[i].object === cur) return hitTargets[i].fortId;
+      }
+      cur = cur.parent;
+    }
+    return null;
   }
 
   private computePreviewFacing(
@@ -279,6 +323,7 @@ export class RtsInputController {
       this.rightDragLineActive = false;
       this.rightBannerSquadId = bannerEl?.dataset.squadId ?? null;
       this.rightBannerRole = bannerEl?.dataset.role ?? null;
+      this.rightBannerFortId = bannerEl?.dataset.fortId ?? null;
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
       this.rightDragStartWorld = pt ? { x: pt.x, z: pt.z } : null;
       if (!onBanner) canvas.setPointerCapture(ev.pointerId);
@@ -294,21 +339,33 @@ export class RtsInputController {
         const hasMingSel = st.squads.some(
           (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
         );
+        const canGarrison = this.cb.canGarrisonSelected?.() ?? false;
         const bannerEl = this.getBannerElement(ev.target);
         let hovered: SquadSnapshot | null = null;
-        if (bannerEl?.dataset.squadId) {
+        let hoveredFortId: string | null = null;
+        if (bannerEl?.dataset.fortId) {
+          hoveredFortId = bannerEl.dataset.fortId;
+        } else if (bannerEl?.dataset.squadId) {
           const bId = bannerEl.dataset.squadId;
           hovered =
             st.squads.find((s) => s.id === bId && !s.evacuated && s.aliveCount > 0) ?? null;
         } else if (ev.target === this.cb.getCanvas()) {
+          hoveredFortId = this.pickFortMeshAt(ev.clientX, ev.clientY);
           const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
           if (pt) {
             hovered = hasMingSel
               ? (this.findSquadNear(pt.x, pt.z, 'laterjin') ?? this.findSquadNear(pt.x, pt.z))
               : this.findSquadNear(pt.x, pt.z);
+            if (!hoveredFortId && (!hovered || hovered.faction === 'ming')) {
+              const nearFort = this.cb.findFortAt?.(pt.x, pt.z, 3.5);
+              if (nearFort && nearFort.faction === 'ming') {
+                hoveredFortId = nearFort.id;
+              }
+            }
           }
         }
         this.cb.onHoverSquad(hovered, hasMingSel);
+        this.cb.onHoverFort?.(hoveredFortId, canGarrison);
       }
       return;
     }
@@ -482,10 +539,12 @@ export class RtsInputController {
       const wasLine = this.rightDragLineActive;
       const downBannerId = this.rightBannerSquadId;
       const downBannerRole = this.rightBannerRole;
+      const downBannerFortId = this.rightBannerFortId;
       this.rightDragStartWorld = null;
       this.rightDragLineActive = false;
       this.rightBannerSquadId = null;
       this.rightBannerRole = null;
+      this.rightBannerFortId = null;
       this.cb.onFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
 
       if (this.cb.isAttackMoveMode()) {
@@ -510,8 +569,15 @@ export class RtsInputController {
         return;
       }
 
-      // 1. 优先响应右键点击敌军悬浮旗牌（即使敌军骑兵高速移动导致旗牌漂移或有 <=14px 微抖也能精准锁定）
+      // 1. 优先响应右键点击悬浮旗牌（敌军旗牌或友军营垒旗牌）
       const releaseBannerEl = this.getBannerElement(ev.target);
+      const fortBannerId =
+        downBannerFortId ?? releaseBannerEl?.dataset.fortId ?? null;
+      if (fortBannerId) {
+        this.cb.onRightClickFort?.(fortBannerId);
+        return;
+      }
+
       const enemyBannerId =
         downBannerRole === 'jin' && downBannerId
           ? downBannerId
@@ -534,7 +600,17 @@ export class RtsInputController {
         }
       }
 
-      // 2. 3D 战场右键敌军军阵（宽容大方阵半径 + 微抖起点兜底）
+      // 2. 右键点击 3D 友军营垒网格（土垣、敌台、护滩垒）直接登墙守垒
+      const canGarrison = this.cb.canGarrisonSelected?.() ?? false;
+      if (canGarrison) {
+        const fortMeshId = this.pickFortMeshAt(ev.clientX, ev.clientY);
+        if (fortMeshId) {
+          this.cb.onRightClickFort?.(fortMeshId);
+          return;
+        }
+      }
+
+      // 3. 3D 战场右键敌军军阵（宽容大方阵半径 + 微抖起点兜底）
       const enemyTarget =
         (pt ? this.findSquadNear(pt.x, pt.z, 'laterjin') : null) ??
         (startWorld ? this.findSquadNear(startWorld.x, startWorld.z, 'laterjin') : null);
@@ -543,8 +619,17 @@ export class RtsInputController {
         return;
       }
 
-      // 3. 右键空地行军
+      // 4. 3D 战场邻近友军营垒（无敌军遮挡时自动吸附触发登墙守垒）
       const movePt = pt ?? startWorld;
+      if (movePt && canGarrison) {
+        const nearFort = this.cb.findFortAt?.(movePt.x, movePt.z, 3.5);
+        if (nearFort && nearFort.faction === 'ming') {
+          this.cb.onRightClickFort?.(nearFort.id);
+          return;
+        }
+      }
+
+      // 5. 右键空地行军
       if (movePt) {
         this.cb.onRightClickMove(
           { x: movePt.x, z: movePt.z },
@@ -668,7 +753,12 @@ export class RtsInputController {
         this.cb.onFocusBookmark('vanguard', this.cb.getScenarioConfig().id);
         break;
       case 'KeyG':
-        this.cb.onFocusBookmark('fords', this.cb.getScenarioConfig().id);
+        this.cb.onUnlockAudio();
+        if (!ev.altKey && this.cb.canGarrisonSelected?.()) {
+          this.cb.onGarrisonKey?.();
+        } else {
+          this.cb.onFocusBookmark('fords', this.cb.getScenarioConfig().id);
+        }
         break;
       case 'KeyB':
         this.cb.onFocusBookmark('camp', this.cb.getScenarioConfig().id);

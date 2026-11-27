@@ -1,12 +1,12 @@
 /**
- * 模块：instancedArmy（Milestone P2：9 批次 GPU VAT 顶点动画大军团渲染器 + 硬 LOD 预算 + 4 向 LOD2 图集）
+ * 模块：instancedArmy（Milestone P2：10 批次 GPU VAT 顶点动画大军团渲染器 + 硬 LOD 预算 + 4 向 LOD2 图集）
  * 职责：
- *  1. 用 9 个静态 VAT（Vertex Animation Texture）网格彻底替代 84 个 MorphTarget 桶：
- *     7 兵种主武器态（0..6）+ 后金弓步/弓骑拔刀副武器态（7..8），1 个共享 GLSL 程序（customProgramCacheKey）;
+ *  1. 用 10 个静态 VAT（Vertex Animation Texture）网格彻底替代 84 个 MorphTarget 桶：
+ *     8 兵种主武器态（0..7，含 1619 明军步营弓手 ming_archer）+ 后金弓步/弓骑拔刀副武器态（8..9），1 个共享 GLSL 程序（customProgramCacheKey）;
  *  2. 20 帧统一动作纹理（RGBA Float32, texelFetch 双帧线性插值），零逐帧 morphTexture 上传；
  *  3. 基于实例属性 aInstParams / aInstParams2 实现队色微变、战马 4 毛色、三平面微纹理、上身骑射扭转与受击闪边；
  *  4. 3 级 LOD + 硬上限预算（default / grand7000）+ 视锥早剔除 + LOD1 手写 16-float Y 轴矩阵零 compose；
- *  5. LOD2 升级为 512×512 四方向视角（正/右/背/左）公告牌精灵图集（严禁任何马铠）。
+ *  5. 支持营垒墙头登墙高度（y > terrainH）精准保留，不向地面压平。
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -49,9 +49,10 @@ const UNIT_TYPES: readonly UnitType[] = [
   'laterjin_archer',
   'laterjin_heavy_melee',
   'laterjin_cavalry',
+  'ming_archer' as UnitType,
 ];
 
-const VAT_MESH_COUNT = 9; // 0..6 主武器态；7=laterjin_archer 拔刀；8=laterjin_cavalry 拔刀
+const VAT_MESH_COUNT = 10; // 0..7 主武器态（含 index 7=ming_archer）；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀
 const VAT_ROW_WIDTH = 1024;
 const VAT_FRAME_COUNT = 20;
 
@@ -461,6 +462,7 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
   } else {
     const isHeavy = unitType === 'laterjin_heavy_melee';
     const isMatchlock = unitType === 'ming_matchlock';
+    const isMingArcher = (unitType as string) === 'ming_archer';
     const isShield = unitType === 'ming_shield_guard';
     const legsCol = isMing ? (isMatchlock ? 0x404750 : 0x5c4f3e) : 0x3b3833;
     const coatCol = isHeavy ? 0x546270 : isMing ? (isMatchlock ? 0xa43429 : 0x9b2e23) : 0x345173;
@@ -516,7 +518,7 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
     parts.push(makeLod1Limb(0.088, 0.072, 0.19, 5, 0, 1.54, 0, skinCol, maxH));
 
     // Faction-authentic 3D helmet
-    if (isMatchlock) {
+    if (isMatchlock || isMingArcher) {
       const hatPts = [
         new THREE.Vector2(0.001, 0.19),
         new THREE.Vector2(0.125, 0.058),
@@ -590,6 +592,22 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
       // Curved walnut stock + long dark-iron barrel
       parts.push(makeLod1Limb(0.026, 0.042, 0.96, 4, -0.1, 1.24, 0.22, 0x6f4a2b, maxH, 0, 0, 0, Math.PI * 0.5 - 0.12));
       parts.push(makeLod1Limb(0.016, 0.02, 1.18, 4, -0.1, 1.27, 0.5, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.12));
+    } else if (isMingArcher) {
+      // 1619 明军步营弓手：木反曲角弓 + 背/腰箭囊（严格明制）
+      const bowCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.56, -0.09),
+        new THREE.Vector3(0, -0.32, 0.04),
+        new THREE.Vector3(0, 0.0, 0.08),
+        new THREE.Vector3(0, 0.32, 0.04),
+        new THREE.Vector3(0, 0.56, -0.09),
+      ]);
+      parts.push(
+        finalizeLod1Part(new THREE.TubeGeometry(bowCurve, 3, 0.018, 3, false), 0.3, 1.24, 0.3, woodCol, maxH, 0, 0, 0, 0.14),
+      );
+      parts.push(makeLod1Limb(0.062, 0.042, 0.44, 3, -0.22, 0.92, -0.1, 0x865d3b, maxH, 0, 0, 0, -0.5, 0, -0.24));
+      parts.push(
+        finalizeLod1Part(new THREE.ConeGeometry(0.052, 0.11, 3, 1, true), -0.27, 1.13, -0.2, 0xd8d0c0, maxH, 0, 0, 0, Math.PI - 0.5, 0, -0.24),
+      );
     } else if (unitType === 'laterjin_archer') {
       // Recurve composite bow + hip quiver with white fletching
       const bowCurve = new THREE.CatmullRomCurve3([
@@ -803,6 +821,13 @@ function createLod2UnitAtlasTexture(): THREE.CanvasTexture {
               ctx.moveTo(cx - 8, y0 + 86);
               ctx.lineTo(cx + (isBack ? 16 : 24), y0 + 62);
             }
+            ctx.stroke();
+          } else if ((ut as string) === 'ming_archer') {
+            ctx.strokeStyle = '#9c7844';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            const bowX = isSide ? cx + sideDir * 10 : cx - 11;
+            ctx.arc(bowX, y0 + 78, 15, Math.PI * 0.65, Math.PI * 1.35);
             ctx.stroke();
           } else if (ut === 'laterjin_archer') {
             ctx.strokeStyle = '#9c7844';
@@ -1086,7 +1111,8 @@ function buildVat20Frames(unitType: UnitType, weaponState: 0 | 1): SoldierSnapsh
   const ranged =
     unitType === 'ming_matchlock' ||
     unitType === 'laterjin_archer' ||
-    unitType === 'laterjin_cavalry';
+    unitType === 'laterjin_cavalry' ||
+    (unitType as string) === 'ming_archer';
 
   const walkPeriod = (Math.PI * 2) / 6.6;
   const runPeriod = (Math.PI * 2) / 11.2;
@@ -2072,7 +2098,7 @@ if (vInstParams2.y > 0.05) {
       return { f0: 0, f1: 0, alpha: 0 };
     }
     const isCav = uIdx === 3 || uIdx === 6;
-    const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6;
+    const ranged = uIdx === 2 || uIdx === 4 || uIdx === 6 || uIdx === 7;
     const t = animTime + phaseOffset;
 
     if (animIdx === 3) {
@@ -2208,8 +2234,11 @@ if (vInstParams2.y > 0.05) {
     const isCav = uIdx === 3 || uIdx === 6;
     const hash2 = (Math.imul(hash ^ 0x9e3779b9, 2246822519) >>> 0) & 0x7fffffff;
     const isRout = animIdx === 8;
+    const baseGroundY = sampleTerrainHeight(x, z);
+    const onWallSurface = !isCav && y - baseGroundY > 0.25;
 
-    const jitterSpan = isDead || isRout ? (isCav ? 0.32 : 0.44) : isCav ? 0.16 : 0.24;
+    const jitterSpan =
+      isDead || isRout ? (isCav ? 0.32 : onWallSurface ? 0.14 : 0.44) : isCav ? 0.16 : onWallSurface ? 0.12 : 0.24;
     const jx = x + ((hash % 201) / 100 - 1) * jitterSpan;
     const jz = z + ((hash2 % 201) / 100 - 1) * jitterSpan;
 
@@ -2265,7 +2294,7 @@ if (vInstParams2.y > 0.05) {
           : this.lod1Meshes[uIdx];
 
       if (isDead) {
-        const jy = sampleTerrainHeight(jx, jz);
+        const jy = onWallSurface ? y : sampleTerrainHeight(jx, jz);
         const ease = 1 - Math.pow(1 - deathDur, 3);
         const rollSign = (hash & 2) === 0 ? 1 : -1;
         const targetPitch = isCav ? 0 : (hash & 4) === 0 ? 1.44 : -1.42;
@@ -2335,9 +2364,9 @@ if (vInstParams2.y > 0.05) {
       return shadowWriteIdx;
     }
 
-    // LOD 0（< 38m/46m 近景精模 + 9 批次 GPU VAT 连续动画）
+    // LOD 0（近景精模 + 10 批次 GPU VAT 连续动画，保留登墙高程）
     this.lodStats.lod0++;
-    const jy = sampleTerrainHeight(jx, jz);
+    const jy = onWallSurface ? y : sampleTerrainHeight(jx, jz);
     const hueShift = (((hash >>> 16) % 201) / 100 - 1) * 0.078;
     const valueMul = 0.88 + ((hash2 >>> 14) % 101) * 0.0022;
     const horseVar = (hash >>> 3) & 3;
@@ -2349,12 +2378,15 @@ if (vInstParams2.y > 0.05) {
     if (isDead) {
       instPhase = 0;
       const ease = 1 - Math.pow(1 - deathDur, 3);
-      sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
-      const rawSlope = Math.atan2(
-        this.tmpTerrainNormal.x * Math.sin(facing) + this.tmpTerrainNormal.z * Math.cos(facing),
-        this.tmpTerrainNormal.y,
-      );
-      const forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
+      let forwardSlope = 0;
+      if (!onWallSurface) {
+        sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
+        const rawSlope = Math.atan2(
+          this.tmpTerrainNormal.x * Math.sin(facing) + this.tmpTerrainNormal.z * Math.cos(facing),
+          this.tmpTerrainNormal.y,
+        );
+        forwardSlope = Math.max(-0.5, Math.min(0.5, rawSlope));
+      }
       const rollSign = (hash & 2) === 0 ? 1 : -1;
       deadCavEase = ease;
       deadCavRollSign = rollSign;
@@ -2372,7 +2404,7 @@ if (vInstParams2.y > 0.05) {
       recoilOffset = recoil > 0.02 ? recoil * 0.14 : 0;
       const pushX = recoilOffset > 0 ? jx - Math.sin(facing) * recoilOffset : jx;
       const pushZ = recoilOffset > 0 ? jz - Math.cos(facing) * recoilOffset : jz;
-      const pushY = recoilOffset > 0 ? sampleTerrainHeight(pushX, pushZ) : jy;
+      const pushY = recoilOffset > 0 && !onWallSurface ? sampleTerrainHeight(pushX, pushZ) : jy;
       this.tmpPos.set(pushX, pushY, pushZ);
       this.tmpEuler.set(-recoil * 0.34, facing, 0, 'YXZ');
       this.tmpQuat.setFromEuler(this.tmpEuler);
@@ -2383,11 +2415,11 @@ if (vInstParams2.y > 0.05) {
     this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-    // 解析 0..8 VAT 网格槽
+    // 解析 0..9 VAT 网格槽（0..7 主武器态含 ming_archer；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀）
     const effectiveWeapon: 0 | 1 =
       !isDead && weaponState === 1 && (uIdx === 4 || uIdx === 6) ? 1 : 0;
     const slotIdx =
-      effectiveWeapon === 1 ? (uIdx === 4 ? 7 : 8) : Math.max(0, Math.min(6, uIdx));
+      effectiveWeapon === 1 ? (uIdx === 4 ? 8 : 9) : Math.max(0, Math.min(7, uIdx));
 
     let slot = this.vatSlots[slotIdx];
     const writeIdx = slot.count;
@@ -2433,11 +2465,15 @@ if (vInstParams2.y > 0.05) {
       shadowWriteIdx < this.maxContactShadows &&
       (!isDead || deathDur < 0.85)
     ) {
-      sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
-      this.tmpNormal
-        .set(this.tmpTerrainNormal.x, this.tmpTerrainNormal.y, this.tmpTerrainNormal.z)
-        .normalize();
-      this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNormal);
+      if (onWallSurface) {
+        this.tmpAlignQuat.identity();
+      } else {
+        sampleTerrainNormalInto(jx, jz, this.tmpTerrainNormal);
+        this.tmpNormal
+          .set(this.tmpTerrainNormal.x, this.tmpTerrainNormal.y, this.tmpTerrainNormal.z)
+          .normalize();
+        this.tmpAlignQuat.setFromUnitVectors(this.tmpUp, this.tmpNormal);
+      }
       this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facing);
       this.tmpQuat.multiplyQuaternions(this.tmpAlignQuat, this.tmpYawQuat);
       this.tmpPos.set(jx, jy + 0.055, jz);

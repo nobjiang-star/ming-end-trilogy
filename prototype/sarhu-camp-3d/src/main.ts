@@ -16,6 +16,7 @@ import {
   buildTrainingEnvironment,
   type BattlefieldEnv,
 } from './assets/terrainAndProps';
+import { createFortificationVisuals } from './assets/fortificationMeshes';
 import { getAssetTextures, type AssetTextureSet } from './assets/textures';
 import { BattleVfxManager, type CommandPulseKind } from './assets/vfx';
 import { BattleSoundEngine, type SoundEngineStatus } from './audio/soundEngine';
@@ -31,6 +32,7 @@ import {
 } from './engine/simClient';
 import {
   WORLD,
+  sampleTerrainHeight,
   type BattleEvent,
   type FormationShape,
   type PerformanceTier,
@@ -40,6 +42,11 @@ import {
   type SquadSnapshot,
   type UnitType,
 } from './shared/contracts';
+import {
+  findFortificationAt,
+  getFortificationsForScenario,
+  type FortificationRuntimeState,
+} from './shared/fortifications';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
 import {
@@ -162,6 +169,7 @@ class SarhuBattleApp {
 
   private readonly textures: AssetTextureSet;
   private env: BattlefieldEnv;
+  private fortVisuals: ReturnType<typeof createFortificationVisuals>;
   private scenario: ScenarioId = 'sarhu';
   private readonly armyRenderer: InstancedArmyRenderer;
 
@@ -179,6 +187,10 @@ class SarhuBattleApp {
   private bench: BenchmarkController | null = null;
 
   private hoveredSquadId: string | null = null;
+  private hoverFortId: string | null = null;
+  private selectedFortId: string | null = null;
+  private readonly fortPulseUntilMap = new Map<string, number>();
+  private readonly highlightedFortIdsScratch = new Set<string>();
   private inspectedEnemySquadId: string | null = null;
   private readonly customControlGroups = new Map<number, string[]>();
   private attackMoveMode = false;
@@ -321,6 +333,8 @@ class SarhuBattleApp {
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = getAssetTextures(maxAniso);
     this.env = SCENARIO_ENV_BUILDERS[this.scenario](this.scene, this.textures);
+    this.fortVisuals = createFortificationVisuals(this.scenario);
+    this.scene.add(this.fortVisuals.group);
     this.armyRenderer = new InstancedArmyRenderer(this.textures);
     this.scene.add(this.armyRenderer.group);
 
@@ -511,6 +525,25 @@ class SarhuBattleApp {
         this.finaleCinematicTimer = 0;
         this.refreshHudNow();
       },
+      onSelectFort: (fortId, focusCamera = false) => {
+        this.sound.unlock();
+        this.selectedFortId = fortId;
+        if (focusCamera) {
+          const fort = getFortificationsForScenario(this.scenario).find((f) => f.id === fortId);
+          if (fort) {
+            this.cameraCtrl.focusWorld(
+              fort.center.x,
+              fort.center.z,
+              getScenarioConfig(this.scenario).cameraBounds,
+              Math.min(this.cameraCtrl.dist, 72),
+            );
+          }
+        }
+        this.refreshHudNow();
+      },
+      onGarrisonFort: (fortId) => {
+        this.issueGarrisonFort(fortId);
+      },
     });
 
     this.tutorial = new TutorialController(this.hudRoot, {
@@ -577,6 +610,10 @@ class SarhuBattleApp {
       isFinaleActive: () => this.finaleCinematicTimer > 0,
       isAttackMoveMode: () => this.attackMoveMode,
       findSquadAt: (wx, wz, faction) => this.simClient.findSquadAt(wx, wz, faction),
+      getFortHitTargets: () => this.fortVisuals.hitTargets,
+      findFortAt: (wx, wz, extraRadius = 3.5) =>
+        findFortificationAt(this.scenario, wx, wz, extraRadius),
+      canGarrisonSelected: () => this.canGarrisonSelected(),
 
       onUnlockAudio: () => this.sound.unlock(),
       onStartBriefing: () => this.startBattle('direct'),
@@ -594,6 +631,17 @@ class SarhuBattleApp {
         this.canvas.classList.toggle(
           'cursor-attack',
           Boolean(hasMingSel && hovered && hovered.faction === 'laterjin'),
+        );
+        if (this.simClient.getMetaState().paused) this.renderDirty = true;
+      },
+      onHoverFort: (fortId, canGarrison) => {
+        this.hoverFortId = fortId;
+        const fortDef = fortId
+          ? getFortificationsForScenario(this.scenario).find((f) => f.id === fortId)
+          : null;
+        this.canvas.classList.toggle(
+          'cursor-garrison',
+          Boolean(canGarrison && fortDef && fortDef.faction === 'ming'),
         );
         if (this.simClient.getMetaState().paused) this.renderDirty = true;
       },
@@ -696,6 +744,12 @@ class SarhuBattleApp {
       },
       onRightClickAttack: (enemyTarget) => {
         this.issueRightClickAttackSquad(enemyTarget);
+      },
+      onRightClickFort: (fortId) => {
+        this.issueGarrisonFort(fortId);
+      },
+      onGarrisonKey: () => {
+        this.issueGarrisonFort();
       },
       onRightClickMove: (pt, opts) => {
         if (this.briefingOpen) return;
@@ -897,6 +951,7 @@ class SarhuBattleApp {
     this.bench?.dispose();
     this.simClient.dispose();
     this.sound.dispose();
+    this.fortVisuals.dispose();
     this.env.dispose();
     this.events.clear();
   }
@@ -1108,7 +1163,111 @@ class SarhuBattleApp {
     this.refreshHudNow();
   }
 
+  private canGarrisonSelected(): boolean {
+    const hasFriendlyFort = getFortificationsForScenario(this.scenario).some(
+      (f) => f.faction === 'ming',
+    );
+    if (!hasFriendlyFort) return false;
+    return this.simClient
+      .getMetaState()
+      .squads.some(
+        (s) =>
+          s.selected &&
+          s.faction === 'ming' &&
+          s.isVanguardPlayer &&
+          !s.evacuated &&
+          s.aliveCount > 0 &&
+          !s.isCavalry,
+      );
+  }
+
+  private issueGarrisonFort(targetFortId?: string): void {
+    this.sound.unlock();
+    if (this.briefingOpen) return;
+    if (this.checkSelectedAllRoutedAndNotify()) return;
+
+    const st = this.simClient.getMetaState();
+    const selectedMing = st.squads.filter(
+      (s) =>
+        s.selected &&
+        s.faction === 'ming' &&
+        s.isVanguardPlayer &&
+        !s.evacuated &&
+        s.aliveCount > 0 &&
+        s.orderState !== 'ROUTED',
+    );
+    if (selectedMing.length === 0) {
+      this.sound.playCommandReject();
+      this.hud.showToast('请先左键选中我军步营（弓手/火铳/刀盾/长枪）再下达登墙守垒指令', 'info');
+      return;
+    }
+
+    const infantry = selectedMing.filter((s) => !s.isCavalry);
+    if (infantry.length === 0) {
+      this.sound.playCommandReject();
+      this.hud.showToast('骑营无法登墙，请改选步营弓手、火铳或长枪刀盾营登墙守垒', 'warn');
+      return;
+    }
+
+    const allForts = getFortificationsForScenario(this.scenario);
+    const friendlyForts = allForts.filter((f) => f.faction === 'ming');
+    let fort = targetFortId ? allForts.find((f) => f.id === targetFortId) : undefined;
+    if (fort && fort.faction !== 'ming') {
+      this.sound.playCommandReject();
+      this.hud.showToast('此为敌军木寨，不可直接登墙守垒', 'warn');
+      return;
+    }
+    if (!fort) {
+      if (friendlyForts.length === 0) {
+        this.sound.playCommandReject();
+        this.hud.showToast('当前战场暂无友军营垒可登墙守垒', 'info');
+        return;
+      }
+      const avgX = infantry.reduce((sum, s) => sum + s.centerX, 0) / infantry.length;
+      const avgZ = infantry.reduce((sum, s) => sum + s.centerZ, 0) / infantry.length;
+      const fortStates =
+        (st as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
+      let bestDist = Infinity;
+      for (const candidate of friendlyForts) {
+        const rt = fortStates.find((fs) => fs.id === candidate.id);
+        const breachedPenalty = rt?.gateBreached ? 90 : 0;
+        const d = Math.hypot(candidate.center.x - avgX, candidate.center.z - avgZ) + breachedPenalty;
+        if (d < bestDist) {
+          bestDist = d;
+          fort = candidate;
+        }
+      }
+    }
+    if (!fort) return;
+
+    const clientWithGarrison = this.simClient as ISimulationClient & {
+      issueGarrison?: (fortId?: string) => void;
+    };
+    if (typeof clientWithGarrison.issueGarrison === 'function') {
+      clientWithGarrison.issueGarrison(fort.id);
+    } else {
+      (this.simClient.issueCommand as (cmd: SquadCommand, fortId?: string) => void)(
+        'GARRISON' as SquadCommand,
+        fort.id,
+      );
+    }
+
+    this.selectedFortId = fort.id;
+    this.fortPulseUntilMap.set(fort.id, performance.now() + 1450);
+    const wallTopY = sampleTerrainHeight(fort.center.x, fort.center.z) + fort.wallHeight + 0.18;
+    this.vfx.spawnCommandPulse(fort.center.x, fort.center.z, 'garrison', wallTopY);
+    this.hud.flashFortTarget(fort.id);
+    this.sound.playFormationSwitch('dense');
+    this.hud.showToast(`指令 ${infantry.length} 营登墙守垒【${fort.name}】`, 'good');
+    this.tutorial.notifyAction('tactical_cmd');
+    this.refreshHudNow();
+  }
+
   private executeTacticalCommand(cmd: SquadCommand): void {
+    if ((cmd as string) === 'GARRISON') {
+      this.issueGarrisonFort();
+      return;
+    }
     this.sound.unlock();
     if (cmd === 'WITHDRAW' && !getScenarioConfig(this.scenario).allowWithdraw) return;
     if (this.checkSelectedAllRoutedAndNotify()) return;
@@ -1217,6 +1376,9 @@ class SarhuBattleApp {
     this.hud.setTutorialActiveState(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.hoverFortId = null;
+    this.selectedFortId = null;
+    this.fortPulseUntilMap.clear();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1232,8 +1394,12 @@ class SarhuBattleApp {
     this.simClient.reset(tierToScaleRatio(this.tier), nextScenario);
     if (prevScenario !== nextScenario) {
       this.env.dispose();
+      this.fortVisuals.dispose();
+      this.scene.remove(this.fortVisuals.group);
       this.scenario = nextScenario;
       this.env = SCENARIO_ENV_BUILDERS[nextScenario](this.scene, this.textures);
+      this.fortVisuals = createFortificationVisuals(nextScenario);
+      this.scene.add(this.fortVisuals.group);
       this.events.emit('scenario:changed', { from: prevScenario, to: nextScenario });
     }
 
@@ -1463,6 +1629,9 @@ class SarhuBattleApp {
     this.hud.showBriefing(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.hoverFortId = null;
+    this.selectedFortId = null;
+    this.fortPulseUntilMap.clear();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1595,6 +1764,9 @@ class SarhuBattleApp {
     this.hud.showBriefing(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.hoverFortId = null;
+    this.selectedFortId = null;
+    this.fortPulseUntilMap.clear();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1647,6 +1819,33 @@ class SarhuBattleApp {
     substepEvents?: BattleEvent[],
   ): void {
     this.env.update(state.timeSec);
+    const fortStates =
+      (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
+    const nowMs = performance.now();
+    this.highlightedFortIdsScratch.clear();
+    if (this.selectedFortId) {
+      this.highlightedFortIdsScratch.add(this.selectedFortId);
+    }
+    for (let i = 0; i < state.squads.length; i++) {
+      const sq = state.squads[i];
+      const gf = (sq as { garrisonFortId?: string | null }).garrisonFortId;
+      if (sq.selected && sq.faction === 'ming' && gf) {
+        this.highlightedFortIdsScratch.add(gf);
+      }
+    }
+    for (const [fId, untilMs] of this.fortPulseUntilMap.entries()) {
+      if (nowMs < untilMs) {
+        this.highlightedFortIdsScratch.add(fId);
+      } else {
+        this.fortPulseUntilMap.delete(fId);
+      }
+    }
+    this.fortVisuals.update(
+      fortStates,
+      this.hoverFortId,
+      this.highlightedFortIdsScratch,
+      state.timeSec,
+    );
     this.env.setCaptureState?.(
       state.trainingCampCapture,
       state.outcome === 'TRAINING_VICTORY',
@@ -1736,6 +1935,8 @@ class SarhuBattleApp {
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
         hoveredSquadId: this.hoveredSquadId,
+        hoveredFortId: this.hoverFortId,
+        selectedFortId: this.selectedFortId,
         attackMoveMode: this.attackMoveMode,
         lockFormationMode: this.lockFormationMode,
         worldBannersHidden: this.worldBannersHidden,
@@ -1768,6 +1969,8 @@ class SarhuBattleApp {
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
         hoveredSquadId: this.hoveredSquadId,
+        hoveredFortId: this.hoverFortId,
+        selectedFortId: this.selectedFortId,
         attackMoveMode: this.attackMoveMode,
         lockFormationMode: this.lockFormationMode,
         worldBannersHidden: this.worldBannersHidden,

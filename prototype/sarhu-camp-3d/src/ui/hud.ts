@@ -23,12 +23,19 @@ import {
   type UnitType,
 } from '../shared/contracts';
 import { OUTCOME_COPY, UNIT_LORE_LABELS } from '../shared/dispatches';
+import {
+  getFortificationsForScenario,
+  type FortificationKind,
+  type FortificationRuntimeState,
+} from '../shared/fortifications';
 
 export interface HudCallbacks {
   onSelectSquad: (squadId: string, additive: boolean, focusCamera?: boolean) => void;
   onSelectSameType: (unitType: UnitType) => void;
   onSelectAllVanguard: () => void;
   onCommand: (cmd: SquadCommand) => void;
+  onSelectFort?: (fortId: string, focusCamera?: boolean) => void;
+  onGarrisonFort?: (fortId: string) => void;
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
   onToggleAttackMoveMode: () => void;
@@ -63,10 +70,26 @@ export interface HudPerfInfo {
   inspectedEnemy?: SquadSnapshot | null;
   finaleActive?: boolean;
   hoveredSquadId?: string | null;
+  hoveredFortId?: string | null;
+  selectedFortId?: string | null;
   attackMoveMode?: boolean;
   lockFormationMode?: boolean;
   worldBannersHidden?: boolean;
 }
+
+const TF_MAP = TACTICAL_FLAG as Record<string, number>;
+const TF_ON_RAMPART = TF_MAP.ON_RAMPART ?? 1 << 10;
+const TF_FORT_COVER = TF_MAP.FORT_COVER ?? 1 << 11;
+const TF_GATE_SYNERGY = TF_MAP.GATE_SYNERGY ?? 1 << 12;
+const TF_FORD_VULNERABLE = TF_MAP.FORD_VULNERABLE ?? 1 << 13;
+const TF_FOREST_COVER = TF_MAP.FOREST_COVER ?? 1 << 14;
+
+const FORT_KIND_LABEL: Record<FortificationKind, string> = {
+  earth_palisade: '土垣',
+  watchtower: '敌台',
+  earthwork_redoubt: '护垒',
+  gatehouse: '关门',
+};
 
 const ORDER_TEXT: Record<OrderState, string> = {
   STEADY: '阵脚稳固',
@@ -75,8 +98,9 @@ const ORDER_TEXT: Record<OrderState, string> = {
   ROUTED: '溃散奔走',
 };
 
-const COMMAND_TEXT: Record<SquadCommand, string> = {
+const COMMAND_TEXT: Record<string, string> = {
   HOLD_FORMATION: '守阵',
+  GARRISON: '登墙守垒',
   MOVE: '行军',
   ATTACK: '集火',
   CHARGE: '冲锋',
@@ -121,7 +145,7 @@ function getStageLabel(state: HudSimulationState): string {
 }
 
 function unitEmblemSvg(unitType: UnitType): string {
-  switch (unitType) {
+  switch (unitType as string) {
     case 'ming_spearman':
       return `<svg viewBox="0 0 28 28" aria-hidden="true">
         <path d="M14 2 L16.8 9 L14 11 L11.2 9 Z" fill="currentColor"/>
@@ -139,6 +163,13 @@ function unitEmblemSvg(unitType: UnitType): string {
         <path d="M4 17 L18 11 L24 8.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
         <path d="M4 17 L6.5 22 L10 18.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
         <circle cx="24.5" cy="8" r="2.2" fill="currentColor" opacity="0.75"/>
+      </svg>`;
+    case 'ming_archer':
+      return `<svg viewBox="0 0 28 28" aria-hidden="true">
+        <path d="M17 4 C9 9 9 19 17 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="17" y1="4.5" x2="17" y2="23.5" stroke="currentColor" stroke-width="1.2" opacity="0.75"/>
+        <line x1="7" y1="14" x2="24" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path d="M20 11 L25 14 L20 17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
       </svg>`;
     case 'ming_cavalry':
       return `<svg viewBox="0 0 28 28" aria-hidden="true">
@@ -159,6 +190,7 @@ function unitEmblemSvg(unitType: UnitType): string {
         <rect x="11" y="13" width="6" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/>
       </svg>`;
     case 'laterjin_cavalry':
+    default:
       return `<svg viewBox="0 0 28 28" aria-hidden="true">
         <path d="M15 4 C8 8 8 16 14 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
         <path d="M6 23 L11 16 L18 15 L23 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -167,12 +199,17 @@ function unitEmblemSvg(unitType: UnitType): string {
   }
 }
 
-function cmdIconSvg(cmd: SquadCommand): string {
+function cmdIconSvg(cmd: string): string {
   switch (cmd) {
     case 'HOLD_FORMATION':
       return `<svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M5 4 H19 V12 C19 16.5 12 20 12 20 C12 20 5 16.5 5 12 Z" fill="none" stroke="currentColor" stroke-width="1.8"/>
         <line x1="12" y1="6" x2="12" y2="17" stroke="currentColor" stroke-width="1.6"/>
+      </svg>`;
+    case 'GARRISON':
+      return `<svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 20 V11 H8 V14 H10 V11 H14 V14 H16 V11 H20 V20 Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M12 3 V10 M9 6 L12 3 L15 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>`;
     case 'CHARGE':
       return `<svg viewBox="0 0 24 24" aria-hidden="true">
@@ -199,6 +236,8 @@ function cmdIconSvg(cmd: SquadCommand): string {
         <path d="M19 6 V11 C19 14 16 15 12 15 H6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         <path d="M10 11 L5 15 L10 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>`;
+    default:
+      return '';
   }
 }
 
@@ -248,8 +287,23 @@ interface WorldBannerNode {
   lastVisible: boolean;
 }
 
+interface FortBannerNode {
+  el: HTMLButtonElement;
+  fortId: string;
+  hpFillEl: HTMLElement;
+  gateEl: HTMLElement;
+  garrisonEl: HTMLElement;
+  downX: number;
+  downY: number;
+  wasDragged: boolean;
+  lastSummary: string;
+  lastPx: number;
+  lastPy: number;
+  lastVisible: boolean;
+}
+
 interface BannerLayoutSlot {
-  node: WorldBannerNode;
+  node: { lastPx: number; lastPy: number; el: HTMLElement };
   px: number;
   py: number;
 }
@@ -320,7 +374,7 @@ export class HudController {
   private readonly elOutcomeOverlay: HTMLElement;
   private readonly elOutcomeModal: HTMLElement;
   private readonly cmdButtons: Record<
-    'HOLD_FORMATION' | 'CHARGE' | 'ATTACK' | 'STOP' | 'WITHDRAW',
+    'HOLD_FORMATION' | 'GARRISON' | 'CHARGE' | 'ATTACK' | 'STOP' | 'WITHDRAW',
     HTMLButtonElement
   >;
   private readonly shapeButtons: Record<FormationShape, HTMLButtonElement>;
@@ -331,8 +385,11 @@ export class HudController {
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
   private readonly worldBannerEls = new Map<string, WorldBannerNode>();
+  private readonly fortBannerEls = new Map<string, FortBannerNode>();
   private readonly attackFlashTimers = new Map<string, number>();
+  private readonly fortFlashTimers = new Map<string, number>();
   private readonly activeBannerIdsScratch = new Set<string>();
+  private readonly activeFortIdsScratch = new Set<string>();
   private readonly bannerLayoutScratch: BannerLayoutSlot[] = [];
   private renderedReportIds = new Set<string>();
   private reportToastTimer: number | null = null;
@@ -386,7 +443,7 @@ export class HudController {
 
         <div class="topbar-controls">
           <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛先锋 [F]">先锋F</button>
-          <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [G]">河口G</button>
+          <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]">河口</button>
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋九队 [Ctrl+A]">全选</button>
           <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
@@ -464,6 +521,12 @@ export class HudController {
             <span class="cmd-label">守阵拒骑</span>
             <span class="cmd-subkey">拒骑·叠盾·稳阵</span>
           </button>
+          <button type="button" class="cmd-btn garrison-cmd" data-cmd="GARRISON" title="指令所选弓手/火铳登墙俯射，长枪/刀盾护门协同（自动择近友军营垒）[G]">
+            <span class="cmd-hotkey">G</span>
+            <span class="cmd-icon">${cmdIconSvg('GARRISON')}</span>
+            <span class="cmd-label">登墙守垒</span>
+            <span class="cmd-subkey">弓铳登墙·步营护门</span>
+          </button>
           <button type="button" class="cmd-btn charge-cmd" data-cmd="CHARGE">
             <span class="cmd-hotkey">C</span>
             <span class="cmd-icon">${cmdIconSvg('CHARGE')}</span>
@@ -490,7 +553,7 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点兵/双击同类/框选 · 右键空地行军/拖曳拉阵 · 右键敌阵进攻 · Shift路标 · L锁阵 · M推进 · Z变阵 · Space暂停
+          左键点兵/框选 · 右键营垒/G登墙守垒 · 右键空地行军/拉阵 · 右键敌阵进攻 · L锁阵 · M推进 · Z变阵 · Space暂停
         </div>
       </nav>
 
@@ -570,8 +633,8 @@ export class HudController {
               <h3 class="mode-card-title">萨尔浒 · 浑河西路血战</h3>
               <div class="mode-card-meta">东半岛先锋九营（千人 1200 档）vs 后金八旗精骑主导四波次合围</div>
               <ul class="briefing-points mode-card-points">
-                <li><strong>四层步骑协同</strong>：盾屏挡箭、长枪 2.35× 拒马、鸟铳三段击、两翼游骑护肩。</li>
-                <li><strong>先行军遇袭【玩法改编】</strong>：开局前列推进、后继跟进，再遭东坡前哨突袭；吉林崖仅为远方战报。</li>
+                <li><strong>明军五营协同</strong>：藤牌遮矢、长枪 2.35× 拒马、火绳鸟铳三段击、<strong>步营弓手</strong>高抛越墙弧射、游骑护肩。</li>
+                <li><strong>营垒与地形 Plus 协同</strong>：弓铳按 <strong>G</strong> 或右键营垒<strong>登墙俯射</strong>（女墙减伤 55%），兼有守门、高地、半渡与林木克制。</li>
                 <li><strong>双线破局抉择</strong>：坚守破围立功，或按 <strong>R 键西渡抚顺关</strong>保存残部。</li>
               </ul>
               <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
@@ -659,6 +722,7 @@ export class HudController {
 
     this.cmdButtons = {
       HOLD_FORMATION: this.q<HTMLButtonElement>('[data-cmd="HOLD_FORMATION"]'),
+      GARRISON: this.q<HTMLButtonElement>('[data-cmd="GARRISON"]'),
       CHARGE: this.q<HTMLButtonElement>('[data-cmd="CHARGE"]'),
       ATTACK: this.q<HTMLButtonElement>('[data-cmd="ATTACK"]'),
       STOP: this.q<HTMLButtonElement>('[data-cmd="STOP"]'),
@@ -992,7 +1056,9 @@ export class HudController {
     this.elFinaleBanner.addEventListener('click', () => this.callbacks.onSkipFinale());
 
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
-      this.cmdButtons[cmd].addEventListener('click', () => this.callbacks.onCommand(cmd));
+      this.cmdButtons[cmd].addEventListener('click', () =>
+        this.callbacks.onCommand(cmd as SquadCommand),
+      );
     });
 
     (Object.keys(this.shapeButtons) as FormationShape[]).forEach((shape) => {
@@ -1163,6 +1229,23 @@ export class HudController {
     this.attackFlashTimers.set(squadId, timerId);
   }
 
+  public flashFortTarget(fortId: string): void {
+    const node = this.fortBannerEls.get(fortId);
+    if (!node) return;
+    const prevTimer = this.fortFlashTimers.get(fortId);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+    }
+    node.el.classList.remove('fort-garrison-ordered');
+    void node.el.offsetWidth;
+    node.el.classList.add('fort-garrison-ordered');
+    const timerId = window.setTimeout(() => {
+      node.el.classList.remove('fort-garrison-ordered');
+      this.fortFlashTimers.delete(fortId);
+    }, 850);
+    this.fortFlashTimers.set(fortId, timerId);
+  }
+
   public showBriefing(visible: boolean): void {
     this.showModeSelect(visible, false);
   }
@@ -1192,10 +1275,10 @@ export class HudController {
 
     this.elFocusVanguardBtn.textContent = isTraining ? '我军F' : '先锋F';
     this.elFocusVanguardBtn.title = isTraining ? '定位西侧我军方阵 [F]' : '定位东半岛先锋 [F]';
-    this.elFocusFordsBtn.textContent = isTraining ? '敌寨G' : '河口G';
+    this.elFocusFordsBtn.textContent = isTraining ? '敌寨' : '河口';
     this.elFocusFordsBtn.title = isTraining
-      ? '定位东侧敌军木寨 [G]'
-      : '定位浑河—苏子河交汇渡口与西岸重炮 [G]';
+      ? '定位东侧敌军木寨 [Alt+G]'
+      : '定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]';
     this.elFocusCampBtn.classList.toggle('hidden', isTraining);
     this.elEnterBattleBtn.classList.toggle('hidden', !cfg.showEnterBattleBtn);
 
@@ -1256,10 +1339,18 @@ export class HudController {
       window.clearTimeout(timerId);
     }
     this.attackFlashTimers.clear();
+    for (const timerId of this.fortFlashTimers.values()) {
+      window.clearTimeout(timerId);
+    }
+    this.fortFlashTimers.clear();
     for (const node of this.worldBannerEls.values()) {
       node.el.remove();
     }
     this.worldBannerEls.clear();
+    for (const node of this.fortBannerEls.values()) {
+      node.el.remove();
+    }
+    this.fortBannerEls.clear();
     const header = this.elSquadRail.querySelector('.rail-header');
     this.elSquadRail.innerHTML = '';
     if (header) this.elSquadRail.appendChild(header);
@@ -1390,35 +1481,48 @@ export class HudController {
   ): string {
     const tags: string[] = [];
     const f = sq.tacticalFlags;
+    if (f & TF_ON_RAMPART) tags.push('<span class="wb-tag synergy">🏯登墙俯射</span>');
+    if (f & TF_FORT_COVER) tags.push('<span class="wb-tag synergy">🧱女墙掩护</span>');
+    if (f & TF_GATE_SYNERGY) tags.push('<span class="wb-tag synergy">⛩守门协同</span>');
+    if (f & TACTICAL_FLAG.HIGH_GROUND) {
+      tags.push('<span class="wb-tag synergy">⛰居高临下</span>');
+    }
+    if ((f & TF_FORD_VULNERABLE) || sq.inFord) {
+      tags.push('<span class="wb-tag warn">🌊半渡受击</span>');
+    }
+    if ((f & TF_FOREST_COVER) || sq.inForest) {
+      tags.push(
+        sq.isCavalry
+          ? '<span class="wb-tag warn">🌲林木阻骑</span>'
+          : '<span class="wb-tag synergy">🌲林木阻骑</span>',
+      );
+    }
     if (f & TACTICAL_FLAG.FLANKED) tags.push('<span class="wb-tag warn">⚠侧背</span>');
     if (f & TACTICAL_FLAG.NIGHT_TORCH) tags.push('<span class="wb-tag warn">🔥举火</span>');
     if (f & TACTICAL_FLAG.WIND_PENALTY) tags.push('<span class="wb-tag warn">💨风沙</span>');
-    if (f & TACTICAL_FLAG.CAV_QUIVER_LOW && tags.length < 2) {
+    if (f & TACTICAL_FLAG.CAV_QUIVER_LOW && tags.length < 3) {
       tags.push('<span class="wb-tag">🏹箭少</span>');
     }
-    if (f & TACTICAL_FLAG.FATIGUED && tags.length < 2) {
+    if (f & TACTICAL_FLAG.FATIGUED && tags.length < 3) {
       tags.push('<span class="wb-tag warn">疲</span>');
     }
-    if (f & TACTICAL_FLAG.BRACED && tags.length < 2) {
+    if (f & TACTICAL_FLAG.BRACED && tags.length < 3) {
       tags.push('<span class="wb-tag">⚔拒马</span>');
     }
-    if (f & TACTICAL_FLAG.SHIELD_SCREEN && tags.length < 2) {
+    if (f & TACTICAL_FLAG.SHIELD_SCREEN && tags.length < 3) {
       tags.push('<span class="wb-tag">🛡盾屏</span>');
     }
-    if (f & TACTICAL_FLAG.WAGON_COVER && tags.length < 2) {
+    if (f & TACTICAL_FLAG.WAGON_COVER && tags.length < 3) {
       tags.push('<span class="wb-tag">🛞车掩</span>');
     }
-    if (f & TACTICAL_FLAG.HIGH_GROUND && tags.length < 2) {
-      tags.push('<span class="wb-tag">⛰高地</span>');
-    }
-    if (f & TACTICAL_FLAG.ATTACK_MOVE && tags.length < 2) {
+    if (f & TACTICAL_FLAG.ATTACK_MOVE && tags.length < 3) {
       tags.push('<span class="wb-tag">推进</span>');
     }
     if (matchupHint) {
       const cls = matchupHint.includes('防') || matchupHint.includes('险') ? 'warn' : 'counter';
       tags.unshift(`<span class="wb-tag ${cls}">${matchupHint}</span>`);
     }
-    return tags.slice(0, 2).join('');
+    return tags.slice(0, 3).join('');
   }
 
   private computeMatchupHint(
@@ -1464,6 +1568,7 @@ export class HudController {
 
     let hasSpear = false;
     let hasMatchlock = false;
+    let hasArcher = false;
     let hasCav = false;
     let hasShield = false;
     for (let i = 0; i < state.squads.length; i++) {
@@ -1471,11 +1576,14 @@ export class HudController {
       if (!s.selected || s.faction !== 'ming' || !s.isVanguardPlayer || s.aliveCount <= 0) continue;
       if (s.unitType === 'ming_spearman') hasSpear = true;
       else if (s.unitType === 'ming_matchlock') hasMatchlock = true;
+      else if ((s.unitType as string) === 'ming_archer') hasArcher = true;
       else if (s.unitType === 'ming_cavalry') hasCav = true;
       else if (s.unitType === 'ming_shield_guard') hasShield = true;
     }
-    const anyMingSel = hasSpear || hasMatchlock || hasCav || hasShield;
+    const anyMingSel = hasSpear || hasMatchlock || hasArcher || hasCav || hasShield;
+    const anyMingInfantrySel = hasSpear || hasMatchlock || hasArcher || hasShield;
     this.root.classList.toggle('has-ming-sel', anyMingSel);
+    this.root.classList.toggle('has-ming-infantry-sel', anyMingInfantrySel);
 
     for (const sq of state.squads) {
       if (sq.evacuated || sq.aliveCount <= 0 || sq.isAmbient) continue;
@@ -1490,7 +1598,7 @@ export class HudController {
         el.className = `world-banner ${role}`;
         el.dataset.squadId = sq.id;
         el.dataset.role = role;
-        const lore = UNIT_LORE_LABELS[sq.unitType];
+        const lore = UNIT_LORE_LABELS[sq.unitType] ?? { shortName: '步营弓手' };
         el.innerHTML = `
           <div class="wb-top">
             <span class="wb-name"><span class="wb-dot"></span>${lore.shortName}</span>
@@ -1606,19 +1714,21 @@ export class HudController {
       const isInspected = perfInfo.inspectedEnemy?.id === sq.id;
       const isHovered = perfInfo.hoveredSquadId === sq.id;
       const isRouted = sq.orderState === 'ROUTED';
-      const stateText = isRouted
+        const stateText = isRouted
         ? '溃散'
-        : sq.inFord
-          ? '涉渡'
-          : sq.faction === 'ming' && !sq.isVanguardPlayer
-            ? '友军'
-            : COMMAND_TEXT[sq.command];
+        : (sq.tacticalFlags & TF_ON_RAMPART)
+          ? '登墙守垒'
+          : sq.inFord
+            ? '涉渡'
+            : sq.faction === 'ming' && !sq.isVanguardPlayer
+              ? '友军'
+              : (COMMAND_TEXT[sq.command] ?? '待命');
       const matchupHint =
         actualRole === 'jin' && anyMingSel && (isHovered || isInspected)
           ? this.computeMatchupHint(sq, hasSpear, hasMatchlock, hasCav, hasShield)
           : '';
       const isAttackHover = actualRole === 'jin' && anyMingSel && isHovered;
-      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isAttackHover ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${matchupHint}`;
+      const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isAttackHover ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${sq.inFord ? 1 : 0}|${sq.inForest ? 1 : 0}|${matchupHint}`;
       if (summary !== node.lastSummary) {
         node.lastSummary = summary;
         node.countEl.textContent = `${sq.aliveCount}`;
@@ -1638,6 +1748,139 @@ export class HudController {
             : actualRole === 'ming'
               ? `左键选中【${sq.name}】· 双击全选同类`
               : sq.name;
+      }
+    }
+
+    // 世界空间营垒悬浮旗牌（名称、城门耐久条、登墙人数、可左/右键点击目标）
+    const activeFortIds = this.activeFortIdsScratch;
+    activeFortIds.clear();
+    const forts = getFortificationsForScenario(state.scenario);
+    const fortStates =
+      (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
+
+    for (let i = 0; i < forts.length; i++) {
+      const fort = forts[i];
+      activeFortIds.add(fort.id);
+      const rt = fortStates.find((fs) => fs.id === fort.id);
+      const maxHp = rt?.maxHp ?? fort.maxHp;
+      const hp = rt?.hp ?? fort.maxHp;
+      const hpPct = Math.max(0, Math.min(100, Math.round((hp / Math.max(1, maxHp)) * 100)));
+      const breached = rt?.gateBreached ?? false;
+      const garrisonCount = rt?.garrisonUnitCount ?? 0;
+
+      let fNode = this.fortBannerEls.get(fort.id);
+      if (!fNode) {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'world-banner fort';
+        el.dataset.fortId = fort.id;
+        el.dataset.role = 'fort';
+        el.innerHTML = `
+          <div class="wb-top">
+            <span class="wb-name"><span class="wb-fort-kind">${FORT_KIND_LABEL[fort.kind]}</span>${fort.name}</span>
+          </div>
+          <div class="wb-bars">
+            <div class="wb-bar-track"><div class="wb-fort-hp-fill"></div></div>
+          </div>
+          <div class="wb-fort-meta">
+            <span class="wb-fort-gate"></span>
+            <span class="wb-fort-garrison"></span>
+          </div>
+        `;
+        const createdFort: FortBannerNode = {
+          el,
+          fortId: fort.id,
+          hpFillEl: el.querySelector('.wb-fort-hp-fill') as HTMLElement,
+          gateEl: el.querySelector('.wb-fort-gate') as HTMLElement,
+          garrisonEl: el.querySelector('.wb-fort-garrison') as HTMLElement,
+          downX: 0,
+          downY: 0,
+          wasDragged: false,
+          lastSummary: '',
+          lastPx: Number.NaN,
+          lastPy: Number.NaN,
+          lastVisible: true,
+        };
+        el.addEventListener('pointerdown', (ev) => {
+          createdFort.downX = ev.clientX;
+          createdFort.downY = ev.clientY;
+          createdFort.wasDragged = false;
+        });
+        el.addEventListener('pointerup', (ev) => {
+          createdFort.wasDragged =
+            Math.hypot(ev.clientX - createdFort.downX, ev.clientY - createdFort.downY) > 10;
+        });
+        el.addEventListener('click', (ev) => {
+          if (createdFort.wasDragged) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onSelectFort?.(fort.id, false);
+        });
+        el.addEventListener('dblclick', (ev) => {
+          if (createdFort.wasDragged) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onSelectFort?.(fort.id, true);
+        });
+        el.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!ev.isTrusted) {
+            this.callbacks.onGarrisonFort?.(fort.id);
+          }
+        });
+        fNode = createdFort;
+        this.fortBannerEls.set(fort.id, fNode);
+        this.elWorldBanners.appendChild(el);
+      }
+
+      const wy = sampleTerrainHeight(fort.center.x, fort.center.z) + fort.wallHeight + 2.8;
+      this.tmpProj.set(fort.center.x, wy, fort.center.z).project(camera);
+      const nx = this.tmpProj.x * 0.5 + 0.5;
+      const ny = -this.tmpProj.y * 0.5 + 0.5;
+      if (
+        this.tmpProj.z < -1 ||
+        this.tmpProj.z > 1 ||
+        nx < -0.05 ||
+        nx > 1.05 ||
+        ny < -0.02 ||
+        ny > 1.05
+      ) {
+        if (fNode.lastVisible) {
+          fNode.lastVisible = false;
+          fNode.el.style.display = 'none';
+        }
+        continue;
+      }
+
+      if (!fNode.lastVisible) {
+        fNode.lastVisible = true;
+        fNode.el.style.display = '';
+      }
+      const px = Math.round(nx * vw);
+      const py = Math.max(88, Math.round(ny * vh));
+      this.bannerLayoutScratch.push({ node: fNode, px, py });
+
+      const isHovered = perfInfo.hoveredFortId === fort.id;
+      const isSelected = perfInfo.selectedFortId === fort.id;
+      const garrisonHover = anyMingInfantrySel && isHovered && fort.faction === 'ming';
+      const gateText = breached ? '城门已破' : `城门完整 ${hpPct}%`;
+      const garrisonText = garrisonCount > 0 ? `登墙 ${garrisonCount} 人` : '可登墙守垒';
+      const summary = `${hpPct}|${breached ? 1 : 0}|${garrisonCount}|${isHovered ? 1 : 0}|${isSelected ? 1 : 0}|${garrisonHover ? 1 : 0}`;
+      if (summary !== fNode.lastSummary) {
+        fNode.lastSummary = summary;
+        fNode.hpFillEl.style.width = `${hpPct}%`;
+        fNode.gateEl.textContent = gateText;
+        fNode.garrisonEl.textContent = garrisonText;
+        fNode.el.classList.toggle('breached', breached);
+        fNode.el.classList.toggle('hovered', isHovered);
+        fNode.el.classList.toggle('selected', isSelected);
+        fNode.el.classList.toggle('fort-garrison-hover', garrisonHover);
+        fNode.el.classList.toggle('garrisoned', garrisonCount > 0);
+        fNode.el.title =
+          fort.faction === 'ming' && anyMingInfantrySel
+            ? `右键【${fort.name}】指令步营登墙守垒 · 左键聚焦`
+            : `${fort.name}（${fort.description}）`;
       }
     }
 
@@ -1663,6 +1906,12 @@ export class HudController {
       if (!activeIds.has(id) && node.lastVisible) {
         node.lastVisible = false;
         node.el.style.display = 'none';
+      }
+    }
+    for (const [id, fNode] of this.fortBannerEls.entries()) {
+      if (!activeFortIds.has(id) && fNode.lastVisible) {
+        fNode.lastVisible = false;
+        fNode.el.style.display = 'none';
       }
     }
   }
@@ -1741,7 +1990,13 @@ export class HudController {
 
     const isEnemyPreview = selected.length === 0 && inspectedEnemy !== null;
     const primary = primaryList[0];
-    const lore = UNIT_LORE_LABELS[primary.unitType];
+    const lore = UNIT_LORE_LABELS[primary.unitType] ?? {
+      name: '明军步营 · 弓手（笠盔角弓）',
+      shortName: '步营弓手',
+      role: '高抛越墙弧射，不受狂风沙尘减益，善登土垣敌台俯射压制。',
+      evidenceTag: '【辽东步营建制】',
+      note: '',
+    };
     const totalAlive = primaryList.reduce((sum, s) => sum + s.aliveCount, 0);
     const totalInit = primaryList.reduce((sum, s) => sum + s.initialCount, 0);
     const avgMorale = Math.round(
@@ -1774,26 +2029,80 @@ export class HudController {
     const showReload = primary.unitType === 'ming_matchlock';
     const reloadPct = Math.round(primary.volleyReady * 100);
     const showQuiver =
-      primary.unitType === 'laterjin_archer' || primary.unitType === 'laterjin_cavalry';
+      primary.unitType === 'laterjin_archer' ||
+      primary.unitType === 'laterjin_cavalry' ||
+      (primary.unitType as string) === 'ming_archer';
     const quiverPct = Math.round(primary.quiverRatio * 100);
 
     const statusTags: string[] = [];
     if (isEnemyPreview) {
       statusTags.push('敌情只读');
     } else if (primaryList.length === 1) {
-      statusTags.push(COMMAND_TEXT[primary.command]);
+      statusTags.push(COMMAND_TEXT[primary.command] ?? '待命');
       statusTags.push(SHAPE_LABEL[primary.formationShape]);
     }
-    if (primary.inFord) statusTags.push('涉渡浅滩');
     if (primary.isCavalry) statusTags.push('无铠战骑');
     const f = primary.tacticalFlags;
     if (f & TACTICAL_FLAG.BRACED) statusTags.push('拒马就绪');
     if (f & TACTICAL_FLAG.SHIELD_SCREEN) statusTags.push('盾屏掩护');
-    if (f & TACTICAL_FLAG.HIGH_GROUND) statusTags.push('高地增益');
     if (f & TACTICAL_FLAG.WAGON_COVER) statusTags.push('重车掩体');
     if (f & TACTICAL_FLAG.FLANKED) statusTags.push('侧背受敌');
-    if (f & TACTICAL_FLAG.WIND_PENALTY) statusTags.push('狂风-32%');
+    if (f & TACTICAL_FLAG.WIND_PENALTY) statusTags.push('狂风降效');
     if (f & TACTICAL_FLAG.NIGHT_TORCH) statusTags.push('举火暴露');
+
+    // Plus 兵种 × 营垒 × 地形协同胶囊（选中面板显性展示）
+    const synergyPills: Array<{ label: string; tone: 'good' | 'warn'; tip: string }> = [];
+    if (f & TF_ON_RAMPART) {
+      synergyPills.push({
+        label: '登墙俯射',
+        tone: 'good',
+        tip: '登墙射程 +28%（敌台 +38%）、伤害 +20%、免骑兵正面践踏',
+      });
+    }
+    if (f & TF_FORT_COVER) {
+      synergyPills.push({
+        label: '女墙掩护',
+        tone: 'good',
+        tip: '墙上依托女墙垛口，正面来袭远程伤害 -55%',
+      });
+    }
+    if (f & TF_GATE_SYNERGY) {
+      synergyPills.push({
+        label: '守门协同',
+        tone: 'good',
+        tip: '城门未破16m内步营士气与抗冲 +20%，墙上集火攻门敌军 +15%',
+      });
+    }
+    if (f & TACTICAL_FLAG.HIGH_GROUND) {
+      synergyPills.push({
+        label: '居高临下',
+        tone: 'good',
+        tip: '高差≥3.5m：射程 +22%、俯冲近战伤害 +25%',
+      });
+    }
+    if ((f & TF_FORD_VULNERABLE) || primary.inFord) {
+      synergyPills.push({
+        label: '半渡受击',
+        tone: 'warn',
+        tip: '浅滩涉渡受远程伤害 +25%，骑兵与火铳效力大减',
+      });
+    }
+    if ((f & TF_FOREST_COVER) || primary.inForest) {
+      synergyPills.push({
+        label: '林木阻骑',
+        tone: primary.isCavalry ? 'warn' : 'good',
+        tip: '林木遮蔽步弓受射伤 -30%；骑兵移速 -28%、冲锋威力 -40%',
+      });
+    }
+    const synergyHtml =
+      synergyPills.length > 0
+        ? `<div class="sel-synergy-row">${synergyPills
+            .map(
+              (p) =>
+                `<span class="syn-pill ${p.tone}" title="${p.tip}">${p.label}</span>`,
+            )
+            .join('')}</div>`
+        : '';
 
     const enemyPeekHtml =
       !isEnemyPreview && inspectedEnemy
@@ -1826,6 +2135,7 @@ export class HudController {
             <span class="sel-layer-tag">${lore.evidenceTag}</span>
             ${statusTags.slice(0, 4).map((t) => `<span class="ford-badge">${t}</span>`).join('')}
           </div>
+          ${synergyHtml}
         </div>
       </div>
 
@@ -1876,7 +2186,7 @@ export class HudController {
           ? `
         <div class="reload-section">
           <div class="reload-head">
-            <span>八旗箭囊余量</span>
+            <span>${(primary.unitType as string) === 'ming_archer' ? '步营箭囊余量' : '八旗箭囊余量'}</span>
             <span>${quiverPct}%</span>
           </div>
           <div class="reload-track">
@@ -1916,11 +2226,20 @@ export class HudController {
         ? selectedMing[0].formationShape
         : null;
 
+    const hasFriendlyFort = getFortificationsForScenario(scenario).some(
+      (f) => f.faction === 'ming',
+    );
+    const hasInfantry = selectedMing.some((s) => !s.isCavalry);
+
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
       const btn = this.cmdButtons[cmd];
       const disabledInScenario = cmd === 'WITHDRAW' && scenario === 'training';
-      btn.disabled = !hasSelection || disabledInScenario;
-      btn.classList.toggle('active', hasSelection && !disabledInScenario && activeCmd === cmd);
+      const disabledGarrison = cmd === 'GARRISON' && (!hasInfantry || !hasFriendlyFort);
+      btn.disabled = !hasSelection || disabledInScenario || disabledGarrison;
+      btn.classList.toggle(
+        'active',
+        hasSelection && !disabledInScenario && !disabledGarrison && (activeCmd as string) === cmd,
+      );
     });
 
     (Object.keys(this.shapeButtons) as FormationShape[]).forEach((shape) => {
@@ -2051,6 +2370,35 @@ export class HudController {
       ctx.beginPath();
       ctx.arc(campP.x, campP.y, 12, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 营垒与敌台实时态势叠加
+    const miniForts = getFortificationsForScenario(state.scenario);
+    const miniFortStates =
+      (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
+    for (const fort of miniForts) {
+      const fp = worldToMinimapPx(fort.center.x, fort.center.z, size, mapHalf);
+      const rt = miniFortStates.find((fs) => fs.id === fort.id);
+      const breached = rt?.gateBreached ?? false;
+      const garrisoned = (rt?.garrisonUnitCount ?? 0) > 0;
+      ctx.save();
+      ctx.translate(fp.x, fp.y);
+      ctx.rotate(-fort.facing);
+      ctx.fillStyle = breached
+        ? 'rgba(186, 54, 42, 0.85)'
+        : garrisoned
+          ? '#4fc76c'
+          : '#d6a44b';
+      ctx.strokeStyle = '#2d1e12';
+      ctx.lineWidth = 1;
+      if (fort.kind === 'watchtower') {
+        ctx.fillRect(-3.5, -3.5, 7, 7);
+        ctx.strokeRect(-3.5, -3.5, 7, 7);
+      } else {
+        ctx.fillRect(-6, -2.5, 12, 5);
+        ctx.strokeRect(-6, -2.5, 12, 5);
+      }
+      ctx.restore();
     }
 
     for (const sq of state.squads) {
