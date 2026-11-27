@@ -66,6 +66,8 @@ export interface SimWorkerFrameResponse {
   type: 'FRAME';
   epoch: number;
   simMs: number;
+  isCommandAck?: boolean;
+  isReset?: boolean;
   meta: Omit<SimulationState, 'soldiers'>;
   events: BattleEvent[];
   count: number;
@@ -94,7 +96,12 @@ function acquireBuffer(): SoldierRenderBuffer {
   return createSoldierRenderBuffer(defaultBufCapacity);
 }
 
-function sendFrame(simMs: number, events: BattleEvent[]): void {
+function sendFrame(
+  simMs: number,
+  events: BattleEvent[],
+  isCommandAck = false,
+  isReset = false,
+): void {
   if (!sim) return;
   const buf = acquireBuffer();
   sim.packRenderBuffer(buf);
@@ -103,6 +110,8 @@ function sendFrame(simMs: number, events: BattleEvent[]): void {
     type: 'FRAME',
     epoch: currentEpoch,
     simMs,
+    isCommandAck,
+    isReset,
     meta,
     events,
     count: buf.count,
@@ -152,7 +161,7 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
     if (msg.defaultSelected && msg.defaultSelected.length > 0) {
       sim.selectSquads(msg.defaultSelected, false);
     }
-    sendFrame(0, []);
+    sendFrame(0, [], false, true);
     return;
   }
 
@@ -172,12 +181,13 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
       if (sim.getOutcome() !== 'ONGOING') break;
     }
     const simMs = performance.now() - t0;
-    sendFrame(simMs, collectedEvents);
+    sendFrame(simMs, collectedEvents, false, false);
     return;
   }
 
   if (msg.type === 'CMD') {
     const a = msg.action;
+    let isReset = false;
     switch (a.kind) {
       case 'selectSquads':
         sim.selectSquads(a.ids, a.additive);
@@ -223,6 +233,7 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         sim.togglePause();
         break;
       case 'reset':
+        isReset = true;
         currentEpoch = msg.epoch;
         defaultBufCapacity = a.scaleRatio >= 2.5 ? 8192 : 2600;
         spareBuffers.length = 0;
@@ -234,6 +245,7 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         }
         break;
     }
-    sendFrame(0, []);
+    const cmdEvents = isReset ? [] : sim.drainFrameEvents();
+    sendFrame(0, cmdEvents, !isReset, isReset);
   }
 };

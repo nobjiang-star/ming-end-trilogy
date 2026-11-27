@@ -601,7 +601,16 @@ export class RtsInputController {
         }
       }
 
-      // 2. 右键点击 3D 友军营垒网格（土垣、敌台、护滩垒）直接登墙守垒
+      // 2. 3D 战场右键敌军军阵（优先于营垒大范围拾取盒，确保攻打垒前敌军不误触登墙）
+      const enemyTarget =
+        (pt ? this.findSquadNear(pt.x, pt.z, 'laterjin') : null) ??
+        (startWorld ? this.findSquadNear(startWorld.x, startWorld.z, 'laterjin') : null);
+      if (enemyTarget) {
+        this.cb.onRightClickAttack(enemyTarget);
+        return;
+      }
+
+      // 3. 右键点击 3D 友军营垒网格（土垣、敌台、护滩垒）直接登墙守垒
       const canGarrison = this.cb.canGarrisonSelected?.() ?? false;
       if (canGarrison) {
         const fortMeshId = this.pickFortMeshAt(ev.clientX, ev.clientY);
@@ -609,15 +618,6 @@ export class RtsInputController {
           this.cb.onRightClickFort?.(fortMeshId);
           return;
         }
-      }
-
-      // 3. 3D 战场右键敌军军阵（宽容大方阵半径 + 微抖起点兜底）
-      const enemyTarget =
-        (pt ? this.findSquadNear(pt.x, pt.z, 'laterjin') : null) ??
-        (startWorld ? this.findSquadNear(startWorld.x, startWorld.z, 'laterjin') : null);
-      if (enemyTarget) {
-        this.cb.onRightClickAttack(enemyTarget);
-        return;
       }
 
       // 4. 3D 战场邻近友军营垒（无敌军遮挡时自动吸附触发登墙守垒）
@@ -653,6 +653,17 @@ export class RtsInputController {
       return;
     }
 
+    if (this.cb.isBriefingOpen()) {
+      if (ev.code === 'Escape') {
+        ev.preventDefault();
+        this.cb.onEscape();
+      } else if (ev.code === 'Enter' || ev.code === 'Space') {
+        ev.preventDefault();
+        this.cb.onStartBriefing();
+      }
+      return;
+    }
+
     if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA') {
       ev.preventDefault();
       this.cb.onUnlockAudio();
@@ -681,11 +692,18 @@ export class RtsInputController {
       }
     }
 
+    if (ev.code === 'Escape') {
+      ev.preventDefault();
+      this.cb.onEscape();
+      return;
+    }
+
+    // 避免浏览器 Ctrl/Cmd/Alt 快捷键误触战场热键（仅放行 Alt+G 定位河口/敌寨）
+    if (ev.ctrlKey || ev.metaKey || (ev.altKey && ev.code !== 'KeyG')) {
+      return;
+    }
+
     switch (ev.code) {
-      case 'Escape':
-        ev.preventDefault();
-        this.cb.onEscape();
-        break;
       case 'F1':
         ev.preventDefault();
         this.cb.onToggleTutorial();

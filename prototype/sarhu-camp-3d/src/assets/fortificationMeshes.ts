@@ -78,6 +78,21 @@ function normalizeGeoForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   return g;
 }
 
+function applyVertexColor(
+  geo: THREE.BufferGeometry,
+  vertexRgb?: readonly [number, number, number],
+): void {
+  if (!vertexRgb) return;
+  const count = geo.getAttribute('position').count;
+  const cols = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    cols[i * 3] = vertexRgb[0];
+    cols[i * 3 + 1] = vertexRgb[1];
+    cols[i * 3 + 2] = vertexRgb[2];
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+}
+
 function addBoxPart(
   bucket: THREE.BufferGeometry[],
   w: number,
@@ -97,16 +112,7 @@ function addBoxPart(
   m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
   box.applyMatrix4(m);
   const norm = normalizeGeoForMerge(box);
-  if (vertexRgb) {
-    const count = norm.getAttribute('position').count;
-    const cols = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      cols[i * 3] = vertexRgb[0];
-      cols[i * 3 + 1] = vertexRgb[1];
-      cols[i * 3 + 2] = vertexRgb[2];
-    }
-    norm.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  }
+  applyVertexColor(norm, vertexRgb);
   bucket.push(norm);
   box.dispose();
 }
@@ -123,13 +129,16 @@ function addCylinderPart(
   rotY = 0,
   rotX = 0,
   rotZ = 0,
+  vertexRgb?: readonly [number, number, number],
 ): void {
   const cyl = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ'));
   m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
   cyl.applyMatrix4(m);
-  bucket.push(normalizeGeoForMerge(cyl));
+  const norm = normalizeGeoForMerge(cyl);
+  applyVertexColor(norm, vertexRgb);
+  bucket.push(norm);
   cyl.dispose();
 }
 
@@ -165,7 +174,7 @@ function buildTrapezoidBermGeo(
 
   const tw = topWidth * 0.5;
   const bw = bottomWidth * 0.5;
-  const endExtend = 0.65;
+  const endExtend = 1.15;
 
   const axExt = ax - tx * endExtend;
   const azExt = az - tz * endExtend;
@@ -588,7 +597,7 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       const cwY = midY + fort.wallHeight;
       addBoxPart(
         plankGeos,
-        basis.len + 0.8,
+        basis.len + 1.4,
         0.22,
         catwalkW,
         cwX,
@@ -610,13 +619,43 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       // C) 墙顶前缘女墙垛口（土石/厚木胸墙 + 间隔垛口 + 顶横枋）
       const sillX = basis.midX + basis.outX * 0.36;
       const sillZ = basis.midZ + basis.outZ * 0.36;
-      addBoxPart(parapetGeos, basis.len + 0.5, 0.48, 0.52, sillX, cwY + 0.22, sillZ, basis.yaw);
+      addBoxPart(parapetGeos, basis.len + 1.25, 0.48, 0.56, sillX, cwY + 0.22, sillZ, basis.yaw);
       const merlonN = Math.max(2, Math.floor(basis.len / 2.2));
       for (let m = 0; m < merlonN; m++) {
         const t = (m + 0.5) / merlonN - 0.5;
         const mx = sillX + basis.dirX * (t * (basis.len - 0.5));
         const mz = sillZ + basis.dirZ * (t * (basis.len - 0.5));
         addBoxPart(parapetGeos, 1.18, 0.92, 0.44, mx, cwY + 0.62, mz, basis.yaw);
+      }
+      // 转角夯土包柱墩与木立柱：弥合弧形多段墙体接缝
+      for (const corner of [
+        { x: seg.ax, z: seg.az, y: ya },
+        { x: seg.bx, z: seg.bz, y: yb },
+      ]) {
+        addCylinderPart(
+          bermGeos,
+          seg.thickness * 0.52,
+          seg.thickness * 0.92,
+          bermTopH + 1.4,
+          8,
+          corner.x,
+          corner.y + (bermTopH - 1.4) * 0.5,
+          corner.z,
+          0,
+          0,
+          0,
+          [0.45, 0.37, 0.29],
+        );
+        addCylinderPart(
+          parapetGeos,
+          0.32,
+          0.34,
+          0.95,
+          8,
+          corner.x + basis.outX * 0.28,
+          corner.y + fort.wallHeight + 0.42,
+          corner.z + basis.outZ * 0.28,
+        );
       }
 
       // D) 外缘削尖木栅桩（非 watchtower 段沿墙脚外斜插；watchtower 则在台基腰线插护桩）

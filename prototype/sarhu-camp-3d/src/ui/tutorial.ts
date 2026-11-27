@@ -27,6 +27,7 @@ export interface TutorialMeta {
   simSpeed: number;
   scenario: ScenarioId;
   captureProgress: number;
+  hasEngagedEnemy?: boolean;
 }
 
 export interface TutorialCallbacks {
@@ -221,11 +222,16 @@ export class TutorialController {
   private mode: TutorialMode = 'hidden';
   private returnMode: 'steps' | 'completed' | null = null;
   private stepIndex = 0;
+  private savedStepIndex: number | null = null;
+  private savedDoneTaskIds = new Set<string>();
+  private savedTaskBadgeMap = new Map<string, string>();
+  private attackOrderedInSession = false;
   private meta: TutorialMeta = {
     paused: true,
     simSpeed: 1,
     scenario: 'sarhu',
     captureProgress: 0,
+    hasEngagedEnemy: false,
   };
   private readonly doneTaskIds = new Set<string>();
   private readonly taskBadgeMap = new Map<string, string>();
@@ -313,9 +319,21 @@ export class TutorialController {
     };
   }
 
+  public resetProgress(): void {
+    this.savedStepIndex = null;
+    this.savedDoneTaskIds.clear();
+    this.savedTaskBadgeMap.clear();
+    this.attackOrderedInSession = false;
+  }
+
+  public getSavedStepIndex(): number | null {
+    return this.savedStepIndex;
+  }
+
   public start(
     mode: Exclude<TutorialMode, 'hidden'> = 'steps',
     meta?: Partial<TutorialMeta>,
+    options?: { resume?: boolean },
   ): void {
     this.clearAutoAdvanceTimer();
     if (meta) {
@@ -324,13 +342,19 @@ export class TutorialController {
         simSpeed: meta.simSpeed ?? this.meta.simSpeed,
         scenario: meta.scenario ?? this.meta.scenario,
         captureProgress: meta.captureProgress ?? this.meta.captureProgress,
+        hasEngagedEnemy: meta.hasEngagedEnemy ?? this.meta.hasEngagedEnemy,
       };
     }
 
     if (mode === 'steps') {
       this.mode = 'steps';
       this.returnMode = null;
-      this.enterStep(0);
+      if (options?.resume && this.savedStepIndex !== null) {
+        this.resumeSavedStep(this.savedStepIndex);
+      } else {
+        this.resetProgress();
+        this.enterStep(0);
+      }
       return;
     }
 
@@ -350,6 +374,7 @@ export class TutorialController {
     const nextSpeed = meta.simSpeed ?? this.meta.simSpeed;
     const nextScenario = meta.scenario ?? this.meta.scenario;
     const nextCapture = meta.captureProgress ?? this.meta.captureProgress;
+    const nextEngaged = meta.hasEngagedEnemy ?? this.meta.hasEngagedEnemy;
 
     const prevCapturePct = Math.round(this.meta.captureProgress * 100);
     const nextCapturePct = Math.round(nextCapture * 100);
@@ -363,6 +388,7 @@ export class TutorialController {
       simSpeed: nextSpeed,
       scenario: nextScenario,
       captureProgress: nextCapture,
+      hasEngagedEnemy: nextEngaged,
     };
 
     if (this.mode === 'hidden') return;
@@ -385,12 +411,16 @@ export class TutorialController {
   }
 
   public notifyAction(action: TutorialAction, meta?: Partial<TutorialMeta>): void {
+    if (action === 'attack_order') {
+      this.attackOrderedInSession = true;
+    }
     if (meta) {
       this.meta = {
         paused: meta.paused ?? this.meta.paused,
         simSpeed: meta.simSpeed ?? this.meta.simSpeed,
         scenario: meta.scenario ?? this.meta.scenario,
         captureProgress: meta.captureProgress ?? this.meta.captureProgress,
+        hasEngagedEnemy: meta.hasEngagedEnemy ?? this.meta.hasEngagedEnemy,
       };
     }
     if (this.mode !== 'steps' || this.stepAdvancing) return;
@@ -440,6 +470,13 @@ export class TutorialController {
   ): void {
     if (this.mode === 'hidden') return;
     this.clearAutoAdvanceTimer();
+    if (reason === 'closed' && (this.mode === 'steps' || this.returnMode === 'steps')) {
+      this.savedStepIndex = this.stepIndex;
+      this.savedDoneTaskIds = new Set(this.doneTaskIds);
+      this.savedTaskBadgeMap = new Map(this.taskBadgeMap);
+    } else if (reason === 'finished') {
+      this.resetProgress();
+    }
     this.stepAdvancing = false;
     this.mode = 'hidden';
     this.returnMode = null;
@@ -476,6 +513,30 @@ export class TutorialController {
     this.doneTaskIds.clear();
     this.taskBadgeMap.clear();
     const step = TUTORIAL_STEPS[this.stepIndex];
+    if (step.id === 'capture_camp' && (this.attackOrderedInSession || this.meta.hasEngagedEnemy)) {
+      this.doneTaskIds.add('atk');
+    }
+    this.callbacks.onStepEnter?.(step.id, this.stepIndex);
+    this.applyHighlights(step.highlights, step.bannersFocus);
+    this.render();
+  }
+
+  private resumeSavedStep(idx: number): void {
+    this.clearAutoAdvanceTimer();
+    this.stepAdvancing = false;
+    this.stepIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, idx));
+    this.doneTaskIds.clear();
+    this.taskBadgeMap.clear();
+    for (const id of this.savedDoneTaskIds) {
+      this.doneTaskIds.add(id);
+    }
+    for (const [k, v] of this.savedTaskBadgeMap.entries()) {
+      this.taskBadgeMap.set(k, v);
+    }
+    const step = TUTORIAL_STEPS[this.stepIndex];
+    if (step.id === 'capture_camp' && (this.attackOrderedInSession || this.meta.hasEngagedEnemy)) {
+      this.doneTaskIds.add('atk');
+    }
     this.callbacks.onStepEnter?.(step.id, this.stepIndex);
     this.applyHighlights(step.highlights, step.bannersFocus);
     this.render();

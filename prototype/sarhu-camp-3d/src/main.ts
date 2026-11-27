@@ -391,6 +391,7 @@ class SarhuBattleApp {
       },
       onSetFormationShape: (shape: FormationShape) => {
         this.sound.unlock();
+        if (this.briefingOpen) return;
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
         this.simClient.setFormationShape(shape);
@@ -882,6 +883,7 @@ class SarhuBattleApp {
       },
       onCommandKey: (cmd) => this.executeTacticalCommand(cmd),
       onCycleFormationShape: () => {
+        if (this.briefingOpen) return;
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const sel = this.simClient
           .getMetaState()
@@ -1076,6 +1078,7 @@ class SarhuBattleApp {
   }
 
   private handleEscape(): void {
+    this.hud.closeSettingsPopover();
     if (this.hud.isConfirmOpen()) {
       this.hud.closeConfirmModal();
       return;
@@ -1296,6 +1299,7 @@ class SarhuBattleApp {
   }
 
   private executeTacticalCommand(cmd: SquadCommand): void {
+    if (this.briefingOpen) return;
     if ((cmd as string) === 'GARRISON') {
       this.issueGarrisonFort();
       return;
@@ -1324,6 +1328,7 @@ class SarhuBattleApp {
   }
 
   private toggleFireAction(): void {
+    if (this.briefingOpen) return;
     this.sound.unlock();
     if (this.checkSelectedAllRoutedAndNotify()) return;
     const hadSel = this.hasSelectedMingSquad();
@@ -1334,6 +1339,7 @@ class SarhuBattleApp {
   }
 
   private toggleFireModeAction(): void {
+    if (this.briefingOpen) return;
     this.sound.unlock();
     if (this.checkSelectedAllRoutedAndNotify()) return;
     const selectedMing = this.simClient
@@ -1405,18 +1411,35 @@ class SarhuBattleApp {
 
     const cfg = getScenarioConfig(this.scenario);
     if (cfg.tutorialModeOnF1 === 'steps') {
-      if (!st.paused) {
+      const savedIdx = this.tutorial.getSavedStepIndex();
+      const shouldResume = savedIdx !== null;
+      const shouldAutoPause = !shouldResume || (savedIdx < 2 && st.timeSec <= 1.0);
+      if (shouldAutoPause && !st.paused) {
         this.simClient.setPaused(true);
         this.tutorialAutoPaused = true;
       } else {
         this.tutorialAutoPaused = false;
       }
-      this.tutorial.start('steps', {
-        paused: this.simClient.getMetaState().paused,
-        simSpeed: this.simSpeed,
-        scenario: this.scenario,
-        captureProgress: st.trainingCampCapture,
-      });
+      const hasEngagedEnemy =
+        st.jinKills > 0 ||
+        st.trainingCampCapture > 0 ||
+        st.squads.some(
+          (s) =>
+            s.faction === 'ming' &&
+            s.isVanguardPlayer &&
+            (s.command === 'ATTACK' || s.command === 'CHARGE'),
+        );
+      this.tutorial.start(
+        'steps',
+        {
+          paused: this.simClient.getMetaState().paused,
+          simSpeed: this.simSpeed,
+          scenario: this.scenario,
+          captureProgress: st.trainingCampCapture,
+          hasEngagedEnemy,
+        },
+        { resume: shouldResume },
+      );
     } else {
       this.tutorialAutoPaused = false;
       this.tutorial.start('reference', {
@@ -1438,6 +1461,7 @@ class SarhuBattleApp {
     this.bench?.dispose();
     this.bench = null;
     this.tutorial.close('closed', false, false);
+    this.tutorial.resetProgress();
     this.tutorialAutoPaused = false;
     this.hud.setTutorialActiveState(false);
     this.inspectedEnemySquadId = null;
@@ -1795,8 +1819,19 @@ class SarhuBattleApp {
     this.events.emit('tier:changed', { tier });
 
     if (resetIfScaleChanged && Math.abs(prevScale - nextScale) > 0.01) {
+      this.tutorial.resetProgress();
+      this.inspectedEnemySquadId = null;
+      this.hoveredSquadId = null;
+      this.hoverFortId = null;
+      this.selectedFortId = null;
+      this.fortPulseUntilMap.clear();
+      this.customControlGroups.clear();
+      this.setAttackMoveMode(false);
+      this.vfx.setHoveredSquad(null);
       this.vfx.resetTransientState();
       this.cameraCtrl.clearShake();
+      this.finaleCinematicTimer = 0;
+      this.lastSimOutcome = 'ONGOING';
       this.armyRenderer.resetTransientState();
       this.sound.resetTransientVoices();
       this.simClient.reset(nextScale, this.scenario);
@@ -1824,6 +1859,7 @@ class SarhuBattleApp {
       this.sound.playBattleStart();
     }
     this.tutorial.close('closed', false, false);
+    this.tutorial.resetProgress();
     this.tutorialAutoPaused = false;
     this.hud.setTutorialActiveState(false);
     this.briefingOpen = false;

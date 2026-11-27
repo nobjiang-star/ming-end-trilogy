@@ -254,6 +254,14 @@ export class SyncSimulationClient implements ISimulationClient {
     return this.sim.findSquadAt(worldX, worldZ, factionFilter);
   }
 
+  private flushCommandEvents(): void {
+    const evs = this.sim.drainFrameEvents();
+    for (let i = 0; i < evs.length; i++) {
+      this.pendingEvents.push(evs[i]);
+    }
+    this.metaState = this.sim.getMetaStateWithoutSoldiers();
+  }
+
   public issueMove(
     worldX: number,
     worldZ: number,
@@ -261,22 +269,27 @@ export class SyncSimulationClient implements ISimulationClient {
     options?: MoveOrderOptions,
   ): void {
     this.sim.issueMove(worldX, worldZ, facing, options);
+    this.flushCommandEvents();
   }
 
   public issueMoveLine(start: Vec2, end: Vec2): void {
     this.sim.issueMoveLine(start, end);
+    this.flushCommandEvents();
   }
 
   public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
     this.sim.issueCommand(cmd, targetFortId);
+    this.flushCommandEvents();
   }
 
   public issueGarrison(targetFortId?: string): void {
     this.sim.issueCommand('GARRISON', targetFortId);
+    this.flushCommandEvents();
   }
 
   public issueAttackSquad(targetSquadId: string, forceCharge = false): void {
     this.sim.issueAttackSquad(targetSquadId, forceCharge);
+    this.flushCommandEvents();
   }
 
   public setFormationShape(shape: FormationShape): void {
@@ -398,22 +411,44 @@ export class WorkerSimulationClient implements ISimulationClient {
       }
 
       const recycledBuf = this.prevRenderBuffer;
-      this.prevRenderBuffer = this.renderBuffer;
-      this.renderBuffer = {
-        count: msg.count,
-        capacity: msg.capacity,
-        floats: new Float32Array(msg.floats),
-        flags: new Uint16Array(msg.flags),
-        soldierIndices: new Uint32Array(msg.soldierIndices),
-        squadIndices: new Uint8Array(msg.squadIndices),
-      };
-      this.currFrameTimeMs = performance.now();
-      this.recycleRawBuffers(
-        recycledBuf.floats.buffer as ArrayBuffer,
-        recycledBuf.flags.buffer as ArrayBuffer,
-        recycledBuf.soldierIndices.buffer as ArrayBuffer,
-        recycledBuf.squadIndices.buffer as ArrayBuffer,
-      );
+      if (msg.isCommandAck) {
+        // 指令回执仅更新元状态与事件队列，不替换 prevRenderBuffer / currFrameTimeMs，消除 50ms 插值顿挫
+        const oldCurrBuf = this.renderBuffer;
+        this.renderBuffer = {
+          count: msg.count,
+          capacity: msg.capacity,
+          floats: new Float32Array(msg.floats),
+          flags: new Uint16Array(msg.flags),
+          soldierIndices: new Uint32Array(msg.soldierIndices),
+          squadIndices: new Uint8Array(msg.squadIndices),
+        };
+        this.recycleRawBuffers(
+          oldCurrBuf.floats.buffer as ArrayBuffer,
+          oldCurrBuf.flags.buffer as ArrayBuffer,
+          oldCurrBuf.soldierIndices.buffer as ArrayBuffer,
+          oldCurrBuf.squadIndices.buffer as ArrayBuffer,
+        );
+      } else {
+        this.prevRenderBuffer = this.renderBuffer;
+        this.renderBuffer = {
+          count: msg.count,
+          capacity: msg.capacity,
+          floats: new Float32Array(msg.floats),
+          flags: new Uint16Array(msg.flags),
+          soldierIndices: new Uint32Array(msg.soldierIndices),
+          squadIndices: new Uint8Array(msg.squadIndices),
+        };
+        if (msg.isReset) {
+          copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+        }
+        this.currFrameTimeMs = performance.now();
+        this.recycleRawBuffers(
+          recycledBuf.floats.buffer as ArrayBuffer,
+          recycledBuf.flags.buffer as ArrayBuffer,
+          recycledBuf.soldierIndices.buffer as ArrayBuffer,
+          recycledBuf.squadIndices.buffer as ArrayBuffer,
+        );
+      }
 
       this.metaState = msg.meta;
       this.lastSimMs = msg.simMs;

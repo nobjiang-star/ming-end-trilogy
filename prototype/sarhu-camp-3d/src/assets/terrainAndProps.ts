@@ -1666,7 +1666,7 @@ function isNearSarhuFortificationOrClearZone(x: number, z: number): boolean {
   // 避让四座交互式明军营垒坐标，保证炮台射界与马道通畅
   if (Math.hypot(x + 234, z - 192) < 26) return true; // sarhu_east_palisade
   if (Math.hypot(x + 282, z - 168) < 16) return true; // sarhu_north_watchtower
-  if (Math.hypot(x + 120, z + 14) < 22) return true; // suzi_ford_redoubt
+  if (Math.hypot(x + 130, z + 24) < 24) return true; // suzi_ford_redoubt (-130, -24)
   if (Math.hypot(x - 36, z - 56) < 20) return true; // east_slope_redoubt
   if (Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z) < WORLD.campRadius + 10) {
     return true;

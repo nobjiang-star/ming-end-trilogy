@@ -1573,3 +1573,127 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
   assert.equal(pickedFallback!.fort.id, 'mock_near_cross_river');
   assert.equal(pickedFallback!.crossesRiver, true);
 });
+
+test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison on focus-fire/HOLD, and report SCREENED', () => {
+  setActiveScenario('training');
+  invalidateTerrainCache();
+  const sim = new BattleSimulation(undefined, 0.5, 'training');
+  const fort = getFortificationsForScenario('training')[0];
+  sim.setPaused(false);
+  sim.selectSquads(['train-arch'], false);
+  sim.issueCommand('GARRISON', fort.id);
+
+  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+    sim.stepOnly(0.05);
+  }
+  const mounted = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  assert.equal(mounted.garrisonFortId, fort.id);
+  assert.ok((mounted.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0);
+  assert.equal(mounted.screenState, 'SCREENED', 'Mounted fort garrison must not report EXPOSED');
+
+  // 1. Focus-firing an enemy within rampart range keeps the squad mounted on the wall
+  const jinTarget = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.faction === 'laterjin' && s.aliveCount > 0)!;
+  const internals = sim as unknown as {
+    squadMap: Map<string, { centerX: number; centerZ: number; members: Array<{ x: number; z: number; alive: boolean }> }>;
+    halfCrossingInitial: number;
+    mingInitial: number;
+    waveIndex: number;
+    jilinReinforcementTriggered: boolean;
+    forceWave3: boolean;
+  };
+  const jinRaw = internals.squadMap.get(jinTarget.id)!;
+  jinRaw.centerX = fort.center.x + 35;
+  jinRaw.centerZ = fort.center.z;
+  for (const m of jinRaw.members) {
+    if (!m.alive) continue;
+    m.x = jinRaw.centerX;
+    m.z = jinRaw.centerZ;
+  }
+  sim.selectSquads(['train-arch'], false);
+  sim.issueAttackSquad(jinTarget.id);
+  const afterAttack = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  assert.equal(afterAttack.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned when focus-firing in range');
+  assert.equal(afterAttack.attackTargetSquadId, jinTarget.id);
+
+  // 2. Pressing H (HOLD_FORMATION) while mounted keeps wall garrison intact
+  sim.issueCommand('HOLD_FORMATION');
+  const afterHold = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  assert.equal(afterHold.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned on HOLD_FORMATION');
+
+  // 3. Shift+Right-click (appendWaypoint: true) clears garrison and dismounts smoothly without levitating
+  sim.issueMove(-10, 4, undefined, { appendWaypoint: true });
+  const afterShiftMove = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  assert.equal(afterShiftMove.garrisonFortId, null, 'Shift+Move must clear garrisonFortId');
+  assert.equal(afterShiftMove.command, 'MOVE');
+  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
+    sim.stepOnly(0.05);
+  }
+  const fullAfter = sim.getState();
+  const stillOnWall = fullAfter.soldiers.filter((s) => s.squadId === 'train-arch' && s.alive && s.onWall);
+  assert.equal(stillOnWall.length, 0, 'Shift+Move off wall must dismount all soldiers');
+});
+
+test('Sarhu wave early-trigger ignores routed stragglers and half-crossing rescue updates halfCrossingInitial', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  sim.setPaused(false);
+
+  const internals = sim as unknown as {
+    timeSec: number;
+    waveIndex: number;
+    jilinReinforcementTriggered: boolean;
+    forceWave3: boolean;
+    halfCrossingInitial: number;
+    mingInitial: number;
+    squads: Array<{
+      id: string;
+      faction: string;
+      isVanguardPlayer: boolean;
+      isAmbient: boolean;
+      evacuated: boolean;
+      aliveCount: number;
+      orderState: string;
+      centerX: number;
+      centerZ: number;
+      inFord: boolean;
+      members: Array<{ alive: boolean; x: number; z: number; inFord: boolean }>;
+    }>;
+  };
+
+  // 1. Half-crossing rescue deducts halfCrossingInitial when adding to mingInitial
+  const halfBefore = internals.halfCrossingInitial;
+  const mingBefore = internals.mingInitial;
+  const halfSq = internals.squads.find(
+    (s) => s.faction === 'ming' && !s.isVanguardPlayer && !s.isAmbient && s.id !== 'ming-sarhu-camp' && s.aliveCount >= 10,
+  )!;
+  assert.ok(halfSq, 'Expected a half-crossing Ming squad');
+  const rescuedCount = halfSq.aliveCount;
+  internals.timeSec = 25;
+  halfSq.centerX = SARHU_OPENING.halfCrossingRescueMinX + 10;
+  halfSq.inFord = false;
+  for (const m of halfSq.members) {
+    m.x = halfSq.centerX;
+    m.inFord = false;
+  }
+  sim.stepOnly(0.05);
+  assert.equal(halfSq.isVanguardPlayer, true);
+  assert.equal(internals.mingInitial, mingBefore + rescuedCount);
+  assert.equal(internals.halfCrossingInitial, Math.max(0, halfBefore - rescuedCount));
+
+  // 2. Wave 3 early-trigger ignores routed Later Jin squads even if >4 routed stragglers remain
+  internals.waveIndex = 2;
+  internals.jilinReinforcementTriggered = true;
+  internals.forceWave3 = false;
+  for (const sq of internals.squads) {
+    if (sq.faction === 'laterjin' && sq.aliveCount > 0) {
+      sq.orderState = 'ROUTED';
+    }
+  }
+  sim.stepOnly(0.05);
+  assert.equal(
+    internals.forceWave3,
+    true,
+    'Wave 3 early trigger must count only fighting enemies, ignoring >4 routed stragglers',
+  );
+});

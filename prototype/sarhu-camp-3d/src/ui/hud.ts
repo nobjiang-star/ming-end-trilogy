@@ -122,7 +122,7 @@ const SHAPE_LABEL: Record<FormationShape, string> = {
 const STAGE_BADGES: Record<number, string> = {
   2: '爆发点一·先行军推进',
   3: '爆发点二·吉林崖惊变',
-  4: '爆发点三·狂风破营',
+  4: '爆发点三(上)·狂风破营',
   5: '爆发点四·河口合围',
 };
 
@@ -140,7 +140,7 @@ function getStageLabel(state: HudSimulationState): string {
     return '辽东校场·攻寨';
   }
   if (state.battleStage === 4 && state.nightTorchIntensity > 0.15) {
-    return '爆发点三·明兵举火';
+    return '爆发点三(下)·明兵举火';
   }
   if (state.battleStage === 2 && state.openingAmbushTriggered) {
     return '爆发点一·先行军遇袭';
@@ -1162,7 +1162,7 @@ export class HudController {
     });
   }
 
-  private closeSettingsPopover(): void {
+  public closeSettingsPopover(): void {
     this.elSettingsPopover.classList.add('hidden');
     this.elSettingsToggleBtn.classList.remove('active');
   }
@@ -1299,6 +1299,9 @@ export class HudController {
 
     this.elRailTitle.textContent = cfg.squadRailTitle;
     this.elMinimapTitle.textContent = isTraining ? '演武校场舆图' : '萨尔浒—界藩舆图';
+    this.root
+      .querySelector('.hud-minimap-panel')
+      ?.setAttribute('aria-label', isTraining ? '演武校场舆图' : '浑河—苏子河交汇舆图');
     this.elMinimapScale.textContent = `${cfg.minimapHalfSpan * 2}m · 北↑`;
     this.renderMinimapLandmarks(cfg.minimapLandmarks);
     this.elLegendMingLabel.textContent = isTraining ? '我军' : '先锋';
@@ -1308,7 +1311,7 @@ export class HudController {
 
     const withdrawSub = this.cmdButtons.WITHDRAW.querySelector('.cmd-subkey');
     if (withdrawSub) {
-      withdrawSub.textContent = cfg.allowWithdraw ? '回抚顺关【改编】' : '正式战场可用';
+      withdrawSub.textContent = cfg.allowWithdraw ? '回抚顺关【改编】' : '正式战可用';
     }
   }
 
@@ -1481,7 +1484,7 @@ export class HudController {
     const playerSquads = state.squads.filter(
       (s) => s.faction === 'ming' && s.isVanguardPlayer,
     );
-    this.updateSquadRail(playerSquads);
+    this.updateSquadRail(playerSquads, state.scenario);
     this.updateSelectionCard(state.squads, perfInfo.inspectedEnemy ?? null);
     this.updateCommandDock(state.squads, state.scenario, perfInfo);
     this.updateReports(state);
@@ -1976,32 +1979,32 @@ export class HudController {
     // S7：多轮二维防重叠排斥 + 左侧安全区钳制，避免 18+ 营交汇或拉高镜头时旗牌互叠与遮挡左侧编队栏
     const layout = this.bannerLayoutScratch;
     layout.sort((a, b) => b.priority - a.priority || b.py - a.py);
-    for (let iter = 0; iter < 3; iter++) {
+    for (let iter = 0; iter < 5; iter++) {
       for (let i = 0; i < layout.length; i++) {
         const cur = layout[i];
         for (let j = 0; j < i; j++) {
           const prev = layout[j];
-          const minDx = cur.halfW + prev.halfW + 4;
-          const minDy = Math.max(cur.height, prev.height) + 4;
+          const minDx = cur.halfW + prev.halfW + 6;
+          const minDy = Math.max(cur.height, prev.height) + 6;
           const dx = cur.px - prev.px;
           const dy = cur.py - prev.py;
           if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
             const overlapX = minDx - Math.abs(dx);
             const overlapY = minDy - Math.abs(dy);
-            if (overlapY <= overlapX * 0.85) {
+            if (overlapY <= overlapX * 0.9) {
               const pushUp = prev.py - minDy;
-              cur.py = pushUp >= 84 ? pushUp : Math.min(vh - 118, prev.py + minDy);
+              cur.py = pushUp >= 84 ? pushUp : Math.min(vh - 126, prev.py + minDy);
             } else {
               const dirX = dx >= 0 ? 1 : -1;
               cur.px = Math.max(
                 leftSafeX + cur.halfW,
-                Math.min(vw - cur.halfW - 10, cur.px + dirX * Math.min(overlapX + 2, 42)),
+                Math.min(vw - cur.halfW - 12, cur.px + dirX * Math.min(overlapX + 4, 48)),
               );
             }
           }
         }
-        cur.px = Math.max(leftSafeX + cur.halfW, Math.min(vw - cur.halfW - 10, cur.px));
-        cur.py = Math.max(84, Math.min(vh - 118, cur.py));
+        cur.px = Math.max(leftSafeX + cur.halfW, Math.min(vw - cur.halfW - 12, cur.px));
+        cur.py = Math.max(84, Math.min(vh - 126, cur.py));
       }
     }
     for (let i = 0; i < layout.length; i++) {
@@ -2029,7 +2032,11 @@ export class HudController {
     }
   }
 
-  private updateSquadRail(playerSquads: SquadSnapshot[]): void {
+  private updateSquadRail(playerSquads: SquadSnapshot[], scenario: ScenarioId = 'sarhu'): void {
+    this.elRailTitle.textContent =
+      scenario === 'training'
+        ? `演武 ${playerSquads.length} 营`
+        : `先锋 ${playerSquads.length} 营`;
     playerSquads.forEach((sq, idx) => {
       let btn = this.squadCardEls.get(sq.id);
       if (!btn) {
@@ -2074,9 +2081,8 @@ export class HudController {
       const alertEl = btn.querySelector('.mini-alert-tag') as HTMLElement;
       const pillEl = btn.querySelector('.order-pill') as HTMLElement;
 
-      // C3：1–9 对应快捷键 1–9，第 10 营对应 0，第 11 营保持清晰编号并提示点选/编组
-      const keyPrefix = idx < 9 ? `${idx + 1}.` : idx === 9 ? '0.' : `${idx + 1}.`;
-      nameEl.textContent = `${keyPrefix} ${lore.shortName}`;
+      // 保持自然序号 1..N，并在 tooltip 标明第 10 营对应快捷键 0
+      nameEl.textContent = `${idx + 1}. ${lore.shortName}`;
       btn.title =
         idx < 9
           ? `${sq.name} · 快捷键 ${idx + 1}（双击定焦）· 双击卡片全选同类`
@@ -2112,7 +2118,8 @@ export class HudController {
         pillEl.textContent = '力竭';
       } else {
         pillEl.className = `order-pill ${sq.orderState}`;
-        pillEl.textContent = sq.inCamp ? '守营' : ORDER_TEXT[sq.orderState];
+        pillEl.textContent =
+          scenario === 'sarhu' && sq.inCamp ? '守营' : ORDER_TEXT[sq.orderState];
       }
     });
   }
@@ -2180,7 +2187,11 @@ export class HudController {
     if (isEnemyPreview) {
       statusTags.push({ text: '敌情只读' });
     } else if (primaryList.length === 1) {
-      statusTags.push({ text: COMMAND_TEXT[primary.command] ?? '待命' });
+      statusTags.push(
+        primary.orderState === 'ROUTED'
+          ? { text: '溃散奔走', tone: 'warn' }
+          : { text: COMMAND_TEXT[primary.command] ?? '待命' },
+      );
       statusTags.push({ text: SHAPE_LABEL[primary.formationShape] });
     }
     if (primary.isCavalry) statusTags.push({ text: '无铠战骑' });
@@ -2632,7 +2643,7 @@ export class HudController {
         const a = sq.facing;
         ctx.save();
         ctx.translate(p.x, p.y);
-        ctx.rotate(a);
+        ctx.rotate(-a);
         ctx.fillStyle = sq.unitType === 'laterjin_heavy_melee' ? '#142642' : '#1e3a5f';
         ctx.beginPath();
         ctx.moveTo(0, rad + 1.5);
@@ -2730,6 +2741,11 @@ export class HudController {
       : `<button type="button" class="outcome-secondary-btn" data-el="outcome-mode-select">返回模式选择</button>
          <button type="button" class="outcome-restart-btn" data-el="outcome-restart">再战浑河</button>`;
 
+    const survivorsText =
+      !isTrainingOutcome && state.evacuatedSoldiers > 0
+        ? `在场 ${state.mingAlive} + 已撤 ${state.evacuatedSoldiers} / ${state.mingInitial}`
+        : `${state.mingAlive}/${state.mingInitial}`;
+
     this.elOutcomeModal.innerHTML = `
       <span class="corner-ornament tl"></span>
       <span class="corner-ornament tr"></span>
@@ -2770,7 +2786,7 @@ export class HudController {
         </div>
         <div class="outcome-metric">
           <div class="outcome-metric-label">${metricLabels[1]}</div>
-          <div class="outcome-metric-val">${state.mingAlive}/${state.mingInitial}</div>
+          <div class="outcome-metric-val">${survivorsText}</div>
         </div>
         <div class="outcome-metric">
           <div class="outcome-metric-label">${metricLabels[2]}</div>

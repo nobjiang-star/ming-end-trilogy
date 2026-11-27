@@ -48,7 +48,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   {
     id: 'disp-045-flashpoint3-wind',
     timeSec: 750,
-    tag: '爆发点三·狂风起沙',
+    tag: '爆发点三(上)·狂风起沙',
     title: '【午后天变】辽东忽起狂风黄沙，努尔哈赤八旗驰向南岸与河口！',
     body: '午后狂风骤起、黄沙蔽日，火绳鸟铳硝烟倒灌，装填与命中下降 32%！与此同时，后金正黄旗骑兵与正红旗弓营自南岸切入截击，河口半渡友军仍可接应归队！',
     urgent: true,
@@ -56,7 +56,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   {
     id: 'disp-075-flashpoint3-night',
     timeSec: 1140,
-    tag: '爆发点三·明兵举火',
+    tag: '爆发点三(下)·明兵举火',
     title: '【入夜惨剧】「明兵举火」反成活靶，八旗精锐暗射合围东岸！',
     body: '天色入夜，明营点起火把照明（《清实录》载「明兵举火」），反在暗处八旗弓手攒射下彻底暴露（命中与伤害 +28%）。东半岛先锋须力战破围或按 R 西渡突围！',
     urgent: true,

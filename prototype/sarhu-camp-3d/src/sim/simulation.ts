@@ -659,6 +659,7 @@ export class BattleSimulation {
       for (let i = 0; i < count; i++) {
         const sq = obeying[i];
         const tgt = targets[i];
+        this.clearSquadGarrison(sq);
         sq.attackTargetSquadId = null;
         sq.resumeWithdrawAfterRally = false;
         const movingNow =
@@ -778,6 +779,46 @@ export class BattleSimulation {
     if (this.scenario === 'training') this.trainingOrdered = true;
 
     for (const sq of obeying) {
+      const isRangedMing =
+        sq.unitType === 'ming_matchlock' ||
+        (sq.unitType === 'ming_archer' && sq.quiverRatio > 0);
+      const dx = tgt.centerX - sq.centerX;
+      const dz = tgt.centerZ - sq.centerZ;
+      const distToTarget = hypot(dx, dz);
+      const garrisonFort =
+        sq.command === 'GARRISON' && sq.garrisonFortId !== null
+          ? this.fortDefMap.get(sq.garrisonFortId)
+          : undefined;
+      const keepWallGarrison = Boolean(
+        isRangedMing &&
+          garrisonFort &&
+          sq.onWallCount > 0 &&
+          distToTarget <=
+            UNIT_PROFILES[sq.unitType].rangedRange *
+              (garrisonFort.kind === 'watchtower' ? 1.38 : 1.28) +
+              12.0,
+      );
+
+      if (keepWallGarrison) {
+        sq.attackTargetSquadId = targetSquadId;
+        sq.waypoints.length = 0;
+        sq.attackMove = false;
+        sq.attackMoveResumePt = null;
+        sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
+        sq.resumeWithdrawAfterRally = false;
+        sq.facing = safeAtan2(dx, dz, sq.facing);
+        this.frameEvents.push({
+          type: 'command_issued',
+          x: tgt.centerX,
+          y: sampleTerrainHeight(tgt.centerX, tgt.centerZ),
+          z: tgt.centerZ,
+          faction: 'ming',
+          command: 'ATTACK',
+          squadId: sq.id,
+        });
+        continue;
+      }
+
       this.clearSquadGarrison(sq);
       sq.attackTargetSquadId = targetSquadId;
       sq.waypoints.length = 0;
@@ -787,9 +828,6 @@ export class BattleSimulation {
       sq.resumeWithdrawAfterRally = false;
       sq.slotUpdateTick = 0;
       // 鸟铳与有箭步弓严禁盲目肉搏冲锋：收到 CHARGE 自动降级为 ATTACK（推进至有效射程停步开火）
-      const isRangedMing =
-        sq.unitType === 'ming_matchlock' ||
-        (sq.unitType === 'ming_archer' && sq.quiverRatio > 0);
       sq.command = isRangedMing
         ? 'ATTACK'
         : forceCharge || sq.isCavalry
@@ -798,18 +836,15 @@ export class BattleSimulation {
       if (sq.command === 'CHARGE') {
         sq.chargeSurgeTimer = 5.5;
       }
-      const dx = tgt.centerX - sq.centerX;
-      const dz = tgt.centerZ - sq.centerZ;
       sq.facing = safeAtan2(dx, dz, sq.facing);
 
       if (isRangedMing) {
-        const d = hypot(dx, dz);
         const holdRange = sq.unitType === 'ming_archer' ? 42.0 : 39.0;
-        if (d <= holdRange) {
+        if (distToTarget <= holdRange) {
           sq.targetX = sq.centerX;
           sq.targetZ = sq.centerZ;
         } else {
-          const ratio = (d - (holdRange - 4.0)) / Math.max(1, d);
+          const ratio = (distToTarget - (holdRange - 4.0)) / Math.max(1, distToTarget);
           sq.targetX = sq.centerX + dx * ratio;
           sq.targetZ = sq.centerZ + dz * ratio;
         }
@@ -979,6 +1014,31 @@ export class BattleSimulation {
         continue;
       }
 
+      const keepWallHold =
+        cmd === 'HOLD_FORMATION' &&
+        (sq.unitType === 'ming_archer' || sq.unitType === 'ming_matchlock') &&
+        sq.command === 'GARRISON' &&
+        sq.garrisonFortId !== null &&
+        sq.onWallCount > 0;
+
+      if (keepWallHold) {
+        sq.attackTargetSquadId = null;
+        const threat = this.findNearestEnemySquad(sq, 90);
+        if (threat) {
+          sq.facing = safeAtan2(threat.centerX - sq.centerX, threat.centerZ - sq.centerZ, sq.facing);
+        }
+        this.frameEvents.push({
+          type: 'command_issued',
+          x: sq.centerX,
+          y: sq.centerY,
+          z: sq.centerZ,
+          faction: 'ming',
+          command: 'HOLD_FORMATION',
+          squadId: sq.id,
+        });
+        continue;
+      }
+
       this.clearSquadGarrison(sq);
       if (cmd === 'HOLD_FORMATION') {
         sq.attackTargetSquadId = null;
@@ -1055,6 +1115,13 @@ export class BattleSimulation {
     }
   }
 
+  public drainFrameEvents(): BattleEvent[] {
+    if (this.frameEvents.length === 0) return [];
+    const out = [...this.frameEvents];
+    this.frameEvents.length = 0;
+    return out;
+  }
+
   public stepOnly(dt: number): readonly BattleEvent[] {
     this.frameEvents.length = 0;
     const safeDt = Number.isNaN(dt) || !Number.isFinite(dt) ? 0 : clamp(dt, 0, 0.05);
@@ -1085,13 +1152,15 @@ export class BattleSimulation {
     const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
     let defeatedInitJin = 0;
     let vanguardAliveNow = 0;
-    let curJinAlive = 0;
+    let curJinFighting = 0;
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i];
       if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated) {
         vanguardAliveNow += sq.aliveCount;
       } else if (sq.faction === 'laterjin') {
-        curJinAlive += sq.aliveCount;
+        if (!sq.evacuated && sq.orderState !== 'ROUTED') {
+          curJinFighting += sq.aliveCount;
+        }
         if (
           INITIAL_JIN_SQUADS.some((sp) => sp.id === sq.id) &&
           (sq.aliveCount <= 0 || sq.orderState === 'ROUTED')
@@ -1139,10 +1208,10 @@ export class BattleSimulation {
       }
     }
 
-    if (this.jilinReinforcementTriggered && this.waveIndex === 2 && curJinAlive <= 4) {
+    if (this.jilinReinforcementTriggered && this.waveIndex === 2 && curJinFighting <= 4) {
       this.forceWave3 = true;
     }
-    if (this.waveIndex === 3 && curJinAlive <= 4) {
+    if (this.waveIndex === 3 && curJinFighting <= 4) {
       this.forceWave4 = true;
     }
 
@@ -1166,6 +1235,7 @@ export class BattleSimulation {
           sq.targetX = sq.centerX;
           sq.targetZ = sq.centerZ;
           this.mingInitial += sq.aliveCount;
+          this.halfCrossingInitial = Math.max(0, this.halfCrossingInitial - sq.aliveCount);
           const rep = makeHalfCrossingRescuedDispatch(this.timeSec, sq.name);
           if (!this.triggeredReportIds.has(rep.id)) {
             this.triggeredReportIds.add(rep.id);
@@ -1371,10 +1441,10 @@ export class BattleSimulation {
       o1.progressText = o1Done ? '已列阵' : '待出动';
 
       o2.title = '击破守军';
-      o2.detail = '击溃或歼灭东侧木寨 3 队守军';
+      o2.detail = '击溃或歼灭东侧木寨 5 队守军';
       o2.status =
         enemyFighting === 0 ? 'done' : this.outcome === 'OVERRUN' ? 'failed' : 'active';
-      o2.progressText = enemyFighting === 0 ? '已破敌' : `余守军 ${enemyFighting}`;
+      o2.progressText = enemyFighting === 0 ? '已破敌' : `余战守军 ${enemyFighting}`;
 
       o3.title = '攻占木寨';
       o3.detail = '清除寨周敌军并进驻东侧木寨旗台';
@@ -3376,7 +3446,7 @@ export class BattleSimulation {
           const rampPt = this.pickNearestRampPoint(dFort, s.x, s.z);
           const distRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
           const distFort = hypot(dFort.center.x - s.x, dFort.center.z - s.z);
-          if (distRamp <= 3.8 || distFort > dFort.radius + 12.0) {
+          if (distRamp <= 2.4 || distFort > dFort.radius + 12.0) {
             s.onWall = false;
             s.dismounting = false;
             s.dismountFortId = null;
@@ -3715,12 +3785,39 @@ export class BattleSimulation {
       }
 
       if (s.onWall) {
-        const targetElev = s.dismounting
-          ? 0
-          : s.rampartYOffset > 0
-            ? s.rampartYOffset
-            : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
-        const stepElev = dt * 11.0;
+        let targetElev = s.rampartYOffset > 0
+          ? s.rampartYOffset
+          : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
+        if (s.dismounting) {
+          const dFort = s.dismountFortId
+            ? this.fortDefMap.get(s.dismountFortId)
+            : this.findFortAtPosition(s.x, s.z, 14);
+          if (dFort) {
+            const rampPt = this.pickNearestRampPoint(dFort, s.x, s.z);
+            const distRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
+            const fullH = s.rampartYOffset > 0 ? s.rampartYOffset : dFort.wallHeight;
+            targetElev =
+              distRamp > 4.2 ? fullH : fullH * clamp((distRamp - 1.6) / 2.6, 0, 1);
+          } else {
+            targetElev = 0;
+          }
+        } else if (isRampartGarrison && garrisonFort) {
+          const fullH = targetElev;
+          const rampPt = this.pickNearestRampPoint(garrisonFort, s.x, s.z);
+          const rampToSlot = Math.max(
+            2.0,
+            hypot(s.rampartSlotX - rampPt.x, s.rampartSlotZ - rampPt.z),
+          );
+          const alongRamp =
+            ((s.x - rampPt.x) * (s.rampartSlotX - rampPt.x) +
+              (s.z - rampPt.z) * (s.rampartSlotZ - rampPt.z)) /
+            rampToSlot;
+          const distToSlot = hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z);
+          if (distToSlot > 4.5 && alongRamp < 3.0) {
+            targetElev = fullH * clamp((alongRamp + 3.5) / 6.5, 0.42, 1.0);
+          }
+        }
+        const stepElev = dt * 6.5;
         if (s.wallElevation < targetElev) {
           s.wallElevation = Math.min(targetElev, s.wallElevation + stepElev);
         } else if (s.wallElevation > targetElev) {
@@ -3889,13 +3986,18 @@ export class BattleSimulation {
           target = this.findBestRangedTarget(sq, prof.rangedMinRange, effMaxRange + 12.0);
         }
         sq.losState = evaluateSquadLosState(sq, target, this.squads);
-        const scr = evaluateSquadScreenState(
-          sq,
-          this.squads,
-          this.simTick > 0 ? sq.screenState : undefined,
-        );
-        sq.screenState = scr.screenState;
-        sq.exposedAlert = scr.exposedAlert;
+        if (sq.onWallCount > 0) {
+          sq.screenState = 'SCREENED';
+          sq.exposedAlert = false;
+        } else {
+          const scr = evaluateSquadScreenState(
+            sq,
+            this.squads,
+            this.simTick > 0 ? sq.screenState : undefined,
+          );
+          sq.screenState = scr.screenState;
+          sq.exposedAlert = scr.exposedAlert;
+        }
       } else {
         sq.losState = 'CLEAR';
         sq.screenState = 'SCREENED';

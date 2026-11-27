@@ -19,10 +19,12 @@ import {
   sampleTerrainNormal,
   type BattleEvent,
   type OrderState,
+  type ScenarioId,
   type SimulationState,
   type SquadSnapshot,
   type Vec2,
 } from '../shared/contracts';
+import { getFortificationsForScenario } from '../shared/fortifications';
 import { MING_ARCHER_TUNING, VFX_ARCHER_TUNING } from '../sim/combatTuning';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
@@ -1727,6 +1729,7 @@ transformed.y -= fx * fx * 0.055;`,
     g: number,
     b: number,
     segments = RING_SEGMENTS,
+    minY = -Infinity,
   ): void {
     const cos = Math.cos(facing);
     const sin = Math.sin(facing);
@@ -1739,7 +1742,7 @@ transformed.y -= fx * fx * 0.055;`,
       const lz = Math.sin(a) * rz;
       const wx = cx + lx * cos + lz * sin;
       const wz = cz - lx * sin + lz * cos;
-      const wy = sampleTerrainHeight(wx, wz) + yLift;
+      const wy = Math.max(sampleTerrainHeight(wx, wz) + yLift, minY + yLift);
       if (i > 0) {
         this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, r, g, b);
       }
@@ -1749,17 +1752,20 @@ transformed.y -= fx * fx * 0.055;`,
     }
   }
 
-  private updateSquadOverlays(squads: SquadSnapshot[]): void {
+  private updateSquadOverlays(squads: SquadSnapshot[], scenario: ScenarioId = 'sarhu'): void {
     this.overlayLineVertCount = 0;
     let bannerWrite = 0;
     const flagPhaseArr = this.bannerFlagPhaseAttr.array as Float32Array;
     const col = this.tmpCol;
+    const forts = getFortificationsForScenario(scenario);
 
     for (let sIdx = 0; sIdx < squads.length; sIdx++) {
       const sq = squads[sIdx];
       if (sq.evacuated || sq.aliveCount <= 0) continue;
 
       const isMing = sq.faction === 'ming';
+      const onRampart = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
+      const ringMinY = onRampart ? sq.centerY : -Infinity;
       const spreadBoost = 1 + (1 - sq.cohesion) * 0.35;
       const cavMult = sq.isCavalry ? 1.4 : 1.0;
       const baseRx = Math.max(4.6, Math.sqrt(sq.aliveCount) * 1.15 * cavMult) * spreadBoost;
@@ -1785,6 +1791,8 @@ transformed.y -= fx * fx * 0.055;`,
         col.r * orderTone,
         col.g * orderTone,
         col.b * orderTone,
+        RING_SEGMENTS,
+        ringMinY,
       );
 
       // 2. 选中内环
@@ -1801,6 +1809,8 @@ transformed.y -= fx * fx * 0.055;`,
           col.r,
           col.g,
           col.b,
+          RING_SEGMENTS,
+          ringMinY,
         );
       }
 
@@ -1817,6 +1827,8 @@ transformed.y -= fx * fx * 0.055;`,
           col.r,
           col.g,
           col.b,
+          RING_SEGMENTS,
+          ringMinY,
         );
       }
 
@@ -1840,7 +1852,7 @@ transformed.y -= fx * fx * 0.055;`,
           const ang = sq.facing + t;
           const wx = sq.centerX + Math.sin(ang) * arcR;
           const wz = sq.centerZ + Math.cos(ang) * arcR;
-          const wy = sampleTerrainHeight(wx, wz) + 0.28;
+          const wy = Math.max(sampleTerrainHeight(wx, wz) + 0.28, ringMinY + 0.28);
           if (i > 0) {
             this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, col.r, col.g, col.b);
           }
@@ -1852,10 +1864,15 @@ transformed.y -= fx * fx * 0.055;`,
 
       // 5. 鸟铳 / 步弓射程环与孤立预警脉冲环
       if (isMing && sq.selected) {
+        const fortKind =
+          onRampart && sq.garrisonFortId
+            ? forts.find((ft) => ft.id === sq.garrisonFortId)?.kind
+            : undefined;
+        const rampartRangeMul = onRampart ? (fortKind === 'watchtower' ? 1.38 : 1.28) : 1.0;
+
         if (sq.unitType === 'ming_matchlock') {
-          const onWall = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
           const rangeR =
-            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * (onWall ? 1.28 : 1.0);
+            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * rampartRangeMul;
           col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe6ad52);
           this.pushOverlayRing(
             sq.centerX,
@@ -1869,11 +1886,10 @@ transformed.y -= fx * fx * 0.055;`,
             col.b * 0.65,
           );
         } else if (sq.unitType === 'ming_archer') {
-          const onWall = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
           const rangeR =
             MING_ARCHER_TUNING.RANGED_RANGE_M *
             (isOnJilinCliff(sq.centerX, sq.centerZ) ? 1.2 : 1.0) *
-            (onWall ? 1.28 : 1.0);
+            rampartRangeMul;
           col.setHex(0x88c990);
           this.pushOverlayRing(
             sq.centerX,
@@ -1903,6 +1919,8 @@ transformed.y -= fx * fx * 0.055;`,
             col.r * pulse,
             col.g * pulse,
             col.b * pulse,
+            RING_SEGMENTS,
+            ringMinY,
           );
         }
       }
@@ -2461,7 +2479,7 @@ transformed.y -= fx * fx * 0.055;`,
     }
 
     // 5. 更新全部编队战术环、指挥箭头与世界军旗
-    this.updateSquadOverlays(state.squads);
+    this.updateSquadOverlays(state.squads, state.scenario);
   }
 
   public dispose(): void {

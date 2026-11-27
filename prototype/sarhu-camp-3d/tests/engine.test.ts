@@ -914,3 +914,21 @@ test('Doctrine Test 6: LaterJinAIController flanks EXPOSED Ming ranged squad and
     `Expected escort Ming cavalry to force Jin cav back to PARTHIAN_KITE/SKIRMISH_ORBIT, got ${escMode}`,
   );
 });
+
+test('SyncSimulationClient drains command_issued events immediately on orders without waiting for step', () => {
+  const client = new SyncSimulationClient(0.5, 'training', 0.05);
+  client.selectSquads(['train-spear'], false);
+  client.issueMove(-15, 0);
+  client.issueCommand('HOLD_FORMATION');
+
+  const events: Array<{ type: string; command?: string }> = [];
+  client.drainEvents(events as any);
+  assert.ok(
+    events.some((e) => e.type === 'command_issued' && e.command === 'MOVE'),
+    'Expected command_issued MOVE event from SyncSimulationClient',
+  );
+  assert.ok(
+    events.some((e) => e.type === 'command_issued' && e.command === 'HOLD_FORMATION'),
+    'Expected command_issued HOLD_FORMATION event from SyncSimulationClient',
+  );
+});

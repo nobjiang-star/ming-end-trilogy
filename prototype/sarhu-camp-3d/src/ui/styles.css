@@ -1109,7 +1109,7 @@ body {
 
 .minimap-landmark-btn:hover {
   background: rgba(218, 182, 112, 0.45);
-  border-color: var(--cinnabar);
+  border-color: var(--ming-red);
 }
 
 .minimap-legend {
@@ -1629,6 +1629,9 @@ body {
   width: 268px;
   max-height: 274px;
   padding: 8px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 107, 63, 0.45) transparent;
 }
 
 .sel-name {
@@ -1670,6 +1673,20 @@ body {
  * 响应式适配（1280×720 及更紧凑视口下保证中央战场通透）
  * ========================================================================== */
 
+@media (max-width: 1420px) {
+  .formation-strip {
+    flex-wrap: wrap;
+    max-width: calc(100vw - 456px);
+    gap: 3px;
+    padding: 3px 5px;
+  }
+  .control-hint-bar {
+    max-width: calc(100vw - 440px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 @media (max-width: 1280px) {
   .topbar-brand .seal-badge {
     display: none;
@@ -1697,12 +1714,13 @@ body {
     height: 168px;
   }
   .hud-selection-card {
-    width: 244px;
-    max-height: 240px;
-    padding: 8px 10px;
+    width: 236px;
+    max-height: 232px;
+    padding: 7px 9px;
   }
   .hud-command-dock {
     left: calc(50% + 14px);
+    max-width: calc(100vw - 450px);
   }
   .command-panel {
     padding: 5px 6px;
@@ -1717,7 +1735,7 @@ body {
   }
   .formation-strip {
     flex-wrap: wrap;
-    max-width: calc(100vw - 440px);
+    max-width: 100%;
     gap: 3px;
     padding: 3px 5px;
   }
@@ -1725,10 +1743,16 @@ body {
     font-size: 10px;
     padding: 2px 5px;
   }
+  .control-hint-bar {
+    max-width: 100%;
+  }
 }
 
 @media (max-width: 1120px) {
   .hud-topbar {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
     padding: 4px 8px;
     row-gap: 4px;
     column-gap: 6px;
@@ -1758,8 +1782,8 @@ body {
   }
   .hud-selection-card {
     bottom: 132px;
-    width: 214px;
-    max-height: 215px;
+    width: 210px;
+    max-height: 205px;
     padding: 6px 8px;
   }
   .hud-command-dock {
@@ -1783,6 +1807,52 @@ body {
   .minimap-canvas-wrap {
     width: 152px;
     height: 152px;
+  }
+}
+
+@media (max-width: 960px) {
+  .hud-objectives-bar {
+    top: 84px;
+    max-width: calc(100vw - 24px);
+  }
+  .hud-squad-rail {
+    top: 118px;
+    max-height: calc(100vh - 340px);
+  }
+  .hud-report-scroll {
+    top: 118px;
+    width: 210px;
+  }
+  .hud-selection-card {
+    bottom: 152px;
+    width: 196px;
+    max-height: 176px;
+  }
+  .hud-command-dock {
+    left: 12px;
+    transform: none;
+    align-items: flex-start;
+    max-width: calc(100vw - 196px);
+  }
+  .command-panel {
+    flex-wrap: wrap;
+  }
+  .cmd-btn {
+    width: 56px;
+  }
+  .cmd-subkey {
+    display: none;
+  }
+  .control-hint-bar {
+    display: none;
+  }
+  .hud-minimap-panel {
+    width: 164px;
+    padding: 6px;
+  }
+  .minimap-canvas-wrap {
+    width: 148px;
+    height: 148px;
   }
 }
 
