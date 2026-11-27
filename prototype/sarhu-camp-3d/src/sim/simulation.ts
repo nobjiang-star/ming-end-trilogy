@@ -847,18 +847,20 @@ export class BattleSimulation {
           sq.attackTargetSquadId = null;
           sq.command = 'GARRISON';
           sq.garrisonFortId = fort.id;
-          sq.garrisonRampAssignments = computeRampartAssignments(fort, sq.aliveCount);
-          sq.garrisonAssignedAliveCount = sq.aliveCount;
-          sq.targetX = fort.center.x;
-          sq.targetZ = fort.center.z;
-          sq.facing = fort.facing;
+          const aliveList: InternalSoldier[] = [];
           for (let j = 0; j < sq.members.length; j++) {
-            const m = sq.members[j];
-            if (!m.alive) continue;
+            if (sq.members[j].alive) aliveList.push(sq.members[j]);
+          }
+          this.assignSortedRampartSlots(sq, fort, aliveList);
+          for (let j = 0; j < aliveList.length; j++) {
+            const m = aliveList[j];
             m.dismounting = false;
             m.dismountFortId = null;
             m.garrisonClimbing = true;
           }
+          sq.targetX = fort.center.x;
+          sq.targetZ = fort.center.z;
+          sq.facing = fort.facing;
         } else {
           // 长枪 / 刀盾：于城门/壁足内侧结阵守门（不登马道）
           this.clearSquadGarrison(sq);
@@ -1527,10 +1529,10 @@ export class BattleSimulation {
     const spRear = p(SARHU_OPENING.rearSpearT, 0);
     const fireL = p(SARHU_OPENING.rearFireT, -16 * latMul);
     const fireR = p(SARHU_OPENING.rearFireT, 16 * latMul);
-    const archL = p(SARHU_OPENING.rearFireT + 7, -18 * latMul);
-    const archR = p(SARHU_OPENING.rearFireT + 7, 18 * latMul);
-    const cavL = p(SARHU_OPENING.rearCavT, -26 * latMul);
-    const cavR = p(SARHU_OPENING.rearCavT, 26 * latMul);
+    const archL = p(SARHU_OPENING.rearArchT, -12 * latMul);
+    const archR = p(SARHU_OPENING.rearArchT, 12 * latMul);
+    const cavL = p(SARHU_OPENING.rearCavT, -29 * latMul);
+    const cavR = p(SARHU_OPENING.rearCavT, 29 * latMul);
     this.createSquad('ming-spear-3', '步营·前锋长枪右营', 'ming', 'ming_spearman', this.scaledCount(110), spRear.x, spRear.z, face, 'HOLD_FORMATION', 0, true);
     this.createSquad('ming-fire-1', '步营·火绳鸟铳左营', 'ming', 'ming_matchlock', this.scaledCount(86), fireL.x, fireL.z, face - 0.02, 'HOLD_FORMATION', 0.9, true);
     this.createSquad('ming-fire-2', '车营·下车鸟铳右营', 'ming', 'ming_matchlock', this.scaledCount(86), fireR.x, fireR.z, face + 0.04, 'HOLD_FORMATION', 0.9, true);
@@ -1646,8 +1648,8 @@ export class BattleSimulation {
         'ming',
         'ming_matchlock',
         100,
-        WORLD.campCenter.x + 28,
-        WORLD.campCenter.z - 22,
+        WORLD.campCenter.x + 65,
+        WORLD.campCenter.z - 30,
         1.8,
         'HOLD_FORMATION',
         0.7,
@@ -2267,6 +2269,41 @@ export class BattleSimulation {
     return nudgeToSafeTerrain(gc.x - fwdX * 2.8, gc.z - fwdZ * 2.8, 0.5, false);
   }
 
+  /** 将女墙高处槽位优先分配给已在墙上或距离营垒最近的士兵，避免后排预备队抢先堵塞马道口 */
+  private assignSortedRampartSlots(
+    sq: InternalSquad,
+    fort: FortificationDef,
+    aliveList: InternalSoldier[],
+  ): void {
+    const rawAssignments = computeRampartAssignments(fort, aliveList.length);
+    const ranked: Array<{ aliveIdx: number; score: number }> = new Array(aliveList.length);
+    for (let j = 0; j < aliveList.length; j++) {
+      const m = aliveList[j];
+      const dx = m.x - fort.center.x;
+      const dz = m.z - fort.center.z;
+      const dSq = dx * dx + dz * dz;
+      ranked[j] = { aliveIdx: j, score: m.onWall ? -1e9 + dSq : dSq };
+    }
+    ranked.sort((a, b) => a.score - b.score);
+
+    const ordered: RampartSlot[] = new Array(aliveList.length);
+    for (let k = 0; k < ranked.length; k++) {
+      const slot = rawAssignments[k] ?? rawAssignments[rawAssignments.length - 1];
+      const aIdx = ranked[k].aliveIdx;
+      ordered[aIdx] = slot;
+      const m = aliveList[aIdx];
+      m.rampartSlotX = slot.x;
+      m.rampartSlotZ = slot.z;
+      m.rampartYOffset = slot.yOffset;
+      m.rampartFacing = slot.facing;
+      m.rampartCoverCos = slot.coverCos;
+      m.slotX = slot.x;
+      m.slotZ = slot.z;
+    }
+    sq.garrisonRampAssignments = ordered;
+    sq.garrisonAssignedAliveCount = aliveList.length;
+  }
+
   private pickNearestRampPoint(fort: FortificationDef, x: number, z: number): Vec2 {
     if (fort.rampPoints.length === 0) return fort.center;
     let best = fort.rampPoints[0];
@@ -2280,6 +2317,46 @@ export class BattleSimulation {
       }
     }
     return best;
+  }
+
+  /** 若士兵位于营垒外围正面/侧翼，先导引至城门内侧或敞口后翼外缘，防止顶死在闭弧前墙外 */
+  private computeFortExteriorBypassGoal(
+    fort: FortificationDef,
+    sx: number,
+    sz: number,
+    rampPt?: Vec2,
+  ): Vec2 | null {
+    const cx = fort.center.x;
+    const cz = fort.center.z;
+    const fwdX = Math.sin(fort.facing);
+    const fwdZ = Math.cos(fort.facing);
+    const rightX = Math.cos(fort.facing);
+    const rightZ = -Math.sin(fort.facing);
+    const relFwd = (sx - cx) * fwdX + (sz - cz) * fwdZ;
+    const relRight = (sx - cx) * rightX + (sz - cz) * rightZ;
+    const distToCenter = hypot(sx - cx, sz - cz);
+
+    if (fort.kind === 'earth_palisade') {
+      if (rampPt) {
+        const rampFwd = (rampPt.x - cx) * fwdX + (rampPt.z - cz) * fwdZ;
+        if (rampFwd < -1.0 && relFwd > -1.0) {
+          const gatePt = this.getFortGateSegmentCenter(fort);
+          return { x: gatePt.x - fwdX * 2.5, z: gatePt.z - fwdZ * 2.5 };
+        }
+      }
+      return null;
+    }
+
+    const rearEntryThreshold = -fort.radius * 0.54;
+    if (relFwd > rearEntryThreshold && distToCenter >= fort.radius * 0.68) {
+      const sideSign = relRight >= 0 ? 1 : -1;
+      const flankDist = fort.radius * 0.84;
+      return {
+        x: cx + rightX * (sideSign * flankDist) + fwdX * (-fort.radius * 0.60),
+        z: cz + rightZ * (sideSign * flankDist) + fwdZ * (-fort.radius * 0.60),
+      };
+    }
+    return null;
   }
 
   private isNearAnyFortBounds(x: number, z: number): boolean {
@@ -2713,21 +2790,21 @@ export class BattleSimulation {
             sq.garrisonRampAssignments.length !== aliveList.length ||
             sq.garrisonAssignedAliveCount !== aliveList.length
           ) {
-            sq.garrisonRampAssignments = computeRampartAssignments(fort, aliveList.length);
-            sq.garrisonAssignedAliveCount = aliveList.length;
-          }
-          const assign = sq.garrisonRampAssignments;
-          for (let j = 0; j < aliveList.length; j++) {
-            const s = aliveList[j];
-            const slot = assign[j];
-            if (slot) {
-              s.rampartSlotX = slot.x;
-              s.rampartSlotZ = slot.z;
-              s.rampartYOffset = slot.yOffset;
-              s.rampartFacing = slot.facing;
-              s.rampartCoverCos = slot.coverCos;
-              s.slotX = slot.x;
-              s.slotZ = slot.z;
+            this.assignSortedRampartSlots(sq, fort, aliveList);
+          } else {
+            const assign = sq.garrisonRampAssignments;
+            for (let j = 0; j < aliveList.length; j++) {
+              const s = aliveList[j];
+              const slot = assign[j];
+              if (slot) {
+                s.rampartSlotX = slot.x;
+                s.rampartSlotZ = slot.z;
+                s.rampartYOffset = slot.yOffset;
+                s.rampartFacing = slot.facing;
+                s.rampartCoverCos = slot.coverCos;
+                s.slotX = slot.x;
+                s.slotZ = slot.z;
+              }
             }
           }
           continue;
@@ -2970,6 +3047,7 @@ export class BattleSimulation {
 
       let goalX = s.slotX;
       let goalZ = s.slotZ;
+      let isIntermediateGoal = false;
       const isRampartGarrison =
         sq.command === 'GARRISON' &&
         sq.garrisonFortId !== null &&
@@ -3002,7 +3080,17 @@ export class BattleSimulation {
           }
         }
       } else if (isRampartGarrison && garrisonFort) {
-        if (s.rampartYOffset <= 0.25) {
+        const rampPt = this.pickNearestRampPoint(garrisonFort, s.x, s.z);
+        const bypass = !s.onWall
+          ? this.computeFortExteriorBypassGoal(garrisonFort, s.x, s.z, rampPt)
+          : null;
+
+        if (bypass) {
+          goalX = bypass.x;
+          goalZ = bypass.z;
+          isIntermediateGoal = true;
+          s.garrisonClimbing = false;
+        } else if (s.rampartYOffset <= 0.25) {
           s.onWall = false;
           s.garrisonClimbing = false;
           s.wallElevation = 0;
@@ -3013,31 +3101,33 @@ export class BattleSimulation {
           goalX = s.rampartSlotX;
           goalZ = s.rampartSlotZ;
         } else {
-          const rampPt = this.pickNearestRampPoint(garrisonFort, s.rampartSlotX, s.rampartSlotZ);
           const distToRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
           const distToSlot = hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z);
           const fwdX = Math.sin(garrisonFort.facing);
           const fwdZ = Math.cos(garrisonFort.facing);
           const relFwd = (s.x - garrisonFort.center.x) * fwdX + (s.z - garrisonFort.center.z) * fwdZ;
-          const rampFwd = (rampPt.x - garrisonFort.center.x) * fwdX + (rampPt.z - garrisonFort.center.z) * fwdZ;
-          const onWallFrontSide = garrisonFort.kind === 'earth_palisade' && rampFwd < -1.0 && relFwd > -1.0;
-
-          if (onWallFrontSide) {
-            const gatePt = this.getFortGateSegmentCenter(garrisonFort);
-            goalX = gatePt.x - fwdX * 2.5;
-            goalZ = gatePt.z - fwdZ * 2.5;
+          const distToCenter = hypot(s.x - garrisonFort.center.x, s.z - garrisonFort.center.z);
+          const insideCourtyard = distToCenter <= garrisonFort.radius * 0.78 && relFwd <= 0.5;
+          s.garrisonClimbing = distToRamp <= 8.8 || distToSlot <= 5.5 || insideCourtyard;
+          if (distToRamp <= 6.6 || distToSlot <= 4.5) {
+            s.onWall = true;
             s.garrisonClimbing = false;
+            goalX = s.rampartSlotX;
+            goalZ = s.rampartSlotZ;
           } else {
-            s.garrisonClimbing = distToRamp <= 7.5 || distToSlot <= 5.5;
-            if (distToRamp <= 4.5 || distToSlot <= 3.5) {
-              s.onWall = true;
-              s.garrisonClimbing = false;
-              goalX = s.rampartSlotX;
-              goalZ = s.rampartSlotZ;
-            } else {
-              goalX = rampPt.x;
-              goalZ = rampPt.z;
-            }
+            goalX = rampPt.x;
+            goalZ = rampPt.z;
+            isIntermediateGoal = true;
+          }
+        }
+      } else if (sq.command === 'GARRISON' && sq.garrisonFortId !== null && !s.isCavalry) {
+        const gFort = this.fortDefMap.get(sq.garrisonFortId);
+        if (gFort) {
+          const bypass = this.computeFortExteriorBypassGoal(gFort, s.x, s.z);
+          if (bypass) {
+            goalX = bypass.x;
+            goalZ = bypass.z;
+            isIntermediateGoal = true;
           }
         }
       } else if (nearbyEnemy && sq.orderState !== 'ROUTED' && sq.command !== 'WITHDRAW') {
@@ -3071,7 +3161,9 @@ export class BattleSimulation {
         dirX = 0;
         dirZ = 0;
       } else if (goalDist > 0.22) {
-        const pullScale = Math.min(1, goalDist / (s.isCavalry ? 2.2 : 1.35));
+        const pullScale = isIntermediateGoal
+          ? 1.0
+          : Math.min(1, goalDist / (s.isCavalry ? 2.2 : 1.35));
         const invGoalDist = 1 / goalDist;
         dirX = toGoalX * invGoalDist * pullScale;
         dirZ = toGoalZ * invGoalDist * pullScale;
@@ -3092,7 +3184,12 @@ export class BattleSimulation {
         this.sepForceScratch.x = s.sepX;
         this.sepForceScratch.z = s.sepZ;
       }
-      const sepWeight = s.onWall ? 0.25 : s.isCavalry ? 0.65 : 0.6;
+      const sepWeight =
+        s.onWall || isRampartGarrison
+          ? 0.2
+          : s.isCavalry
+            ? 0.65
+            : 0.6;
       computeUnstuckNudgeInto(dirX, dirZ, s.stuckTimer, goalDist, i, this.unstuckScratch);
 
       // 阵列深排前顶抗压感（line / dense 接敌或远距推进时沿阵面法向提供稳重顶推；临近落点时取消以防越位挤成一团）
@@ -3145,6 +3242,8 @@ export class BattleSimulation {
       if (sq.orderState === 'ROUTED') stateSpeedMul = 1.22;
       else if (sq.command === 'CHARGE' && !slopeForbidsCharge)
         stateSpeedMul = s.isCavalry ? 1.45 : 1.28;
+      else if (sq.command === 'GARRISON' && !s.onWall && !s.inMelee)
+        stateSpeedMul = s.rampartYOffset > 0.25 ? 1.65 : 0.85;
       else if (sq.command === 'WITHDRAW') stateSpeedMul = 1.04;
       else if (sq.command === 'HOLD_FORMATION' && !s.inMelee) stateSpeedMul = 0.86;
 
@@ -3314,7 +3413,7 @@ export class BattleSimulation {
           : s.rampartYOffset > 0
             ? s.rampartYOffset
             : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
-        const stepElev = dt * 5.0;
+        const stepElev = dt * 11.0;
         if (s.wallElevation < targetElev) {
           s.wallElevation = Math.min(targetElev, s.wallElevation + stepElev);
         } else if (s.wallElevation > targetElev) {
@@ -3554,6 +3653,10 @@ export class BattleSimulation {
 
     if (sq.volleyCooldown <= 0) {
       let shooters = 0;
+      let wallShooters = 0;
+      let wallX = 0;
+      let wallY = 0;
+      let wallZ = 0;
       for (let i = 0; i < aliveList.length; i++) {
         const s = aliveList[i];
         if (!s.inMelee && s.arrowsLeft > 0) {
@@ -3561,6 +3664,12 @@ export class BattleSimulation {
           s.arrowsLeft = Math.max(0, s.arrowsLeft - 1);
           s.fireAnimTimer = 0.48;
           s.facing = aimFacing;
+          if (s.onWall) {
+            wallShooters++;
+            wallX += s.x;
+            wallY += s.y;
+            wallZ += s.z;
+          }
         }
       }
       if (shooters === 0) return;
@@ -3568,12 +3677,15 @@ export class BattleSimulation {
       const rateMul = gateFocus ? 1.15 : 1.0;
       sq.volleyCooldown = (MING_ARCHER_COOLDOWN_SEC + (this.nextRand() - 0.5) * 0.4) / rateMul;
       const dist = hypot(target.centerX - sq.centerX, target.centerZ - sq.centerZ);
+      const originX = wallShooters > 0 ? wallX / wallShooters : sq.centerX;
+      const originY = (wallShooters > 0 ? wallY / wallShooters : sq.centerY) + 1.5;
+      const originZ = wallShooters > 0 ? wallZ / wallShooters : sq.centerZ;
 
       this.frameEvents.push({
         type: 'arrow_volley',
-        x: sq.centerX,
-        y: sq.centerY + 1.5,
-        z: sq.centerZ,
+        x: originX,
+        y: originY,
+        z: originZ,
         targetX: target.centerX,
         targetY: target.centerY + 1.0,
         targetZ: target.centerZ,
@@ -4831,7 +4943,7 @@ export class BattleSimulation {
           const fst = this.fortStateMap.get(sq.garrisonFortId);
           if (fst) {
             fst.garrisonSquadIds.push(sq.id);
-            fst.garrisonUnitCount += onWallCnt > 0 ? onWallCnt : alive;
+            fst.garrisonUnitCount += onWallCnt;
           }
         }
         let nearFort = false;

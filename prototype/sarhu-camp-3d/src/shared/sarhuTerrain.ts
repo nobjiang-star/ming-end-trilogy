@@ -434,8 +434,9 @@ export const SARHU_OPENING_CONFIG = {
   frontShieldT: 144,
   frontSpearT: 132,
   rearSpearT: 82,
-  rearFireT: 68,
-  rearCavT: 56,
+  rearFireT: 70,
+  rearArchT: 50,
+  rearCavT: 62,
   // 半渡友军登岸归建 X 阈值（东岸离开交汇浅滩）
   halfCrossingRescueMinX: -115,
   // 吉林崖远方援军靠近触发半径

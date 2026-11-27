@@ -1711,9 +1711,9 @@ function buildSarhuStage2Scenery(
     if (isNearSarhuFortificationOrClearZone(x, z)) continue;
 
     const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y - 0.45, z);
-    dummy.rotation.set((rng() - 0.5) * 0.45, rng() * Math.PI * 2, (rng() - 0.5) * 0.45);
     const sc = onJilin ? 1.8 + rng() * 2.8 : 1.3 + rng() * 2.6;
+    dummy.position.set(x, y - Math.max(0.5, sc * 0.55), z);
+    dummy.rotation.set((rng() - 0.5) * 0.45, rng() * Math.PI * 2, (rng() - 0.5) * 0.45);
     dummy.scale.set(sc * (0.9 + rng() * 0.5), sc * (0.7 + rng() * 0.7), sc * (0.85 + rng() * 0.45));
     dummy.updateMatrix();
     outcropMatrices.push(dummy.matrix.clone());

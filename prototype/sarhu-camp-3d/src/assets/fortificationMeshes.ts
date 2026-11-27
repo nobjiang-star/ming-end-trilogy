@@ -580,9 +580,9 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       );
       bermGeos.push(berm);
 
-      // B) 墙顶内侧可通行木栈道平台 + 支撑木柱
-      const catwalkW = 3.1;
-      const catwalkOffset = 1.95;
+      // B) 墙顶内侧加宽可通行木栈道平台 + 支撑木柱（双排弓铳战位全覆）
+      const catwalkW = fort.kind === 'earthwork_redoubt' ? 3.9 : 3.7;
+      const catwalkOffset = 2.25;
       const cwX = basis.midX - basis.outX * catwalkOffset;
       const cwZ = basis.midZ - basis.outZ * catwalkOffset;
       const cwY = midY + fort.wallHeight;
@@ -600,8 +600,8 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       const postCount = Math.max(2, Math.floor(basis.len / 4.2) + 1);
       for (let p = 0; p < postCount; p++) {
         const t = postCount === 1 ? 0 : p / (postCount - 1) - 0.5;
-        const px = cwX + basis.dirX * (t * (basis.len - 0.6)) - basis.outX * 1.15;
-        const pz = cwZ + basis.dirZ * (t * (basis.len - 0.6)) - basis.outZ * 1.15;
+        const px = cwX + basis.dirX * (t * (basis.len - 0.6)) - basis.outX * 1.55;
+        const pz = cwZ + basis.dirZ * (t * (basis.len - 0.6)) - basis.outZ * 1.55;
         const py = sampleTerrainHeight(px, pz);
         const pH = Math.max(1.2, cwY - py + 0.5);
         addCylinderPart(plankGeos, 0.11, 0.13, pH, 6, px, py + pH * 0.5 - 0.3, pz);

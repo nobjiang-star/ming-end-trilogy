@@ -243,17 +243,17 @@ function buildSarhuEastPalisade(): FortificationDef {
     localToWorld(center, facing, 22.0, -7.4),
   ];
 
-  // 56 个双排登墙女墙战位（前排 28 + 后排 28，含门楼栈桥 4 位）
+  // 76 个双排登墙女墙战位（前排 38 + 后排 38，含门楼栈桥 4 位）
   const rampartSlots: RampartSlot[] = [];
-  addLineRampartSlots(rampartSlots, center, facing, id, -37.5, -3.4, -21.5, -1.1, 6, wallHeight, 1.75, 3.25);
-  addLineRampartSlots(rampartSlots, center, facing, id, -20.5, -0.95, -5.6, -0.05, 6, wallHeight, 1.75, 3.25);
+  addLineRampartSlots(rampartSlots, center, facing, id, -37.5, -3.4, -21.5, -1.1, 9, wallHeight, 1.75, 3.25);
+  addLineRampartSlots(rampartSlots, center, facing, id, -20.5, -0.95, -5.6, -0.05, 9, wallHeight, 1.75, 3.25);
   // 门楼栈桥 2+2 位
   for (const lx of [-2.4, 2.4]) {
     rampartSlots.push(makeSlot(center, facing, id, lx, -1.25, 3.35, 0, 0.76));
     rampartSlots.push(makeSlot(center, facing, id, lx, -2.65, 3.35, 0, 0.58));
   }
-  addLineRampartSlots(rampartSlots, center, facing, id, 5.6, -0.05, 20.5, -0.95, 6, wallHeight, 1.75, 3.25);
-  addLineRampartSlots(rampartSlots, center, facing, id, 21.5, -1.1, 37.5, -3.4, 6, wallHeight, 1.75, 3.25);
+  addLineRampartSlots(rampartSlots, center, facing, id, 5.6, -0.05, 20.5, -0.95, 9, wallHeight, 1.75, 3.25);
+  addLineRampartSlots(rampartSlots, center, facing, id, 21.5, -1.1, 37.5, -3.4, 9, wallHeight, 1.75, 3.25);
 
   return {
     id,
@@ -342,12 +342,12 @@ function buildSarhuNorthWatchtower(): FortificationDef {
 
 function buildSuziFordRedoubt(): FortificationDef {
   const id = 'suzi_ford_redoubt';
-  const center: Vec2 = { x: -120, z: -14 };
+  const center: Vec2 = { x: -130, z: -24 };
   const facing = 1.55; // 主正面朝东（+X），圆弧马蹄形兼顾西侧苏子河浅滩与北侧浑河谷地
   const wallHeight = 2.6;
 
-  // 马蹄形 5 段野战护滩土垒（半径 ~9.8m；在偏西南侧留出敞口马道方便明军出入）
-  const r = 9.8;
+  // 加宽马蹄形 5 段野战护滩土垒（半径 12.2m；西南侧留出敞口双马道方便明军登墙）
+  const r = 12.2;
   const arcAngles = [-2.25, -1.35, -0.45, 0.45, 1.35, 2.25];
   const wallSegments: WallSegment[] = [];
   for (let i = 0; i < arcAngles.length - 1; i++) {
@@ -358,22 +358,22 @@ function buildSuziFordRedoubt(): FortificationDef {
     const az = Math.cos(a0) * r;
     const bx = -Math.sin(a1) * r;
     const bz = Math.cos(a1) * r;
-    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.2, wallHeight));
+    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.3, wallHeight));
   }
 
-  // 后方双马道（朝西南/南侧明军渡口援路方向）
+  // 后侧双马道（位于马蹄敞口内翼，兼顾南北两翼来援步营快速登城）
   const rampPoints: Vec2[] = [
-    localToWorld(center, facing, 0.0, -9.8),
-    localToWorld(center, facing, -3.4, -8.0),
+    localToWorld(center, facing, -5.8, -7.4),
+    localToWorld(center, facing, 5.8, -7.4),
   ];
 
-  // 32 个弧形双排女墙战位（外圈 18 + 内圈 14，面向东/北/西南全向扼守河口）
+  // 52 个弧形双排女墙战位（外圈 28 + 内圈 24，面向东/北/西南全向扼守河口）
   const rampartSlots: RampartSlot[] = [];
-  for (let i = 0; i < 18; i++) {
-    const a = -2.12 + (i / 17) * 4.24;
+  for (let i = 0; i < 28; i++) {
+    const a = -2.14 + (i / 27) * 4.28;
     const nx = -Math.sin(a);
     const nz = Math.cos(a);
-    const rr = r - 1.65;
+    const rr = r - 1.55;
     const wPos = localToWorld(center, facing, nx * rr, nz * rr);
     const worldOutFacing = Math.atan2(
       nx * Math.cos(facing) + nz * Math.sin(facing),
@@ -388,11 +388,11 @@ function buildSuziFordRedoubt(): FortificationDef {
       coverCos: 0.72,
     });
   }
-  for (let i = 0; i < 14; i++) {
-    const a = -1.96 + (i / 13) * 3.92;
+  for (let i = 0; i < 24; i++) {
+    const a = -2.02 + (i / 23) * 4.04;
     const nx = -Math.sin(a);
     const nz = Math.cos(a);
-    const rr = r - 3.05;
+    const rr = r - 3.35;
     const wPos = localToWorld(center, facing, nx * rr, nz * rr);
     const worldOutFacing = Math.atan2(
       nx * Math.cos(facing) + nz * Math.sin(facing),
@@ -415,7 +415,7 @@ function buildSuziFordRedoubt(): FortificationDef {
     faction: 'ming',
     kind: 'earthwork_redoubt',
     center,
-    radius: 13,
+    radius: 15,
     wallHeight,
     facing,
     maxHp: 1700,
@@ -432,9 +432,9 @@ function buildEastSlopeRedoubt(): FortificationDef {
   const facing = 1.85; // 面向东北东，扼守东坡走廊南侧翼
   const wallHeight = 2.8;
 
-  // 折弧型前哨土垒（4 段前弧围护，后侧敞口设马道）
-  const r = 11.0;
-  const arcAngles = [-1.85, -0.95, 0.0, 0.95, 1.85];
+  // 折弧型前哨土垒（4 段前弧围护，后侧敞口设双马道）
+  const r = 12.6;
+  const arcAngles = [-1.95, -0.98, 0.0, 0.98, 1.95];
   const wallSegments: WallSegment[] = [];
   for (let i = 0; i < arcAngles.length - 1; i++) {
     const a0 = arcAngles[i];
@@ -447,17 +447,17 @@ function buildEastSlopeRedoubt(): FortificationDef {
   }
 
   const rampPoints: Vec2[] = [
-    localToWorld(center, facing, -3.4, -7.8),
-    localToWorld(center, facing, 3.4, -7.8),
+    localToWorld(center, facing, -4.0, -8.8),
+    localToWorld(center, facing, 4.0, -8.8),
   ];
 
-  // 28 个前哨战位（外圈 16 + 内圈 12）
+  // 50 个前哨战位（外圈 27 + 内圈 23）
   const rampartSlots: RampartSlot[] = [];
-  for (let i = 0; i < 16; i++) {
-    const a = -1.72 + (i / 15) * 3.44;
+  for (let i = 0; i < 27; i++) {
+    const a = -1.82 + (i / 26) * 3.64;
     const nx = -Math.sin(a);
     const nz = Math.cos(a);
-    const rr = r - 1.85;
+    const rr = r - 1.65;
     const wPos = localToWorld(center, facing, nx * rr, nz * rr);
     const worldOutFacing = Math.atan2(
       nx * Math.cos(facing) + nz * Math.sin(facing),
@@ -472,11 +472,11 @@ function buildEastSlopeRedoubt(): FortificationDef {
       coverCos: 0.72,
     });
   }
-  for (let i = 0; i < 12; i++) {
-    const a = -1.56 + (i / 11) * 3.12;
+  for (let i = 0; i < 23; i++) {
+    const a = -1.7 + (i / 22) * 3.4;
     const nx = -Math.sin(a);
     const nz = Math.cos(a);
-    const rr = r - 3.35;
+    const rr = r - 3.45;
     const wPos = localToWorld(center, facing, nx * rr, nz * rr);
     const worldOutFacing = Math.atan2(
       nx * Math.cos(facing) + nz * Math.sin(facing),
@@ -499,7 +499,7 @@ function buildEastSlopeRedoubt(): FortificationDef {
     faction: 'ming',
     kind: 'earthwork_redoubt',
     center,
-    radius: 15,
+    radius: 16,
     wallHeight,
     facing,
     maxHp: 1650,

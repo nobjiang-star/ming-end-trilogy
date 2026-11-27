@@ -1865,8 +1865,14 @@ export class HudController {
       const isSelected = perfInfo.selectedFortId === fort.id;
       const garrisonHover = anyMingInfantrySel && isHovered && fort.faction === 'ming';
       const gateText = breached ? '城门已破' : `城门完整 ${hpPct}%`;
-      const garrisonText = garrisonCount > 0 ? `登墙 ${garrisonCount} 人` : '可登墙守垒';
-      const summary = `${hpPct}|${breached ? 1 : 0}|${garrisonCount}|${isHovered ? 1 : 0}|${isSelected ? 1 : 0}|${garrisonHover ? 1 : 0}`;
+      const garrisonSquadCount = rt?.garrisonSquadIds.length ?? 0;
+      const garrisonText =
+        garrisonCount > 0
+          ? `登墙 ${garrisonCount} 人`
+          : garrisonSquadCount > 0
+            ? `集结守垒 (${garrisonSquadCount} 营)`
+            : '可登墙守垒';
+      const summary = `${hpPct}|${breached ? 1 : 0}|${garrisonCount}|${garrisonSquadCount}|${isHovered ? 1 : 0}|${isSelected ? 1 : 0}|${garrisonHover ? 1 : 0}`;
       if (summary !== fNode.lastSummary) {
         fNode.lastSummary = summary;
         fNode.hpFillEl.style.width = `${hpPct}%`;

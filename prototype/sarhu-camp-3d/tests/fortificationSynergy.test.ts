@@ -229,3 +229,99 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
   sarhuSim.updateMingArcherSquad(arch1, 0.5);
   assert.ok(Math.abs(arch1.volleyCooldown - 2.5) < 1e-6, 'ming_archer must be immune to windstorm reload penalty');
 });
+
+test('Sarhu grand7000 opening spawns clear all forts and ming-arch-1 climbs suzi_ford_redoubt cleanly within 15s', () => {
+  const client = new SyncSimulationClient(3.0, 'sarhu', 0.05);
+  const forts = getFortificationsForScenario('sarhu');
+  const redoubt = forts.find((f) => f.id === 'suzi_ford_redoubt')!;
+  assert.ok(redoubt, 'Expected suzi_ford_redoubt');
+  assert.ok(redoubt.rampartSlots.length >= 48, `Expected expanded redoubt slots >= 48, got ${redoubt.rampartSlots.length}`);
+
+  const meta0 = client.getMetaState();
+  for (const sq of meta0.squads) {
+    for (const f of forts) {
+      const dist = Math.hypot(sq.centerX - f.center.x, sq.centerZ - f.center.z);
+      assert.ok(
+        dist >= 22,
+        `Squad ${sq.id} spawned too close (${dist.toFixed(1)}m < 22m) to fort ${f.id}`,
+      );
+    }
+  }
+
+  const fire1 = meta0.squads.find((s) => s.id === 'ming-fire-1')!;
+  const arch1 = meta0.squads.find((s) => s.id === 'ming-arch-1')!;
+  const fireArchDist = Math.hypot(fire1.centerX - arch1.centerX, fire1.centerZ - arch1.centerZ);
+  assert.ok(fireArchDist >= 18, `Expected ming-arch-1 >= 18m behind ming-fire-1, got ${fireArchDist.toFixed(1)}m`);
+  assert.ok(arch1.centerX < fire1.centerX, 'Expected ming-arch-1 behind (west of) ming-fire-1');
+
+  // Verify truthful garrisonUnitCount === 0 initially
+  const redoubtRt0 = meta0.fortifications!.find((f) => f.id === redoubt.id)!;
+  assert.equal(redoubtRt0.garrisonUnitCount, 0);
+
+  // Order ming-arch-1 to garrison suzi_ford_redoubt from its real opening position
+  client.setPaused(false);
+  client.selectSquads(['ming-arch-1'], false);
+  client.issueGarrison(redoubt.id);
+
+  for (let i = 0; i < Math.ceil(15 / 0.05); i++) {
+    client.tick(0.05, 1);
+  }
+
+  const state15 = client.getFullState();
+  const archAfter = state15.squads.find((s) => s.id === 'ming-arch-1')!;
+  const cav1After = state15.squads.find((s) => s.id === 'ming-cav-1')!;
+  assert.equal(archAfter.garrisonFortId, redoubt.id);
+  const mountedArchers = state15.soldiers.filter(
+    (s) => s.squadId === 'ming-arch-1' && s.alive && s.onWall,
+  );
+  assert.ok(
+    mountedArchers.length >= 30,
+    `Expected >= 30 ming-arch-1 soldiers onWall within 15s, got ${mountedArchers.length}`,
+  );
+  assert.ok(
+    (archAfter.tacticalFlags & TACTICAL_FLAGS.ON_RAMPART) !== 0,
+    'Expected ON_RAMPART tactical flag on ming-arch-1',
+  );
+  assert.ok(
+    (archAfter.tacticalFlags & TACTICAL_FLAGS.FORT_COVER) !== 0,
+    'Expected FORT_COVER tactical flag on ming-arch-1',
+  );
+  const redoubtRt15 = state15.fortifications!.find((f) => f.id === redoubt.id)!;
+  assert.equal(redoubtRt15.garrisonUnitCount, mountedArchers.length);
+  assert.equal(cav1After.onWallCount ?? 0, 0);
+  const cavDist = Math.hypot(cav1After.centerX - redoubt.center.x, cav1After.centerZ - redoubt.center.z);
+  assert.ok(cavDist >= redoubt.radius, `Expected ming-cav-1 outside redoubt (${cavDist.toFixed(1)}m)`);
+
+  // Advance a Later Jin squad within mounted bow range (48m < 58.88m) of suzi_ford_redoubt and verify elevated arrow volleys
+  const rawSim = (client as any).sim;
+  const jinSquad = rawSim.squads.find((s: any) => s.faction === 'laterjin' && s.aliveCount > 0);
+  assert.ok(jinSquad, 'Expected an alive Later Jin squad');
+  jinSquad.centerX = redoubt.center.x + 48;
+  jinSquad.centerZ = redoubt.center.z;
+  for (const m of jinSquad.members) {
+    if (!m.alive) continue;
+    m.x = jinSquad.centerX;
+    m.z = jinSquad.centerZ;
+    m.y = sampleTerrainHeight(m.x, m.z);
+  }
+  const archRaw = rawSim.squadMap.get('ming-arch-1');
+  archRaw.volleyCooldown = 0;
+
+  let elevatedArrowVolleys = 0;
+  for (let i = 0; i < Math.ceil(6 / 0.05); i++) {
+    client.tick(0.05, 1);
+    const evs: BattleEvent[] = [];
+    client.drainEvents(evs);
+    for (const ev of evs) {
+      if (ev.type === 'arrow_volley' && ev.squadId === 'ming-arch-1') {
+        const groundY = sampleTerrainHeight(ev.x, ev.z);
+        if (ev.y > groundY + 2.5) elevatedArrowVolleys++;
+      }
+    }
+    if (elevatedArrowVolleys >= 1) break;
+  }
+  assert.ok(
+    elevatedArrowVolleys >= 1,
+    `Expected elevated arrow_volley events from suzi_ford_redoubt wall, got ${elevatedArrowVolleys}`,
+  );
+});
