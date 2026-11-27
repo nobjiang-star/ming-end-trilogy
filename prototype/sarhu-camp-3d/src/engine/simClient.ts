@@ -58,7 +58,8 @@ export interface ISimulationClient {
 
   issueMove(worldX: number, worldZ: number, facing?: number, options?: MoveOrderOptions): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
-  issueCommand(cmd: SquadCommand): void;
+  issueCommand(cmd: SquadCommand, targetFortId?: string): void;
+  issueGarrison(targetFortId?: string): void;
   issueAttackSquad(targetSquadId: string, forceCharge?: boolean): void;
   setFormationShape(shape: FormationShape): void;
   toggleFireAtWill(): boolean;
@@ -263,8 +264,12 @@ export class SyncSimulationClient implements ISimulationClient {
     this.sim.issueMoveLine(start, end);
   }
 
-  public issueCommand(cmd: SquadCommand): void {
-    this.sim.issueCommand(cmd);
+  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
+    this.sim.issueCommand(cmd, targetFortId);
+  }
+
+  public issueGarrison(targetFortId?: string): void {
+    this.sim.issueCommand('GARRISON', targetFortId);
   }
 
   public issueAttackSquad(targetSquadId: string, forceCharge = false): void {
@@ -626,8 +631,12 @@ export class WorkerSimulationClient implements ISimulationClient {
     this.postAction({ kind: 'issueMoveLine', start, end });
   }
 
-  public issueCommand(cmd: SquadCommand): void {
-    this.postAction({ kind: 'issueCommand', cmd });
+  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
+    this.postAction({ kind: 'issueCommand', cmd, targetFortId });
+  }
+
+  public issueGarrison(targetFortId?: string): void {
+    this.postAction({ kind: 'issueGarrison', targetFortId });
   }
 
   public issueAttackSquad(targetSquadId: string, forceCharge = false): void {
@@ -655,7 +664,7 @@ export class WorkerSimulationClient implements ISimulationClient {
         sq.isVanguardPlayer &&
         !sq.evacuated &&
         sq.aliveCount > 0 &&
-        sq.unitType === 'ming_matchlock'
+        (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer')
       ) {
         anyTarget = true;
         if (!sq.fireAtWill) allEnabled = false;
@@ -664,7 +673,7 @@ export class WorkerSimulationClient implements ISimulationClient {
     const next = anyTarget ? !allEnabled : true;
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      if (sq.selected && sq.unitType === 'ming_matchlock') {
+      if (sq.selected && (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer')) {
         sq.fireAtWill = next;
       }
     }

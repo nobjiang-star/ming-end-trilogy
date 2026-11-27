@@ -1310,9 +1310,10 @@ export function computeTerrainSpeedFactor(
     slopeFactor *= midMul;
   }
 
-  const forestFactor = inForest ? (isCav ? 0.66 : faction === 'laterjin' ? 0.9 : 0.8) : 1.0;
+  const forestFactor = inForest ? (isCav ? 0.72 : faction === 'laterjin' ? 0.9 : 0.8) : 1.0;
   const fordFactor = inFord ? (fordSpeedMulOverride ?? (isCav ? 0.64 : 0.7)) : 1.0;
-  const pathBonus = !inForest && !inFord && isOnWithdrawalPath(x, z) ? 1.05 : 1.0;
+  const pathBonus =
+    !inForest && !inFord && x < -90 && isOnWithdrawalPath(x, z) ? 1.05 : 1.0;
   return clamp(slopeFactor * forestFactor * fordFactor * pathBonus, 0.28, 1.2);
 }
 
@@ -1557,6 +1558,22 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
             : Math.min(8, p.count);
       break;
 
+    case 'ming_archer':
+      baseColSpacing = p.count > 35 ? 1.42 : 1.78;
+      baseRowSpacing = p.count > 35 ? 1.44 : 1.68;
+      maxCols =
+        p.command === 'WITHDRAW'
+          ? p.count > 35
+            ? 8
+            : 4
+          : p.count > 35
+            ? clamp(Math.round(Math.sqrt(p.count * 3.3)), 14, isGrandCount ? 28 : 20)
+            : p.count >= 14
+              ? 9
+              : Math.min(8, p.count);
+      crescentCurve = p.count > 35 ? 0.04 : 0.08;
+      break;
+
     default: // laterjin_archer
       baseColSpacing = p.count > 35 ? 1.45 : 1.8;
       baseRowSpacing = p.count > 35 ? 1.46 : 1.72;
@@ -1687,7 +1704,10 @@ export function estimateSquadFootprint(unitType: UnitType | undefined, count?: n
     };
   }
 
-  const isRanged = unitType === 'ming_matchlock' || unitType === 'laterjin_archer';
+  const isRanged =
+    unitType === 'ming_matchlock' ||
+    unitType === 'ming_archer' ||
+    unitType === 'laterjin_archer';
   const baseCol = isRanged ? (effCount > 35 ? 1.43 : 1.84) : effCount > 35 ? 1.26 : 1.48;
   const baseRow = isRanged ? (effCount > 35 ? 1.45 : 1.72) : effCount > 35 ? 1.3 : 1.48;
   const cols =
@@ -1901,7 +1921,7 @@ export function computeMultiSquadTargets(
     for (let i = 0; i < n; i++) {
       const ut = unitTypes[i];
       if (isCavalryUnit(ut)) cavIndices.push(i);
-      else if (ut === 'ming_matchlock' || ut === 'laterjin_archer') rangedRow.push(i);
+      else if (ut === 'ming_matchlock' || ut === 'ming_archer' || ut === 'laterjin_archer') rangedRow.push(i);
       else meleeRow.push(i);
     }
     const roleGroups =
@@ -2154,7 +2174,7 @@ export function computeLineFormationTargets(
     for (let i = 0; i < n; i++) {
       const ut = unitTypes[i];
       if (isCavalryUnit(ut)) cavIndices.push(i);
-      else if (ut === 'ming_matchlock' || ut === 'laterjin_archer') rangedIndices.push(i);
+      else if (ut === 'ming_matchlock' || ut === 'ming_archer' || ut === 'laterjin_archer') rangedIndices.push(i);
       else if (ut === 'ming_shield_guard') shieldIndices.push(i);
       else spearMeleeIndices.push(i);
     }

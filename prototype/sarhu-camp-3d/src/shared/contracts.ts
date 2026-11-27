@@ -64,11 +64,12 @@ export type Faction = 'ming' | 'laterjin';
 /** 战场剧本模式：萨尔浒第一关 / 独立演武训练场 */
 export type ScenarioId = 'sarhu' | 'training';
 
-/** 七类实战步骑兵种 */
+/** 八类实战步骑兵种 */
 export type UnitType =
   | 'ming_spearman'
   | 'ming_shield_guard'
   | 'ming_matchlock'
+  | 'ming_archer'
   | 'ming_cavalry'
   | 'laterjin_archer'
   | 'laterjin_heavy_melee'
@@ -83,6 +84,7 @@ export function isMingUnit(unitType: UnitType): boolean {
     unitType === 'ming_spearman' ||
     unitType === 'ming_shield_guard' ||
     unitType === 'ming_matchlock' ||
+    unitType === 'ming_archer' ||
     unitType === 'ming_cavalry'
   );
 }
@@ -93,14 +95,15 @@ export type PerformanceTier = 'smooth' | 'standard' | 'ultra' | 'grand7000';
 /** 士气与秩序状态 */
 export type OrderState = 'STEADY' | 'SHAKEN' | 'WAVERING' | 'ROUTED';
 
-/** 编队级战术指令（ADR-023 解除 S 键冲突，补全 ATTACK 集火与 CHARGE 冲锋） */
+/** 编队级战术指令（ADR-023 解除 S 键冲突，补全 ATTACK 集火、CHARGE 冲锋与 GARRISON 登墙守垒） */
 export type SquadCommand =
   | 'HOLD_FORMATION'
   | 'MOVE'
   | 'ATTACK'
   | 'CHARGE'
   | 'STOP'
-  | 'WITHDRAW';
+  | 'WITHDRAW'
+  | 'GARRISON';
 
 /** 主动阵法样式：常规横阵 / 密盾拒骑阵 / 疏散抗箭阵 / 步兵四面圆阵·骑兵楔形冲阵 */
 export type FormationShape = 'line' | 'dense' | 'loose' | 'special';
@@ -155,6 +158,10 @@ export interface SoldierSnapshot {
   upperYawRad?: number;
   /** 受击高光闪边标志 */
   hitFlash?: boolean;
+  /** 是否立于营墙马道/敌台之上 */
+  onWall?: boolean;
+  /** 当前脚下营墙高程偏移（m） */
+  wallElevation?: number;
 }
 
 /** 战术态势位掩码（零分配导出给 HUD 世界旗牌与选中卡显性提示） */
@@ -169,7 +176,14 @@ export const TACTICAL_FLAG = {
   FATIGUED: 1 << 7,
   CAV_QUIVER_LOW: 1 << 8,
   ATTACK_MOVE: 1 << 9,
+  ON_RAMPART: 1 << 10,
+  FORT_COVER: 1 << 11,
+  GATE_SYNERGY: 1 << 12,
+  FORD_VULNERABLE: 1 << 13,
+  FOREST_COVER: 1 << 14,
 } as const;
+
+export const TACTICAL_FLAGS = TACTICAL_FLAG;
 
 export interface SquadSnapshot {
   id: string;
@@ -208,6 +222,18 @@ export interface SquadSnapshot {
   isVanguardPlayer: boolean;
   /** 外围非受控散兵/溃兵/友军哨营 */
   isAmbient?: boolean;
+  /** 当前驻防或登墙的营垒 ID */
+  garrisonFortId?: string | null;
+}
+
+export interface FortificationRuntimeState {
+  id: string;
+  hp: number;
+  maxHp: number;
+  gateBreached: boolean;
+  garrisonSquadIds: string[];
+  garrisonUnitCount: number;
+  ownerFaction: Faction;
 }
 
 export type DispatchTheater = 'player' | 'distant-jilin';
@@ -259,6 +285,7 @@ export interface BattleEvent {
   targetZ?: number;
   faction?: Faction;
   command?: SquadCommand;
+  targetFortId?: string;
   orderState?: OrderState;
   count?: number;
   squadId?: string;
@@ -296,9 +323,12 @@ export interface SimulationState {
   battleRating: BattleRating;
   squads: SquadSnapshot[];
   soldiers: SoldierSnapshot[];
+  fortifications?: FortificationRuntimeState[];
   reports: DispatchReport[];
   events: BattleEvent[];
 }
+
+export type WorldSnapshot = SimulationState;
 
 /**
  * 1619 年三月初一西路杜松军真实两河半岛地理常量（960m×960m 阶段 1 统一配置）

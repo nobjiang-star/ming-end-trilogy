@@ -26,7 +26,7 @@ export interface UnitProfile {
 const DEG_TO_RAD = Math.PI / 180;
 
 /**
- * 七类步骑兵种战斗数值定义表（1619 史实建制比例，含质量/护甲/盾格挡/拒马反骑参数）。
+ * 八类步骑兵种战斗数值定义表（1619 史实建制比例，含质量/护甲/盾格挡/拒马反骑与弓铳分化参数）。
  */
 export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
   ming_spearman: {
@@ -94,6 +94,28 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     moraleBase: 64,
     fatigueRate: 0.92,
     fordSpeedMul: 0.65,
+  },
+  ming_archer: {
+    maxHp: 110,
+    moveSpeed: 1.65,
+    mass: 72,
+    armor: 10,
+    armorPen: 0.24,
+    shieldBlockProb: 0,
+    shieldHalfAngleCos: Math.cos(35 * DEG_TO_RAD),
+    shieldBlockRed: 0,
+    meleeDamage: 8.5,
+    meleeWindupSec: 0.54,
+    meleeInterval: 2.3,
+    meleeRange: 1.85,
+    rangedRange: 46.0,
+    rangedMinRange: 6.0,
+    rangedDamage: 15.5,
+    chargePower: 4.5,
+    antiCavMultiplier: 0.9,
+    moraleBase: 68,
+    fatigueRate: 0.95,
+    fordSpeedMul: 0.68,
   },
   ming_cavalry: {
     maxHp: 178,

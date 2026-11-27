@@ -1,7 +1,7 @@
 import type { Faction, SoldierAnimState, SoldierSnapshot, UnitType } from '../shared/contracts';
 
 /**
- * 与 InstancedArmyRenderer 桶顺序严格对齐的兵种枚举表（3 bits: 0..6）。
+ * 与 InstancedArmyRenderer 桶顺序严格对齐的兵种枚举表（3 bits: 0..7）。
  */
 export const UNIT_TYPE_LIST: readonly UnitType[] = [
   'ming_spearman',
@@ -11,6 +11,7 @@ export const UNIT_TYPE_LIST: readonly UnitType[] = [
   'laterjin_archer',
   'laterjin_heavy_melee',
   'laterjin_cavalry',
+  'ming_archer',
 ];
 
 /**
@@ -39,6 +40,7 @@ export const UNIT_TYPE_TO_INDEX: Record<UnitType, number> = {
   laterjin_archer: 4,
   laterjin_heavy_melee: 5,
   laterjin_cavalry: 6,
+  ming_archer: 7,
 };
 
 export const ANIM_STATE_TO_INDEX: Record<SoldierAnimState, number> = {

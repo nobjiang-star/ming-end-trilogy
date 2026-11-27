@@ -59,6 +59,8 @@ export interface AiSquadView {
   isVanguardPlayer?: boolean;
   quiverRatio?: number;
   meleeBoggedSec?: number;
+  garrisonFortId?: string | null;
+  onWallRatio?: number;
 }
 
 export interface JinSquadSpawnSpec {
@@ -805,10 +807,13 @@ export class LaterJinAIController {
     // 2. 归弓拔刀决死突击态（严格过滤正面拒马长枪，确保只抓侧背/动摇/孤立/耗尽弹药机会）
     const chargeOpportunity =
       !frontalBracedSpear &&
+      !(target.garrisonFortId && (target.onWallRatio ?? 0) > 0.35) &&
       (target.morale < 42 ||
         target.orderState === 'WAVERING' ||
         target.orderState === 'ROUTED' ||
-        (target.unitType === 'ming_matchlock' && targetIsolated && dist < 34) ||
+        ((target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer') &&
+          targetIsolated &&
+          dist < 34) ||
         (!targetBracedSpear && inFrontDot < -0.25 && dist < 32) ||
         quiverRatio <= 0.15 ||
         jin.meleeRatio >= 0.32);
@@ -1112,7 +1117,8 @@ export class LaterJinAIController {
       dist < 18 ||
       target.orderState === 'WAVERING' ||
       target.orderState === 'ROUTED' ||
-      target.unitType === 'ming_matchlock';
+      target.unitType === 'ming_matchlock' ||
+      target.unitType === 'ming_archer';
     const cavCloseOrDry =
       jin.unitType === 'laterjin_cavalry' && ((jin.quiverRatio ?? 1) <= 0.15 || dist < 16);
 
@@ -1176,7 +1182,8 @@ export class LaterJinAIController {
 
     for (const m of mingActive) {
       let score = hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
-      if (m.unitType === 'ming_matchlock') score -= 28;
+      if (m.unitType === 'ming_matchlock' || m.unitType === 'ming_archer') score -= 28;
+      if (m.garrisonFortId && (m.onWallRatio ?? 0) > 0.3) score += 95;
       if (m.orderState === 'ROUTED' && m.isVanguardPlayer !== false) score -= 22;
       else if (m.orderState === 'WAVERING') score -= 16;
       else if (m.orderState === 'SHAKEN') score -= 6;
@@ -1224,7 +1231,8 @@ export class LaterJinAIController {
       let score = hypot(m.centerX - jin.centerX, m.centerZ - jin.centerZ);
       if (m.orderState === 'WAVERING') score -= 10;
       else if (m.orderState === 'SHAKEN') score -= 5;
-      if (m.unitType === 'ming_matchlock') score -= 10;
+      if (m.unitType === 'ming_matchlock' || m.unitType === 'ming_archer') score -= 10;
+      if (m.garrisonFortId && (m.onWallRatio ?? 0) > 0.25) score -= 12;
       if (m.unitType === 'ming_spearman') score -= 6;
       if (m.unitType === 'ming_shield_guard') score += 8;
       if (
@@ -1254,19 +1262,26 @@ export class LaterJinAIController {
     target: AiSquadView,
     dist: number,
   ): boolean {
+    if (target.garrisonFortId && (target.onWallRatio ?? 0) > 0.3) return false;
     if ((jin.quiverRatio ?? 1) <= 0.05) return true;
     if (jin.meleeRatio >= 0.25) return true;
     if (mem.chargeCommitTimer > 0 && dist < 26) return true;
     if (jin.orderState === 'WAVERING' && dist > 11.5) return false;
     if ((target.orderState === 'WAVERING' || target.orderState === 'ROUTED') && dist < 30) return true;
-    if (target.unitType === 'ming_matchlock' && dist < 26 && mem.volleysFired >= 1) return true;
+    if (
+      (target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer') &&
+      dist < 26 &&
+      mem.volleysFired >= 1
+    ) {
+      return true;
+    }
     if (target.orderState === 'SHAKEN' && mem.volleysFired >= 2 && dist < 28) return true;
     if (mem.volleysFired >= 3 && dist < 28) return true;
     return dist < 11.5;
   }
 
   private getPreferredSkirmishDistance(role: JinTacticalRole, target: AiSquadView): number {
-    if (target.unitType === 'ming_matchlock') return 24.5;
+    if (target.unitType === 'ming_matchlock' || target.unitType === 'ming_archer') return 24.5;
     if (role === 'north_pressure') return 24.0;
     if (role === 'front_harass') return 22.5;
     return 21.5;

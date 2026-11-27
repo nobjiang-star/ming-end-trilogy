@@ -351,12 +351,20 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
     const sc = new SyncSimulationClient(0.5, 'sarhu', 0.05);
     const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
     const frontIds = new Set(['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2']);
-    const rearIds = new Set(['ming-spear-3', 'ming-fire-1', 'ming-fire-2', 'ming-cav-1', 'ming-cav-2']);
+    const rearIds = new Set([
+      'ming-spear-3',
+      'ming-fire-1',
+      'ming-fire-2',
+      'ming-arch-1',
+      'ming-arch-2',
+      'ming-cav-1',
+      'ming-cav-2',
+    ]);
     const tOf = (s: { centerX: number; centerZ: number }) => sarhuOpeningT(s.centerX, s.centerZ);
     const front = van.filter((s) => frontIds.has(s.id));
     const rear = van.filter((s) => rearIds.has(s.id));
     assert.equal(front.length, 4);
-    assert.equal(rear.length, 5);
+    assert.equal(rear.length, 7);
     const shieldT = Math.min(
       ...front.filter((s) => s.unitType === 'ming_shield_guard').map(tOf),
     );
@@ -374,8 +382,10 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
     }
     const maxCavT = Math.max(...van.filter((s) => s.unitType === 'ming_cavalry').map(tOf));
     const maxFireT = Math.max(...van.filter((s) => s.unitType === 'ming_matchlock').map(tOf));
+    const maxArchT = Math.max(...van.filter((s) => s.unitType === 'ming_archer').map(tOf));
     assert.ok(maxCavT < shieldT - 3.0, `sarhu: cavalry must not lead shields (${maxCavT} vs ${shieldT})`);
     assert.ok(maxFireT < shieldT - 3.0, `sarhu: matchlocks must not lead shields (${maxFireT} vs ${shieldT})`);
+    assert.ok(maxArchT < shieldT - 3.0, `sarhu: archers must not lead shields (${maxArchT} vs ${shieldT})`);
   }
 
   // 2. 锁阵整体平移保持相对偏移
@@ -466,11 +476,13 @@ test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spa
     ['ming-spear-3', 'ming_spearman'],
     ['ming-fire-1', 'ming_matchlock'],
     ['ming-fire-2', 'ming_matchlock'],
+    ['ming-arch-1', 'ming_archer'],
+    ['ming-arch-2', 'ming_archer'],
     ['ming-cav-1', 'ming_cavalry'],
     ['ming-cav-2', 'ming_cavalry'],
   ] as const;
   const vanguard = meta0.squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
-  assert.equal(vanguard.length, 9);
+  assert.equal(vanguard.length, 11);
   for (const [id, unitType] of expected) {
     const sq = vanguard.find((s) => s.id === id);
     assert.ok(sq, `missing ${id}`);

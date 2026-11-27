@@ -24,7 +24,8 @@ export type WorkerSimAction =
       attackMove?: boolean;
     }
   | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
-  | { kind: 'issueCommand'; cmd: SquadCommand }
+  | { kind: 'issueCommand'; cmd: SquadCommand; targetFortId?: string }
+  | { kind: 'issueGarrison'; targetFortId?: string }
   | { kind: 'issueAttackSquad'; targetSquadId: string; forceCharge?: boolean }
   | { kind: 'setFormationShape'; shape: FormationShape }
   | { kind: 'toggleFireAtWill' }
@@ -193,7 +194,10 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         sim.issueMoveLine(a.start, a.end);
         break;
       case 'issueCommand':
-        sim.issueCommand(a.cmd);
+        sim.issueCommand(a.cmd, a.targetFortId);
+        break;
+      case 'issueGarrison':
+        sim.issueCommand('GARRISON', a.targetFortId);
         break;
       case 'issueAttackSquad':
         sim.issueAttackSquad(a.targetSquadId, a.forceCharge);
