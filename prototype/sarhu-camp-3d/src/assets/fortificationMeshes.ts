@@ -1,0 +1,1106 @@
+/**
+ * 1619 明军营垒 3D 架构与交互可视化（土垣木栅、敌台望楼、护滩垒、烽燧垒、演武木寨墙）
+ * 严格遵循 1619 明代辽东军制与低 Draw Call（<= 14 DC）合批/实例化原则：
+ *  - 夯土台基（斜坡梯形土垣深入地表，零悬空）
+ *  - 削尖木栅桩与外围拒马鹿角（InstancedMesh）
+ *  - 城墙栈道、斜坡马道（含防滑踏木）、女墙垛口与望楼飞檐披顶（mergeGeometries）
+ *  - 可破坏双扇包铁木门（门破后自动向两侧掀裂倾倒）
+ *  - 1619 大明赤帜（GPU 顶点飘扬）
+ *  - 悬停（翠绿）与选中/驻军（明金）登墙高亮带 + 零绘制开销 Raycast hitTargets
+ */
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  sampleTerrainHeight,
+  type ScenarioId,
+} from '../shared/contracts';
+import {
+  getFortificationsForScenario,
+  type FortificationRuntimeState,
+  type WallSegment,
+} from '../shared/fortifications';
+import { getAssetTextures } from './textures';
+
+export interface FortificationHitTarget {
+  fortId: string;
+  object: THREE.Object3D;
+}
+
+export interface FortificationVisuals {
+  group: THREE.Group;
+  hitTargets: FortificationHitTarget[];
+  update(
+    fortStates: FortificationRuntimeState[],
+    hoverFortId: string | null,
+    selectedFortIds: ReadonlySet<string>,
+    timeSec: number,
+  ): void;
+  dispose(): void;
+}
+
+interface GateLeafRig {
+  fortId: string;
+  leftPivot: THREE.Group;
+  rightPivot: THREE.Group;
+  breachAnim: number; // 0 = 完好闭门, 1 = 门破倾裂
+  doorMat: THREE.MeshStandardMaterial;
+}
+
+interface HighlightStripRig {
+  fortId: string;
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+}
+
+const _dummy = new THREE.Object3D();
+const _tmpColor = new THREE.Color();
+const _colJade = new THREE.Color(0x4be68a);
+const _colGold = new THREE.Color(0xeabf54);
+const _colIntactDoor = new THREE.Color(0x745338);
+const _colBreachedDoor = new THREE.Color(0x4a3425);
+
+/** 统一转换成非索引几何并保留 position/normal/uv，确保 mergeGeometries 零属性冲突 */
+function normalizeGeoForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!g.getAttribute('normal')) {
+    g.computeVertexNormals();
+  }
+  if (!g.getAttribute('uv')) {
+    const count = g.getAttribute('position').count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  // 删除切线或多余属性避免合批失败
+  for (const key of Object.keys(g.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      g.deleteAttribute(key);
+    }
+  }
+  return g;
+}
+
+function addBoxPart(
+  bucket: THREE.BufferGeometry[],
+  w: number,
+  h: number,
+  d: number,
+  px: number,
+  py: number,
+  pz: number,
+  rotY = 0,
+  rotX = 0,
+  rotZ = 0,
+  vertexRgb?: readonly [number, number, number],
+): void {
+  const box = new THREE.BoxGeometry(w, h, d);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ'));
+  m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
+  box.applyMatrix4(m);
+  const norm = normalizeGeoForMerge(box);
+  if (vertexRgb) {
+    const count = norm.getAttribute('position').count;
+    const cols = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      cols[i * 3] = vertexRgb[0];
+      cols[i * 3 + 1] = vertexRgb[1];
+      cols[i * 3 + 2] = vertexRgb[2];
+    }
+    norm.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  }
+  bucket.push(norm);
+  box.dispose();
+}
+
+function addCylinderPart(
+  bucket: THREE.BufferGeometry[],
+  rTop: number,
+  rBottom: number,
+  height: number,
+  radialSegments: number,
+  px: number,
+  py: number,
+  pz: number,
+  rotY = 0,
+  rotX = 0,
+  rotZ = 0,
+): void {
+  const cyl = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ'));
+  m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
+  cyl.applyMatrix4(m);
+  bucket.push(normalizeGeoForMerge(cyl));
+  cyl.dispose();
+}
+
+/**
+ * 梯形夯土垣基几何（上窄下宽，底边深埋入地形防坡面悬空）
+ */
+function buildTrapezoidBermGeo(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  topWidth: number,
+  bottomWidth: number,
+  heightA: number,
+  heightB: number,
+  buryDepth = 1.4,
+): THREE.BufferGeometry {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz) || 1;
+  // 法向垂直于段方向
+  const nx = -dz / len;
+  const nz = dx / len;
+  const tx = dx / len;
+  const tz = dz / len;
+
+  const hTopA = ay + heightA;
+  const hTopB = by + heightB;
+  const hBotA = ay - buryDepth;
+  const hBotB = by - buryDepth;
+
+  const tw = topWidth * 0.5;
+  const bw = bottomWidth * 0.5;
+  const endExtend = 0.65;
+
+  const axExt = ax - tx * endExtend;
+  const azExt = az - tz * endExtend;
+  const bxExt = bx + tx * endExtend;
+  const bzExt = bz + tz * endExtend;
+
+  // 8 个角点：A端(下右0, 下左1, 上右2, 上左3)，B端(下右4, 下左5, 上右6, 上左7)
+  const v = [
+    [axExt + nx * bw, hBotA, azExt + nz * bw], // 0
+    [axExt - nx * bw, hBotA, azExt - nz * bw], // 1
+    [axExt + nx * tw, hTopA, azExt + nz * tw], // 2
+    [axExt - nx * tw, hTopA, azExt - nz * tw], // 3
+    [bxExt + nx * bw, hBotB, bzExt + nz * bw], // 4
+    [bxExt - nx * bw, hBotB, bzExt - nz * bw], // 5
+    [bxExt + nx * tw, hTopB, bzExt + nz * tw], // 6
+    [bxExt - nx * tw, hTopB, bzExt - nz * tw], // 7
+  ];
+
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+
+  const pushTri = (i0: number, i1: number, i2: number, topShade0: number, topShade1: number, topShade2: number) => {
+    const p0 = v[i0];
+    const p1 = v[i1];
+    const p2 = v[i2];
+    pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    uv.push(0, 0, 1, 0, 1, 1);
+    for (const shade of [topShade0, topShade1, topShade2]) {
+      // 底部深褐石土，顶部浅黄褐夯土
+      const r = THREE.MathUtils.lerp(0.36, 0.54, shade);
+      const g = THREE.MathUtils.lerp(0.30, 0.44, shade);
+      const b = THREE.MathUtils.lerp(0.24, 0.33, shade);
+      col.push(r, g, b);
+    }
+  };
+
+  // 顶面
+  pushTri(3, 2, 6, 1, 1, 1);
+  pushTri(3, 6, 7, 1, 1, 1);
+  // +N 坡面
+  pushTri(0, 4, 6, 0, 0, 1);
+  pushTri(0, 6, 2, 0, 1, 1);
+  // -N 坡面
+  pushTri(1, 3, 7, 0, 1, 1);
+  pushTri(1, 7, 5, 0, 1, 0);
+  // A 端面
+  pushTri(0, 2, 3, 0, 1, 1);
+  pushTri(0, 3, 1, 0, 1, 0);
+  // B 端面
+  pushTri(4, 5, 7, 0, 0, 1);
+  pushTri(4, 7, 6, 0, 1, 1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 削尖木栅桩单体几何（供 InstancedMesh 批量绘制） */
+function createSharpenedStakeGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const shaft = new THREE.CylinderGeometry(0.11, 0.14, 2.55, 6);
+  shaft.translate(0, 1.25, 0);
+  parts.push(normalizeGeoForMerge(shaft));
+  shaft.dispose();
+
+  const tip = new THREE.ConeGeometry(0.115, 0.42, 6);
+  tip.translate(0, 2.72, 0);
+  parts.push(normalizeGeoForMerge(tip));
+  tip.dispose();
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** 拒马 / 鹿角单体几何（交叉削尖拒马桩 + 横向脊木） */
+function createAbatisUnitGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const offset of [-0.72, 0, 0.72]) {
+    for (const tilt of [-0.54, 0.54]) {
+      addCylinderPart(
+        parts,
+        0.045,
+        0.075,
+        2.1,
+        5,
+        offset,
+        0.74,
+        0,
+        0,
+        tilt,
+        tilt > 0 ? 0.16 : -0.16,
+      );
+    }
+  }
+  addCylinderPart(parts, 0.065, 0.065, 2.35, 6, 0, 0.68, 0, 0, 0, Math.PI * 0.5);
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/** 明军大旗飘扬布面（GPU 顶点波浪，0 CPU 逐帧重算） */
+function createWavingBannerGeo(phaseOffset: number): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(1.55, 1.05, 8, 4);
+  geo.translate(0.775, 0, 0);
+  const pos = geo.getAttribute('position');
+  const phases = new Float32Array(pos.count);
+  phases.fill(phaseOffset);
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+  return geo;
+}
+
+function patchMingBannerMaterial(
+  mat: THREE.MeshStandardMaterial,
+  uniforms: { uFlagTime: { value: number } },
+): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFlagTime = uniforms.uFlagTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aPhase;
+        uniform float uFlagTime;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float pinFactor = clamp(uv.x, 0.0, 1.0);
+        float w1 = sin(uFlagTime * 4.4 + position.x * 3.1 + aPhase);
+        float w2 = cos(uFlagTime * 2.8 + position.y * 4.2 + aPhase * 0.7);
+        transformed.z += (w1 * 0.16 + w2 * 0.05) * pinFactor;
+        transformed.y += sin(uFlagTime * 3.5 + position.x * 2.2 + aPhase) * 0.04 * pinFactor;`,
+      );
+  };
+}
+
+/** 从一段城墙的外向视角推算朝向角与局部坐标系 */
+function getSegmentBasis(seg: WallSegment, fortCenter: { x: number; z: number }): {
+  midX: number;
+  midZ: number;
+  len: number;
+  dirX: number;
+  dirZ: number;
+  outX: number;
+  outZ: number;
+  yaw: number;
+} {
+  const dx = seg.bx - seg.ax;
+  const dz = seg.bz - seg.az;
+  const len = Math.hypot(dx, dz) || 1;
+  const dirX = dx / len;
+  const dirZ = dz / len;
+  const midX = (seg.ax + seg.bx) * 0.5;
+  const midZ = (seg.az + seg.bz) * 0.5;
+  let outX = -dirZ;
+  let outZ = dirX;
+  if ((midX - fortCenter.x) * outX + (midZ - fortCenter.z) * outZ < 0) {
+    outX = -outX;
+    outZ = -outZ;
+  }
+  const yaw = Math.atan2(outX, outZ);
+  return { midX, midZ, len, dirX, dirZ, outX, outZ, yaw };
+}
+
+/** 构造一扇可绕门轴旋转的包铁木门门扇 */
+function buildGateLeafGeo(width: number, height: number, isLeft: boolean): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const sign = isLeft ? 1 : -1;
+  const cx = sign * width * 0.5;
+
+  // 厚木门板
+  addBoxPart(parts, width, height, 0.24, cx, height * 0.5, 0);
+  // 上中下三条横向加强木档与包铁带
+  for (const ry of [0.35, height * 0.5, height - 0.35]) {
+    addBoxPart(parts, width * 0.96, 0.16, 0.3, cx, ry, 0);
+  }
+  // 门轴立柱加厚边枋
+  addBoxPart(parts, 0.2, height + 0.1, 0.32, sign * 0.1, height * 0.5, 0);
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+export function createFortificationVisuals(scenario: ScenarioId): FortificationVisuals {
+  const group = new THREE.Group();
+  group.name = `fortifications_${scenario}`;
+
+  const forts = getFortificationsForScenario(scenario);
+  const textures = getAssetTextures();
+  const disposables: Array<{ dispose(): void }> = [];
+  const hitTargets: FortificationHitTarget[] = [];
+  const gateRigs: GateLeafRig[] = [];
+  const highlightRigs: HighlightStripRig[] = [];
+
+  const bermGeos: THREE.BufferGeometry[] = [];
+  const plankGeos: THREE.BufferGeometry[] = [];
+  const parapetGeos: THREE.BufferGeometry[] = [];
+  const roofGeos: THREE.BufferGeometry[] = [];
+  const ironGeos: THREE.BufferGeometry[] = [];
+  const bannerGeos: THREE.BufferGeometry[] = [];
+
+  const stakeMatrices: THREE.Matrix4[] = [];
+  const stakeColors: THREE.Color[] = [];
+  const abatisMatrices: THREE.Matrix4[] = [];
+  const poleMatrices: THREE.Matrix4[] = [];
+
+  const hitProxyMat = new THREE.MeshBasicMaterial({ visible: false });
+  disposables.push(hitProxyMat);
+
+  let flagPhaseSeed = 0.2;
+
+  for (const fort of forts) {
+    const baseY = sampleTerrainHeight(fort.center.x, fort.center.z);
+    const highlightGeos: THREE.BufferGeometry[] = [];
+    const fortHitGeos: THREE.BufferGeometry[] = [];
+
+    // 1. 沿每段墙体生成夯土基座、削尖木栅、栈道平台、女墙垛口、门楼、高亮条与精确射线碰撞盒
+    for (const seg of fort.wallSegments) {
+      const ya = sampleTerrainHeight(seg.ax, seg.az);
+      const yb = sampleTerrainHeight(seg.bx, seg.bz);
+      const midY = (ya + yb) * 0.5;
+      const basis = getSegmentBasis(seg, fort.center);
+
+      // 精确贴合墙体+栈道的不可见碰撞代理盒（0 Draw Call）
+      addBoxPart(
+        fortHitGeos,
+        basis.len + 2.8,
+        fort.wallHeight + 3.4,
+        seg.thickness + 5.2,
+        basis.midX - basis.outX * 1.1,
+        midY + (fort.wallHeight + 2.2) * 0.5,
+        basis.midZ - basis.outZ * 1.1,
+        basis.yaw,
+      );
+
+      if (seg.isGate) {
+        // 门楼两侧厚重木石门墩柱 + 门楣横梁 + 飞檐门楼顶 + 门楼栈桥
+        const halfGate = basis.len * 0.5;
+        const postH = seg.height + 2.4;
+        for (const endSign of [-1, 1]) {
+          const px = basis.midX + basis.dirX * (endSign * (halfGate + 0.35));
+          const pz = basis.midZ + basis.dirZ * (endSign * (halfGate + 0.35));
+          const py = sampleTerrainHeight(px, pz);
+          // 夯土包石门墩
+          addBoxPart(
+            bermGeos,
+            1.7,
+            2.2,
+            2.4,
+            px,
+            py + 0.6,
+            pz,
+            basis.yaw,
+            0,
+            0,
+            [0.44, 0.37, 0.30],
+          );
+          // 粗大木柱
+          addCylinderPart(
+            plankGeos,
+            0.24,
+            0.28,
+            postH,
+            8,
+            px,
+            py + postH * 0.5,
+            pz,
+          );
+        }
+
+        // 门楼过街栈桥（让弓手可站在门楼上俯射）
+        const bridgeY = midY + fort.wallHeight + 0.15;
+        addBoxPart(
+          plankGeos,
+          basis.len + 1.4,
+          0.26,
+          2.7,
+          basis.midX - basis.outX * 1.15,
+          bridgeY,
+          basis.midZ - basis.outZ * 1.15,
+          basis.yaw,
+        );
+        // 门楼额枋与飞檐坡顶
+        addBoxPart(
+          plankGeos,
+          basis.len + 2.6,
+          0.44,
+          0.9,
+          basis.midX,
+          midY + seg.height + 1.65,
+          basis.midZ,
+          basis.yaw,
+        );
+        addBoxPart(
+          roofGeos,
+          basis.len + 3.8,
+          0.32,
+          3.4,
+          basis.midX - basis.outX * 0.55,
+          midY + seg.height + 2.45,
+          basis.midZ - basis.outZ * 0.55,
+          basis.yaw,
+          0.08,
+        );
+        addBoxPart(
+          parapetGeos,
+          basis.len + 3.2,
+          0.36,
+          0.42,
+          basis.midX - basis.outX * 0.55,
+          midY + seg.height + 2.72,
+          basis.midZ - basis.outZ * 0.55,
+          basis.yaw,
+        );
+
+        // 门前女墙垛口
+        const merlonCount = Math.max(3, Math.floor(basis.len / 1.8));
+        for (let m = 0; m < merlonCount; m++) {
+          const t = (m + 0.5) / merlonCount - 0.5;
+          const mx = basis.midX + basis.dirX * (t * basis.len) + basis.outX * 0.18;
+          const mz = basis.midZ + basis.dirZ * (t * basis.len) + basis.outZ * 0.18;
+          addBoxPart(parapetGeos, 1.0, 0.85, 0.36, mx, bridgeY + 0.52, mz, basis.yaw);
+        }
+
+        // 门楼双面高亮带
+        addBoxPart(
+          highlightGeos,
+          basis.len + 0.6,
+          0.12,
+          2.8,
+          basis.midX - basis.outX * 1.15,
+          bridgeY + 0.2,
+          basis.midZ - basis.outZ * 1.15,
+          basis.yaw,
+        );
+
+        // 可破坏双扇包铁木门（独立枢轴，gateBreached 时旋转倒伏）
+        const leafWidth = basis.len * 0.49;
+        const leafHeight = Math.min(3.15, seg.height - 0.1);
+        const doorMat = new THREE.MeshStandardMaterial({
+          color: _colIntactDoor.clone(),
+          map: textures.woodPolished.map,
+          bumpMap: textures.woodPolished.bumpMap,
+          roughness: 0.88,
+        });
+        disposables.push(doorMat);
+
+        const leftGeo = buildGateLeafGeo(leafWidth, leafHeight, true);
+        const rightGeo = buildGateLeafGeo(leafWidth, leafHeight, false);
+        disposables.push(leftGeo, rightGeo);
+
+        const gateRightX = Math.cos(basis.yaw);
+        const gateRightZ = -Math.sin(basis.yaw);
+
+        const leftPivot = new THREE.Group();
+        leftPivot.position.set(
+          basis.midX - gateRightX * (basis.len * 0.5),
+          midY,
+          basis.midZ - gateRightZ * (basis.len * 0.5),
+        );
+        leftPivot.rotation.y = basis.yaw;
+        const leftMesh = new THREE.Mesh(leftGeo, doorMat);
+        leftMesh.rotation.order = 'YXZ';
+        leftMesh.castShadow = true;
+        leftMesh.receiveShadow = true;
+        leftPivot.add(leftMesh);
+
+        const rightPivot = new THREE.Group();
+        rightPivot.position.set(
+          basis.midX + gateRightX * (basis.len * 0.5),
+          midY,
+          basis.midZ + gateRightZ * (basis.len * 0.5),
+        );
+        rightPivot.rotation.y = basis.yaw;
+        const rightMesh = new THREE.Mesh(rightGeo, doorMat);
+        rightMesh.rotation.order = 'YXZ';
+        rightMesh.castShadow = true;
+        rightMesh.receiveShadow = true;
+        rightPivot.add(rightMesh);
+
+        group.add(leftPivot, rightPivot);
+        gateRigs.push({
+          fortId: fort.id,
+          leftPivot,
+          rightPivot,
+          breachAnim: 0,
+          doorMat,
+        });
+        continue;
+      }
+
+      // 实心墙体：A) 斜坡梯形夯土垣基
+      const bermTopH = fort.kind === 'watchtower' ? fort.wallHeight - 0.35 : fort.wallHeight - 0.15;
+      const berm = buildTrapezoidBermGeo(
+        seg.ax,
+        ya,
+        seg.az,
+        seg.bx,
+        yb,
+        seg.bz,
+        seg.thickness * 0.95,
+        seg.thickness * 1.9,
+        bermTopH,
+        bermTopH,
+        1.5,
+      );
+      bermGeos.push(berm);
+
+      // B) 墙顶内侧可通行木栈道平台 + 支撑木柱
+      const catwalkW = 3.1;
+      const catwalkOffset = 1.95;
+      const cwX = basis.midX - basis.outX * catwalkOffset;
+      const cwZ = basis.midZ - basis.outZ * catwalkOffset;
+      const cwY = midY + fort.wallHeight;
+      addBoxPart(
+        plankGeos,
+        basis.len + 0.8,
+        0.22,
+        catwalkW,
+        cwX,
+        cwY - 0.08,
+        cwZ,
+        basis.yaw,
+      );
+      // 栈道纵梁与地脚立柱
+      const postCount = Math.max(2, Math.floor(basis.len / 4.2) + 1);
+      for (let p = 0; p < postCount; p++) {
+        const t = postCount === 1 ? 0 : p / (postCount - 1) - 0.5;
+        const px = cwX + basis.dirX * (t * (basis.len - 0.6)) - basis.outX * 1.15;
+        const pz = cwZ + basis.dirZ * (t * (basis.len - 0.6)) - basis.outZ * 1.15;
+        const py = sampleTerrainHeight(px, pz);
+        const pH = Math.max(1.2, cwY - py + 0.5);
+        addCylinderPart(plankGeos, 0.11, 0.13, pH, 6, px, py + pH * 0.5 - 0.3, pz);
+      }
+
+      // C) 墙顶前缘女墙垛口（土石/厚木胸墙 + 间隔垛口 + 顶横枋）
+      const sillX = basis.midX + basis.outX * 0.36;
+      const sillZ = basis.midZ + basis.outZ * 0.36;
+      addBoxPart(parapetGeos, basis.len + 0.5, 0.48, 0.52, sillX, cwY + 0.22, sillZ, basis.yaw);
+      const merlonN = Math.max(2, Math.floor(basis.len / 2.2));
+      for (let m = 0; m < merlonN; m++) {
+        const t = (m + 0.5) / merlonN - 0.5;
+        const mx = sillX + basis.dirX * (t * (basis.len - 0.5));
+        const mz = sillZ + basis.dirZ * (t * (basis.len - 0.5));
+        addBoxPart(parapetGeos, 1.18, 0.92, 0.44, mx, cwY + 0.62, mz, basis.yaw);
+      }
+
+      // D) 外缘削尖木栅桩（非 watchtower 段沿墙脚外斜插；watchtower 则在台基腰线插护桩）
+      const stakeStep = fort.kind === 'watchtower' ? 1.15 : 0.72;
+      const stakeCount = Math.max(4, Math.floor(basis.len / stakeStep));
+      const stakeOutDist = seg.thickness * 0.66;
+      for (let k = 0; k <= stakeCount; k++) {
+        const t = k / stakeCount - 0.5;
+        const sx = basis.midX + basis.dirX * (t * basis.len) + basis.outX * stakeOutDist;
+        const sz = basis.midZ + basis.dirZ * (t * basis.len) + basis.outZ * stakeOutDist;
+        const sy = sampleTerrainHeight(sx, sz);
+        const jitter = Math.sin(k * 2.17 + fort.center.x * 0.1) * 0.12;
+        _dummy.position.set(sx, sy - 0.25, sz);
+        _dummy.rotation.set(0.22 + jitter * 0.3, basis.yaw, jitter * 0.4, 'YXZ');
+        const hScale = (fort.kind === 'watchtower' ? 1.15 : 0.96) + Math.abs(jitter) * 0.45;
+        _dummy.scale.set(1.0, hScale, 1.0);
+        _dummy.updateMatrix();
+        stakeMatrices.push(_dummy.matrix.clone());
+        const shade = 0.78 + ((k * 37) % 19) * 0.011;
+        _tmpColor.setRGB(shade, shade * 0.94, shade * 0.87);
+        stakeColors.push(_tmpColor.clone());
+      }
+
+      // E) 外围拒马 / 鹿角（earth_palisade 与 earthwork_redoubt 外距墙脚 4.6m 成排布防）
+      if (fort.kind !== 'watchtower') {
+        const abatisCount = Math.max(2, Math.floor(basis.len / 4.8));
+        for (let a = 0; a < abatisCount; a++) {
+          const t = (a + 0.5) / abatisCount - 0.5;
+          const ax = basis.midX + basis.dirX * (t * (basis.len - 2.0)) + basis.outX * 4.7;
+          const az = basis.midZ + basis.dirZ * (t * (basis.len - 2.0)) + basis.outZ * 4.7;
+          const ay = sampleTerrainHeight(ax, az);
+          _dummy.position.set(ax, ay - 0.08, az);
+          _dummy.rotation.set(0, basis.yaw + Math.sin(a * 1.9) * 0.08, 0, 'YXZ');
+          _dummy.scale.set(1.05, 1.02, 1.05);
+          _dummy.updateMatrix();
+          abatisMatrices.push(_dummy.matrix.clone());
+        }
+      }
+
+      // F) 栈道登墙高亮带
+      addBoxPart(
+        highlightGeos,
+        basis.len + 0.3,
+        0.08,
+        catwalkW + 0.15,
+        cwX,
+        cwY + 0.09,
+        cwZ,
+        basis.yaw,
+      );
+    }
+
+    // 3. 后侧斜坡马道（含防滑横木踏档，连接地面与城墙战位）
+    for (const rp of fort.rampPoints) {
+      let bestSlot = fort.rampartSlots[0];
+      let bestDistSq = Infinity;
+      for (const sl of fort.rampartSlots) {
+        const dSq = (sl.x - rp.x) * (sl.x - rp.x) + (sl.z - rp.z) * (sl.z - rp.z);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSlot = sl;
+        }
+      }
+      if (!bestSlot) continue;
+
+      const footY = sampleTerrainHeight(rp.x, rp.z);
+      const topY = sampleTerrainHeight(bestSlot.x, bestSlot.z) + fort.wallHeight;
+      const rdx = bestSlot.x - rp.x;
+      const rdz = bestSlot.z - rp.z;
+      const horizLen = Math.hypot(rdx, rdz) || 1;
+      const dy = topY - footY;
+      const rampLen = Math.hypot(horizLen, dy);
+      const pitch = -Math.atan2(dy, horizLen);
+      const yaw = Math.atan2(rdx, rdz);
+      const midRx = (rp.x + bestSlot.x) * 0.5;
+      const midRz = (rp.z + bestSlot.z) * 0.5;
+      const midRy = (footY + topY) * 0.5;
+
+      // 马道宽木板斜坡
+      addBoxPart(plankGeos, 2.8, 0.22, rampLen + 0.5, midRx, midRy - 0.06, midRz, yaw, pitch);
+      // 马道两侧护栏木档
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      for (const side of [-1.3, 1.3]) {
+        addBoxPart(
+          plankGeos,
+          0.14,
+          0.62,
+          rampLen + 0.3,
+          midRx + rightX * side,
+          midRy + 0.32,
+          midRz + rightZ * side,
+          yaw,
+          pitch,
+        );
+      }
+      // 马道底部撑柱
+      addCylinderPart(
+        plankGeos,
+        0.12,
+        0.15,
+        Math.max(0.8, dy * 0.65),
+        6,
+        midRx,
+        (footY + midRy) * 0.5,
+        midRz,
+      );
+    }
+
+    // 4. 专属 1619 军事建筑结构（敌台望楼双层挑檐 / 烽燧土台）
+    if (fort.kind === 'watchtower') {
+      const cx = fort.center.x;
+      const cz = fort.center.z;
+      const deckY = baseY + fort.wallHeight;
+      // 中央夯土核台
+      addBoxPart(
+        bermGeos,
+        9.8,
+        fort.wallHeight + 1.2,
+        9.6,
+        cx,
+        baseY + fort.wallHeight * 0.5 - 0.6,
+        cz,
+        fort.facing,
+        0,
+        0,
+        [0.46, 0.38, 0.29],
+      );
+      // 敌台完整碰撞代理体
+      addBoxPart(
+        fortHitGeos,
+        13.8,
+        fort.wallHeight + 4.0,
+        13.2,
+        cx,
+        baseY + (fort.wallHeight + 3.0) * 0.5,
+        cz,
+        fort.facing,
+      );
+      // 完整 11.4m × 10.6m 顶层木板战斗平台
+      addBoxPart(plankGeos, 11.4, 0.28, 10.6, cx, deckY - 0.05, cz, fort.facing);
+      addBoxPart(highlightGeos, 10.8, 0.09, 10.0, cx, deckY + 0.14, cz, fort.facing);
+
+      // 四根望楼重柱 + 横梁 + 明式重檐四坡披顶（位于平台后部偏心处，避免遮挡前排战位）
+      const c = Math.cos(fort.facing);
+      const s = Math.sin(fort.facing);
+      const pavX = cx - s * 1.4;
+      const pavZ = cz - c * 1.4;
+      const pSpan = 2.15;
+      for (const lx of [-pSpan, pSpan]) {
+        for (const lz of [-pSpan, pSpan]) {
+          const px = pavX + lx * c + lz * s;
+          const pz = pavZ - lx * s + lz * c;
+          addCylinderPart(plankGeos, 0.15, 0.19, 4.1, 8, px, deckY + 2.0, pz);
+        }
+      }
+      // 望楼披檐四坡屋顶
+      const roofCone = new THREE.ConeGeometry(4.2, 1.85, 4);
+      roofCone.rotateY(Math.PI * 0.25 + fort.facing);
+      roofCone.translate(pavX, deckY + 4.7, pavZ);
+      roofGeos.push(normalizeGeoForMerge(roofCone));
+      roofCone.dispose();
+      // 上层挑檐额枋
+      addBoxPart(parapetGeos, 4.7, 0.36, 4.7, pavX, deckY + 3.65, pavZ, fort.facing);
+      // 望楼铁铸脊顶宝瓶/瞭望杆
+      addCylinderPart(ironGeos, 0.05, 0.12, 0.9, 6, pavX, deckY + 5.9, pavZ);
+    }
+
+    if (fort.id === 'east_slope_redoubt') {
+      // 烽燧垒后心：砌土砖纹烽火灶台 + 三脚铁锅烟架
+      const c = Math.cos(fort.facing);
+      const s = Math.sin(fort.facing);
+      const bx = fort.center.x - s * 2.2;
+      const bz = fort.center.z - c * 2.2;
+      const by = sampleTerrainHeight(bx, bz);
+      addBoxPart(
+        bermGeos,
+        3.2,
+        2.4,
+        3.2,
+        bx,
+        by + 1.1,
+        bz,
+        fort.facing,
+        0,
+        0,
+        [0.45, 0.37, 0.28],
+      );
+      addBoxPart(parapetGeos, 3.4, 0.35, 3.4, bx, by + 2.45, bz, fort.facing);
+      addCylinderPart(ironGeos, 0.45, 0.65, 0.55, 8, bx, by + 2.75, bz);
+    }
+
+    // 5. 1619 明军赤帜认旗（每座营垒设 2 面大明红旗）
+    const flagOffsets =
+      fort.kind === 'earth_palisade'
+        ? [-11.5, 11.5]
+        : fort.kind === 'watchtower'
+          ? [-4.2, 4.2]
+          : [-5.5, 5.5];
+    const cosF = Math.cos(fort.facing);
+    const sinF = Math.sin(fort.facing);
+
+    for (const fxLocal of flagOffsets) {
+      const fzLocal = fort.kind === 'watchtower' ? 4.4 : -1.2;
+      const wx = fort.center.x + fxLocal * cosF + fzLocal * sinF;
+      const wz = fort.center.z - fxLocal * sinF + fzLocal * cosF;
+      const wy = sampleTerrainHeight(wx, wz) + fort.wallHeight;
+
+      _dummy.position.set(wx, wy + 2.45, wz);
+      _dummy.rotation.set(0, fort.facing, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      poleMatrices.push(_dummy.matrix.clone());
+
+      const banner = createWavingBannerGeo(flagPhaseSeed);
+      flagPhaseSeed += 1.35;
+      const bm = new THREE.Matrix4();
+      const bq = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0, fort.facing + 0.32, 0),
+      );
+      bm.compose(new THREE.Vector3(wx, wy + 4.25, wz), bq, new THREE.Vector3(1, 1, 1));
+      banner.applyMatrix4(bm);
+      bannerGeos.push(banner);
+    }
+
+    // 6. 合并每座堡垒自己的高亮提示条（默认隐藏，悬停/选中时 1 DC 显色）
+    if (highlightGeos.length > 0) {
+      const mergedHighlight = mergeGeometries(highlightGeos, false);
+      for (const hg of highlightGeos) hg.dispose();
+      const hMat = new THREE.MeshBasicMaterial({
+        color: _colJade.clone(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const hMesh = new THREE.Mesh(mergedHighlight, hMat);
+      hMesh.visible = false;
+      hMesh.renderOrder = 4;
+      group.add(hMesh);
+      disposables.push(mergedHighlight, hMat);
+      highlightRigs.push({ fortId: fort.id, mesh: hMesh, material: hMat });
+    }
+
+    if (fortHitGeos.length > 0) {
+      const mergedHit = mergeGeometries(fortHitGeos, false);
+      for (const hg of fortHitGeos) hg.dispose();
+      const hitMesh = new THREE.Mesh(mergedHit, hitProxyMat);
+      hitMesh.userData.fortId = fort.id;
+      group.add(hitMesh);
+      hitTargets.push({ fortId: fort.id, object: hitMesh });
+      disposables.push(mergedHit);
+    }
+  }
+
+  // ==================== 静态合批网格与 InstancedMesh 创建 ====================
+
+  if (bermGeos.length > 0) {
+    const mergedBerm = mergeGeometries(bermGeos, false);
+    for (const g of bermGeos) g.dispose();
+    const bermMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: textures.terrainDiffuse,
+      bumpMap: textures.terrainBump,
+      bumpScale: 0.08,
+      roughness: 0.94,
+    });
+    const bermMesh = new THREE.Mesh(mergedBerm, bermMat);
+    bermMesh.castShadow = true;
+    bermMesh.receiveShadow = true;
+    group.add(bermMesh);
+    disposables.push(mergedBerm, bermMat);
+  }
+
+  if (plankGeos.length > 0) {
+    const mergedPlank = mergeGeometries(plankGeos, false);
+    for (const g of plankGeos) g.dispose();
+    const plankMat = new THREE.MeshStandardMaterial({
+      color: 0x9c7b56,
+      map: textures.woodPolished.map,
+      bumpMap: textures.woodPolished.bumpMap,
+      bumpScale: 0.03,
+      roughness: 0.86,
+    });
+    const plankMesh = new THREE.Mesh(mergedPlank, plankMat);
+    plankMesh.castShadow = true;
+    plankMesh.receiveShadow = true;
+    group.add(plankMesh);
+    disposables.push(mergedPlank, plankMat);
+  }
+
+  if (parapetGeos.length > 0) {
+    const mergedParapet = mergeGeometries(parapetGeos, false);
+    for (const g of parapetGeos) g.dispose();
+    const parapetMat = new THREE.MeshStandardMaterial({
+      color: 0x735c46,
+      map: textures.woodBark.map,
+      bumpMap: textures.woodBark.bumpMap,
+      bumpScale: 0.04,
+      roughness: 0.91,
+    });
+    const parapetMesh = new THREE.Mesh(mergedParapet, parapetMat);
+    parapetMesh.castShadow = true;
+    parapetMesh.receiveShadow = true;
+    group.add(parapetMesh);
+    disposables.push(mergedParapet, parapetMat);
+  }
+
+  if (roofGeos.length > 0) {
+    const mergedRoof = mergeGeometries(roofGeos, false);
+    for (const g of roofGeos) g.dispose();
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0x4b4641,
+      map: textures.woodBark.map,
+      roughness: 0.93,
+    });
+    const roofMesh = new THREE.Mesh(mergedRoof, roofMat);
+    roofMesh.castShadow = true;
+    roofMesh.receiveShadow = true;
+    group.add(roofMesh);
+    disposables.push(mergedRoof, roofMat);
+  }
+
+  if (ironGeos.length > 0) {
+    const mergedIron = mergeGeometries(ironGeos, false);
+    for (const g of ironGeos) g.dispose();
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3e42,
+      roughness: 0.56,
+      metalness: 0.68,
+    });
+    const ironMesh = new THREE.Mesh(mergedIron, ironMat);
+    ironMesh.castShadow = true;
+    group.add(ironMesh);
+    disposables.push(mergedIron, ironMat);
+  }
+
+  if (stakeMatrices.length > 0) {
+    const stakeGeo = createSharpenedStakeGeometry();
+    const stakeMat = new THREE.MeshStandardMaterial({
+      color: 0xbcb09c,
+      map: textures.woodBark.map,
+      roughness: 0.92,
+    });
+    const stakeInst = new THREE.InstancedMesh(stakeGeo, stakeMat, stakeMatrices.length);
+    stakeInst.castShadow = true;
+    stakeInst.receiveShadow = true;
+    for (let i = 0; i < stakeMatrices.length; i++) {
+      stakeInst.setMatrixAt(i, stakeMatrices[i]);
+      stakeInst.setColorAt(i, stakeColors[i]);
+    }
+    stakeInst.instanceMatrix.needsUpdate = true;
+    if (stakeInst.instanceColor) stakeInst.instanceColor.needsUpdate = true;
+    group.add(stakeInst);
+    disposables.push(stakeGeo, stakeMat);
+  }
+
+  if (abatisMatrices.length > 0) {
+    const abatisGeo = createAbatisUnitGeometry();
+    const abatisMat = new THREE.MeshStandardMaterial({
+      color: 0x8e7251,
+      map: textures.woodBark.map,
+      roughness: 0.91,
+    });
+    const abatisInst = new THREE.InstancedMesh(abatisGeo, abatisMat, abatisMatrices.length);
+    abatisInst.castShadow = true;
+    abatisInst.receiveShadow = true;
+    for (let i = 0; i < abatisMatrices.length; i++) {
+      abatisInst.setMatrixAt(i, abatisMatrices[i]);
+    }
+    abatisInst.instanceMatrix.needsUpdate = true;
+    group.add(abatisInst);
+    disposables.push(abatisGeo, abatisMat);
+  }
+
+  if (poleMatrices.length > 0) {
+    const poleGeo = new THREE.CylinderGeometry(0.045, 0.065, 5.1, 6);
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x6c5138,
+      roughness: 0.85,
+    });
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, poleMatrices.length);
+    poleInst.castShadow = true;
+    for (let i = 0; i < poleMatrices.length; i++) {
+      poleInst.setMatrixAt(i, poleMatrices[i]);
+    }
+    poleInst.instanceMatrix.needsUpdate = true;
+    group.add(poleInst);
+    disposables.push(poleGeo, poleMat);
+  }
+
+  const flagUniforms = { uFlagTime: { value: 0 } };
+  if (bannerGeos.length > 0) {
+    const mergedBanners = mergeGeometries(bannerGeos, false);
+    for (const g of bannerGeos) g.dispose();
+    const mingBannerMat = new THREE.MeshStandardMaterial({
+      color: 0xc23828,
+      map: textures.canvasTent.map,
+      bumpMap: textures.canvasTent.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.88,
+      side: THREE.DoubleSide,
+    });
+    patchMingBannerMaterial(mingBannerMat, flagUniforms);
+    const bannerMesh = new THREE.Mesh(mergedBanners, mingBannerMat);
+    bannerMesh.castShadow = true;
+    group.add(bannerMesh);
+    disposables.push(mergedBanners, mingBannerMat);
+  }
+
+  // ==================== 每帧状态更新与资源销毁 ====================
+
+  const stateById = new Map<string, FortificationRuntimeState>();
+
+  function update(
+    fortStates: FortificationRuntimeState[],
+    hoverFortId: string | null,
+    selectedFortIds: ReadonlySet<string>,
+    timeSec: number,
+  ): void {
+    flagUniforms.uFlagTime.value = timeSec;
+
+    stateById.clear();
+    for (let i = 0; i < fortStates.length; i++) {
+      stateById.set(fortStates[i].id, fortStates[i]);
+    }
+
+    // 1. 门扇破坏动画（gateBreached === true 时向内/外掀裂倾倒）
+    for (let i = 0; i < gateRigs.length; i++) {
+      const rig = gateRigs[i];
+      const st = stateById.get(rig.fortId);
+      const target = st && st.gateBreached ? 1 : 0;
+      rig.breachAnim += (target - rig.breachAnim) * 0.16;
+      const b = rig.breachAnim;
+
+      // 绕枢轴门柱向外敞开并倾斜倾塌
+      const openAngle = b * 1.42;
+      const tiltAngle = b * 0.28;
+      rig.leftPivot.children[0].rotation.y = openAngle;
+      rig.leftPivot.children[0].rotation.x = tiltAngle;
+      rig.leftPivot.children[0].position.y = -b * 0.18;
+
+      rig.rightPivot.children[0].rotation.y = -openAngle;
+      rig.rightPivot.children[0].rotation.x = -tiltAngle * 0.85;
+      rig.rightPivot.children[0].position.y = -b * 0.22;
+
+      rig.doorMat.color.copy(_colIntactDoor).lerp(_colBreachedDoor, b);
+    }
+
+    // 2. 登墙高亮带（悬停翠绿脉动 / 选中或驻军明金微光）
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
+    for (let i = 0; i < highlightRigs.length; i++) {
+      const h = highlightRigs[i];
+      const st = stateById.get(h.fortId);
+      const isHovered = hoverFortId === h.fortId;
+      const isSelected = selectedFortIds.has(h.fortId);
+      const isGarrisoned = st ? st.garrisonUnitCount > 0 : false;
+
+      if (isHovered) {
+        h.mesh.visible = true;
+        h.material.color.copy(_colJade);
+        h.material.opacity = 0.36 + pulse * 0.24;
+      } else if (isSelected || isGarrisoned) {
+        h.mesh.visible = true;
+        h.material.color.copy(_colGold);
+        h.material.opacity = isSelected ? 0.28 + pulse * 0.12 : 0.18 + pulse * 0.08;
+      } else {
+        h.mesh.visible = false;
+        h.material.opacity = 0;
+      }
+    }
+  }
+
+  function dispose(): void {
+    for (const d of disposables) {
+      d.dispose();
+    }
+    group.clear();
+  }
+
+  return {
+    group,
+    hitTargets,
+    update,
+    dispose,
+  };
+}
