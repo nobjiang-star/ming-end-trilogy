@@ -1,3 +1,4 @@
+import type { BattleSoundEngine } from '../audio/soundEngine';
 import {
   LEVEL1_TACTICAL_MAP_URL,
   type CutsceneCameraPose,
@@ -5,6 +6,7 @@ import {
 } from '../shared/level1Campaign';
 
 export interface CutscenePlayerCallbacks {
+  audio?: Pick<BattleSoundEngine, 'playCutsceneLine' | 'stopCutscene' | 'unlock'>;
   onFocusCamera: (pose: CutsceneCameraPose) => void;
   onCutsceneStart: (cutscene: Level1CutsceneDef) => void;
   onCutsceneEnd: (cutscene: Level1CutsceneDef) => void;
@@ -19,10 +21,13 @@ export class CutscenePlayer {
   private mapOverlay: HTMLDivElement | null = null;
   private activeCutscene: Level1CutsceneDef | null = null;
   private lineIndex = 0;
-  private keyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private readonly consumedKeys = new Set<string>();
 
   constructor(callbacks: CutscenePlayerCallbacks) {
     this.callbacks = callbacks;
+    window.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('keyup', this.onKeyUp, true);
+    window.addEventListener('blur', this.clearConsumedKeys);
   }
 
   public isPlaying(): boolean {
@@ -40,7 +45,6 @@ export class CutscenePlayer {
     this.lineIndex = 0;
     this.callbacks.onCutsceneStart(cutscene);
     this.renderCutscene();
-    this.bindKeys();
   }
 
   public advance(): void {
@@ -61,7 +65,7 @@ export class CutscenePlayer {
     const finished = this.activeCutscene;
     this.activeCutscene = null;
     this.lineIndex = 0;
-    this.unbindKeys();
+    if (finished) this.callbacks.audio?.stopCutscene();
     if (this.overlay) {
       this.overlay.remove();
       this.overlay = null;
@@ -114,6 +118,10 @@ export class CutscenePlayer {
   }
 
   public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown, true);
+    window.removeEventListener('keyup', this.onKeyUp, true);
+    window.removeEventListener('blur', this.clearConsumedKeys);
+    this.clearConsumedKeys();
     this.stop(false);
     this.closeTacticalMap();
   }
@@ -122,6 +130,7 @@ export class CutscenePlayer {
     const cs = this.activeCutscene;
     if (!cs) return;
     const line = cs.lines[this.lineIndex];
+    this.callbacks.audio?.playCutsceneLine(cs.id, this.lineIndex);
     if (line?.cameraPose) {
       this.callbacks.onFocusCamera(line.cameraPose);
     }
@@ -171,31 +180,48 @@ export class CutscenePlayer {
 
     const skipBtn = this.overlay.querySelector('.cutscene-skip-btn') as HTMLButtonElement | null;
     const nextBtn = this.overlay.querySelector('.cutscene-next-btn') as HTMLButtonElement | null;
-    skipBtn?.addEventListener('click', () => this.skip());
-    nextBtn?.addEventListener('click', () => this.advance());
+    skipBtn?.addEventListener('click', () => {
+      this.skip();
+      this.callbacks.audio?.unlock();
+    });
+    nextBtn?.addEventListener('click', () => {
+      this.advance();
+      this.callbacks.audio?.unlock();
+    });
   }
 
-  private bindKeys(): void {
-    this.unbindKeys();
-    this.keyHandler = (e: KeyboardEvent) => {
-      if (!this.activeCutscene) return;
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        this.skip();
-      } else if (e.code === 'Space' || e.code === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
-        this.advance();
-      }
-    };
-    window.addEventListener('keydown', this.keyHandler, true);
-  }
+  private readonly clearConsumedKeys = (): void => { this.consumedKeys.clear(); };
 
-  private unbindKeys(): void {
-    if (this.keyHandler) {
-      window.removeEventListener('keydown', this.keyHandler, true);
-      this.keyHandler = null;
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    // Consume repeats through keyup, even if the first press already dismissed the overlay.
+    if (this.consumedKeys.has(e.code) && e.repeat) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
     }
-  }
+    if (!this.mapOverlay && !this.activeCutscene) return;
+    if (e.code === 'Tab') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.consumedKeys.add(e.code);
+    if (e.repeat) return;
+    if (this.mapOverlay) {
+      const closeButtonFocused = document.activeElement?.classList.contains('tactical-map-close');
+      if (e.code === 'Escape' || (closeButtonFocused && (e.code === 'Enter' || e.code === 'Space'))) {
+        this.closeTacticalMap();
+      }
+    } else if (e.code === 'Escape') {
+      this.skip();
+    } else if (e.code === 'Space' || e.code === 'Enter') {
+      if (document.activeElement?.classList.contains('cutscene-skip-btn')) this.skip();
+      else this.advance();
+    }
+    this.callbacks.audio?.unlock();
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    if (!this.consumedKeys.delete(e.code)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
 }

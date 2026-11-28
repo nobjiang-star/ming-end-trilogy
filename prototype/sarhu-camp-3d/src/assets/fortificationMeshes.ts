@@ -13,6 +13,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   sampleTerrainHeight,
   type ScenarioId,
+  type CapturePointState,
 } from '../shared/contracts';
 import {
   getFortificationsForScenario,
@@ -20,6 +21,9 @@ import {
   type WallSegment,
 } from '../shared/fortifications';
 import { getAssetTextures } from './textures';
+
+import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
+import { buildFortOverlays } from './fortOverlays';
 
 export interface FortificationHitTarget {
   fortId: string;
@@ -34,28 +38,22 @@ export interface FortificationVisuals {
     hoverFortId: string | null,
     selectedFortIds: ReadonlySet<string>,
     timeSec: number,
+    capturePoints?: readonly CapturePointState[],
   ): void;
   dispose(): void;
 }
 
 interface GateLeafRig {
   fortId: string;
-  leftPivot: THREE.Group;
-  rightPivot: THREE.Group;
-  breachAnim: number; // 0 = 完好闭门, 1 = 门破倾裂
-  doorMat: THREE.MeshStandardMaterial;
-}
-
-interface HighlightStripRig {
-  fortId: string;
-  mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
+  pivot: THREE.Object3D;
+  width: number;
+  height: number;
+  right: boolean;
+  breachAnim: number;
 }
 
 const _dummy = new THREE.Object3D();
 const _tmpColor = new THREE.Color();
-const _colJade = new THREE.Color(0x4be68a);
-const _colGold = new THREE.Color(0xeabf54);
 const _colIntactDoor = new THREE.Color(0x745338);
 const _colBreachedDoor = new THREE.Color(0x4a3425);
 
@@ -364,16 +362,17 @@ function buildGateLeafGeo(width: number, height: number, isLeft: boolean): THREE
   return merged;
 }
 
-export function createFortificationVisuals(scenario: ScenarioId): FortificationVisuals {
+export function createFortificationVisuals(scenario: ScenarioId, textures = getAssetTextures()): FortificationVisuals {
   const group = new THREE.Group();
   group.name = `fortifications_${scenario}`;
 
   const forts = getFortificationsForScenario(scenario);
-  const textures = getAssetTextures();
   const disposables: Array<{ dispose(): void }> = [];
   const hitTargets: FortificationHitTarget[] = [];
   const gateRigs: GateLeafRig[] = [];
-  const highlightRigs: HighlightStripRig[] = [];
+  const strips: { id: string; geometry: THREE.BufferGeometry }[] = [];
+  const captureFlags: { id: string; start: number; count: number; owner: string; raisedAt: number; lift: number }[] = [];
+  let bannerVertices = 0;
 
   const bermGeos: THREE.BufferGeometry[] = [];
   const plankGeos: THREE.BufferGeometry[] = [];
@@ -385,7 +384,7 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
   const stakeMatrices: THREE.Matrix4[] = [];
   const stakeColors: THREE.Color[] = [];
   const abatisMatrices: THREE.Matrix4[] = [];
-  const poleMatrices: THREE.Matrix4[] = [];
+
 
   const hitProxyMat = new THREE.MeshBasicMaterial({ visible: false });
   disposables.push(hitProxyMat);
@@ -520,55 +519,29 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
         // 可破坏双扇包铁木门（独立枢轴，gateBreached 时旋转倒伏）
         const leafWidth = basis.len * 0.49;
         const leafHeight = Math.min(3.15, seg.height - 0.1);
-        const doorMat = new THREE.MeshStandardMaterial({
-          color: _colIntactDoor.clone(),
-          map: textures.woodPolished.map,
-          bumpMap: textures.woodPolished.bumpMap,
-          roughness: 0.88,
-        });
-        disposables.push(doorMat);
-
-        const leftGeo = buildGateLeafGeo(leafWidth, leafHeight, true);
-        const rightGeo = buildGateLeafGeo(leafWidth, leafHeight, false);
-        disposables.push(leftGeo, rightGeo);
-
-        const gateRightX = Math.cos(basis.yaw);
-        const gateRightZ = -Math.sin(basis.yaw);
-
-        const leftPivot = new THREE.Group();
-        leftPivot.position.set(
-          basis.midX - gateRightX * (basis.len * 0.5),
-          midY,
-          basis.midZ - gateRightZ * (basis.len * 0.5),
-        );
-        leftPivot.rotation.y = basis.yaw;
-        const leftMesh = new THREE.Mesh(leftGeo, doorMat);
-        leftMesh.rotation.order = 'YXZ';
-        leftMesh.castShadow = true;
-        leftMesh.receiveShadow = true;
-        leftPivot.add(leftMesh);
-
-        const rightPivot = new THREE.Group();
-        rightPivot.position.set(
-          basis.midX + gateRightX * (basis.len * 0.5),
-          midY,
-          basis.midZ + gateRightZ * (basis.len * 0.5),
-        );
-        rightPivot.rotation.y = basis.yaw;
-        const rightMesh = new THREE.Mesh(rightGeo, doorMat);
-        rightMesh.rotation.order = 'YXZ';
-        rightMesh.castShadow = true;
-        rightMesh.receiveShadow = true;
-        rightPivot.add(rightMesh);
-
-        group.add(leftPivot, rightPivot);
-        gateRigs.push({
-          fortId: fort.id,
-          leftPivot,
-          rightPivot,
-          breachAnim: 0,
-          doorMat,
-        });
+        for (const side of [-1, 1]) {
+          const pivot = new THREE.Object3D();
+          pivot.position.set(basis.midX + side * halfGate * Math.cos(basis.yaw), midY,
+            basis.midZ - side * halfGate * Math.sin(basis.yaw));
+          pivot.rotation.y = basis.yaw + (side === 1 ? Math.PI : 0);
+          pivot.updateMatrix();
+          gateRigs.push({ fortId: fort.id, pivot, width: leafWidth, height: leafHeight,
+            right: side === 1, breachAnim: 0 });
+        }
+        if (fort.id === 'suzi_ford_redoubt') {
+          // 低栈桥顺向衔接浅滩，两侧短桩给出登岸方向。
+          for (let n = 0; n < 16; n++) {
+            const x = basis.midX + basis.outX * (n + 1) * 0.75;
+            const z = basis.midZ + basis.outZ * (n + 1) * 0.75;
+            const y = Math.max(sampleTerrainHeight(x, z) + 0.18, midY - 0.06*n);
+            addBoxPart(plankGeos, 4.2, 0.24, 0.72, x, y, z, basis.yaw);
+            if (n % 3 === 0) for (const side of [-2, 2]) {
+              const px = x + side * basis.dirX, pz = z + side * basis.dirZ;
+              const foot = sampleTerrainHeight(px, pz) - 0.45;
+              addCylinderPart(plankGeos, 0.14, 0.19, y+1-foot, 6, px, (y+1+foot)/2, pz);
+            }
+          }
+        }
         continue;
       }
 
@@ -588,6 +561,16 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
         1.5,
       );
       bermGeos.push(berm);
+      if (fort.id === 'east_slope_redoubt') {
+        // 薄片状块石压住垣脚，各自取坡面高度，避免形成水平砖带。
+        for (let k = 0; k < 9; k++) {
+          const offset = (k / 8 - 0.5) * basis.len;
+          const x = basis.midX + basis.dirX * offset + basis.outX * 2.1;
+          const z = basis.midZ + basis.dirZ * offset + basis.outZ * 2.1;
+          addCylinderPart(bermGeos, 0.54, 0.88, 0.72, 5, x, sampleTerrainHeight(x, z) + 0.17,
+            z, basis.yaw + k * 0.8, 0.14, Math.sin(k) * 0.18, [0.34, 0.31, 0.28]);
+        }
+      }
 
       // B) 墙顶内侧加宽可通行木栈道平台 + 支撑木柱（双排弓铳战位全覆）
       const catwalkW = fort.kind === 'earthwork_redoubt' ? 3.9 : 3.7;
@@ -774,11 +757,11 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       );
     }
 
-    // 3B. 训练场「演武木寨墙」双翼四角箭亭（合批至原有几何桶，零额外 Draw Call）
-    if (fort.kind === 'earth_palisade' && fort.scenario === 'training') {
+    // 渡口堡双翼瞭望箭亭。
+    if (fort.id === 'suzi_ford_redoubt') {
       const cosF = Math.cos(fort.facing);
       const sinF = Math.sin(fort.facing);
-      for (const lx of [-12.6, 12.6]) {
+      for (const lx of [-10.3, 10.3]) {
         const lz = -1.65;
         const wx = fort.center.x + lx * cosF + lz * sinF;
         const wz = fort.center.z - lx * sinF + lz * cosF;
@@ -904,11 +887,7 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       const wz = fort.center.z - fxLocal * sinF + fzLocal * cosF;
       const wy = sampleTerrainHeight(wx, wz) + fort.wallHeight;
 
-      _dummy.position.set(wx, wy + 2.45, wz);
-      _dummy.rotation.set(0, fort.facing, 0);
-      _dummy.scale.set(1, 1, 1);
-      _dummy.updateMatrix();
-      poleMatrices.push(_dummy.matrix.clone());
+      addCylinderPart(plankGeos, 0.07, 0.10, 7.6, 6, wx, wy + 1.45, wz);
 
       const banner = createWavingBannerGeo(flagPhaseSeed);
       flagPhaseSeed += 1.35;
@@ -918,6 +897,11 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       );
       bm.compose(new THREE.Vector3(wx, wy + 4.25, wz), bq, new THREE.Vector3(1, 1, 1));
       banner.applyMatrix4(bm);
+      const count = banner.getAttribute('position').count;
+      const capturable = LEVEL1_CAPTURE_POINTS.some(cp => cp.fortId === fort.id);
+      applyVertexColor(banner, capturable ? [0.44,0.38,0.26] : [0.54,0.040,0.023]);
+      if (capturable) captureFlags.push({ id: fort.id, start: bannerVertices, count, owner: '', raisedAt: 0, lift: -1 });
+      bannerVertices += count;
       bannerGeos.push(banner);
     }
 
@@ -925,19 +909,7 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
     if (highlightGeos.length > 0) {
       const mergedHighlight = mergeGeometries(highlightGeos, false);
       for (const hg of highlightGeos) hg.dispose();
-      const hMat = new THREE.MeshBasicMaterial({
-        color: _colJade.clone(),
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const hMesh = new THREE.Mesh(mergedHighlight, hMat);
-      hMesh.visible = false;
-      hMesh.renderOrder = 4;
-      group.add(hMesh);
-      disposables.push(mergedHighlight, hMat);
-      highlightRigs.push({ fortId: fort.id, mesh: hMesh, material: hMat });
+      strips.push({ id: fort.id, geometry: mergedHighlight });
     }
 
     if (fortHitGeos.length > 0) {
@@ -1005,10 +977,13 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
   }
 
   if (roofGeos.length > 0) {
+    for (const g of roofGeos) applyVertexColor(g, [0.085, 0.072, 0.062]);
+    for (const g of ironGeos) applyVertexColor(g, [0.055, 0.061, 0.072]);
+    roofGeos.push(...ironGeos);
     const mergedRoof = mergeGeometries(roofGeos, false);
     for (const g of roofGeos) g.dispose();
     const roofMat = new THREE.MeshStandardMaterial({
-      color: 0x4b4641,
+      vertexColors: true,
       map: textures.woodBark.map,
       roughness: 0.93,
     });
@@ -1017,20 +992,6 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
     roofMesh.receiveShadow = true;
     group.add(roofMesh);
     disposables.push(mergedRoof, roofMat);
-  }
-
-  if (ironGeos.length > 0) {
-    const mergedIron = mergeGeometries(ironGeos, false);
-    for (const g of ironGeos) g.dispose();
-    const ironMat = new THREE.MeshStandardMaterial({
-      color: 0x3b3e42,
-      roughness: 0.56,
-      metalness: 0.68,
-    });
-    const ironMesh = new THREE.Mesh(mergedIron, ironMat);
-    ironMesh.castShadow = true;
-    group.add(ironMesh);
-    disposables.push(mergedIron, ironMat);
   }
 
   if (stakeMatrices.length > 0) {
@@ -1071,28 +1032,28 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
     disposables.push(abatisGeo, abatisMat);
   }
 
-  if (poleMatrices.length > 0) {
-    const poleGeo = new THREE.CylinderGeometry(0.045, 0.065, 5.1, 6);
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x6c5138,
-      roughness: 0.85,
-    });
-    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, poleMatrices.length);
-    poleInst.castShadow = true;
-    for (let i = 0; i < poleMatrices.length; i++) {
-      poleInst.setMatrixAt(i, poleMatrices[i]);
-    }
-    poleInst.instanceMatrix.needsUpdate = true;
-    group.add(poleInst);
-    disposables.push(poleGeo, poleMat);
-  }
+  const doorMat = new THREE.MeshStandardMaterial({ map: textures.woodPolished.map, roughness: 0.88 });
+  const doorGeo = buildGateLeafGeo(1, 2.5, true);
+  const doors = new THREE.InstancedMesh(doorGeo, doorMat, gateRigs.length);
+  doors.name = 'fort_gate_leaves';
+  doors.castShadow = doors.receiveShadow = true;
+  doors.frustumCulled = false;
+  if (gateRigs.length) group.add(doors);
+  disposables.push(doors, doorGeo, doorMat);
 
+  const overlays = strips.length ? buildFortOverlays(strips, LEVEL1_CAPTURE_POINTS) : null;
+  if (overlays) {
+    group.add(overlays.mesh);
+    disposables.push(overlays.mesh.geometry, overlays.mesh.material);
+  }
+  let flags: THREE.BufferGeometry | undefined;
+  let baseFlagPositions: Float32Array | undefined;
   const flagUniforms = { uFlagTime: { value: 0 } };
   if (bannerGeos.length > 0) {
     const mergedBanners = mergeGeometries(bannerGeos, false);
     for (const g of bannerGeos) g.dispose();
     const mingBannerMat = new THREE.MeshStandardMaterial({
-      color: 0xc23828,
+      vertexColors: true,
       map: textures.canvasTent.map,
       bumpMap: textures.canvasTent.bumpMap,
       bumpScale: 0.015,
@@ -1100,7 +1061,10 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       side: THREE.DoubleSide,
     });
     patchMingBannerMaterial(mingBannerMat, flagUniforms);
+    flags = mergedBanners;
+    baseFlagPositions = Float32Array.from(flags.attributes.position.array);
     const bannerMesh = new THREE.Mesh(mergedBanners, mingBannerMat);
+    bannerMesh.name = 'fort_standards';
     bannerMesh.castShadow = true;
     group.add(bannerMesh);
     disposables.push(mergedBanners, mingBannerMat);
@@ -1115,6 +1079,7 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
     hoverFortId: string | null,
     selectedFortIds: ReadonlySet<string>,
     timeSec: number,
+    capturePoints: readonly CapturePointState[] = [],
   ): void {
     flagUniforms.uFlagTime.value = timeSec;
 
@@ -1134,40 +1099,35 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
       // 绕枢轴门柱向外敞开并倾斜倾塌
       const openAngle = b * 1.42;
       const tiltAngle = b * 0.28;
-      rig.leftPivot.children[0].rotation.y = openAngle;
-      rig.leftPivot.children[0].rotation.x = tiltAngle;
-      rig.leftPivot.children[0].position.y = -b * 0.18;
-
-      rig.rightPivot.children[0].rotation.y = -openAngle;
-      rig.rightPivot.children[0].rotation.x = -tiltAngle * 0.85;
-      rig.rightPivot.children[0].position.y = -b * 0.22;
-
-      rig.doorMat.color.copy(_colIntactDoor).lerp(_colBreachedDoor, b);
+      const direction = rig.right ? -1 : 1;
+      _dummy.position.set(0, -b * 0.18, 0);
+      _dummy.rotation.set(tiltAngle * direction, openAngle * direction, 0, 'YXZ');
+      _dummy.scale.set(rig.width, rig.height / 2.5, 1);
+      _dummy.updateMatrix();
+      doors.setMatrixAt(i, _dummy.matrix.premultiply(rig.pivot.matrix));
+      doors.setColorAt(i, _tmpColor.copy(_colIntactDoor).lerp(_colBreachedDoor, b));
     }
-
-    // 2. 登墙高亮带（悬停翠绿脉动 / 选中或驻军明金微光）
-    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
-    for (let i = 0; i < highlightRigs.length; i++) {
-      const h = highlightRigs[i];
-      const st = stateById.get(h.fortId);
-      const isHovered = hoverFortId === h.fortId;
-      const isSelected = selectedFortIds.has(h.fortId);
-      const isGarrisoned = st ? st.garrisonUnitCount > 0 : false;
-
-      if (isHovered) {
-        h.mesh.visible = true;
-        h.material.color.copy(_colJade);
-        h.material.opacity = 0.36 + pulse * 0.24;
-      } else if (isSelected || isGarrisoned) {
-        h.mesh.visible = true;
-        h.material.color.copy(_colGold);
-        h.material.opacity = isSelected ? 0.28 + pulse * 0.12 : 0.18 + pulse * 0.08;
-      } else {
-        h.mesh.visible = false;
-        h.material.opacity = 0;
+    doors.instanceMatrix.needsUpdate = true;
+    if (doors.instanceColor) doors.instanceColor.needsUpdate = true;
+    overlays?.update(stateById, hoverFortId, selectedFortIds, timeSec, capturePoints);
+    if (!flags || !baseFlagPositions) return;
+    for (const flag of captureFlags) {
+      const owner = capturePoints.find(cp => cp.fortId === flag.id)?.owner ?? 'neutral';
+      if (owner !== flag.owner || flag.raisedAt > timeSec) {
+        flag.raisedAt = timeSec;
+        flag.owner = owner;
+        _tmpColor.setHex(owner === 'ming' ? 0xcc3423 : owner === 'laterjin' ? 0x596f86 : 0xb2a487);
+        for (let i = flag.start; i < flag.start + flag.count; i++) flags.attributes.color.setXYZ(i, _tmpColor.r, _tmpColor.g, _tmpColor.b);
+        flags.attributes.color.needsUpdate = true;
       }
+      const lift = owner === 'ming' ? THREE.MathUtils.smoothstep(timeSec-flag.raisedAt, 0, 1.3) : 0;
+      if (lift === flag.lift) continue;
+      flag.lift = lift;
+      for (let i = flag.start; i < flag.start + flag.count; i++) flags.attributes.position.setY(i, baseFlagPositions[3*i+1] - 1.8*(1-lift));
+      flags.attributes.position.needsUpdate = true;
     }
   }
+  update([], null, new Set(), 0);
 
   function dispose(): void {
     for (const d of disposables) {

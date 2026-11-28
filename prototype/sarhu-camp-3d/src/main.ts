@@ -56,7 +56,7 @@ import { getGroundFireRange } from './sim/combatTuning';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
 import { CutscenePlayer } from './ui/cutscenePlayer';
-import { getLevel1Cutscene } from './shared/level1Campaign';
+import { getLevel1Cutscene, type CutsceneCameraPose, type Level1CutsceneId } from './shared/level1Campaign';
 import {
   TutorialController,
   type TutorialMode,
@@ -190,7 +190,10 @@ class SarhuBattleApp {
   private readonly hud: HudController;
   private readonly cutscenePlayer: CutscenePlayer;
   private cutscenesDisabled = false;
-  private playedCutscenes = new Set<string>();
+  private playedCutscenes = new Set<Level1CutsceneId>();
+  private pendingCutscenes: Level1CutsceneId[] = [];
+  private returnCamera?: CutsceneCameraPose;
+  private returnPaused = false;
   private readonly tutorial: TutorialController;
   private readonly cameraCtrl: RtsCameraController;
   private readonly inputCtrl: RtsInputController;
@@ -354,7 +357,7 @@ class SarhuBattleApp {
     this.env = SCENARIO_ENV_BUILDERS[this.scenario](this.scene, this.textures);
     this.fortVisuals = createFortificationVisuals(this.scenario);
     this.scene.add(this.fortVisuals.group);
-    this.armyRenderer = new InstancedArmyRenderer(this.textures);
+    this.armyRenderer = new InstancedArmyRenderer(this.textures, this.scenario);
     this.scene.add(this.armyRenderer.group);
 
     this.vfx = new BattleVfxManager(this.scene, this.textures);
@@ -488,6 +491,7 @@ class SarhuBattleApp {
         });
         if (scenario === 'sarhu') {
           this.sound.playBattleStart();
+          this.playCampaignIntro();
         }
       },
       onAttackSquad: (enemySquadId) => {
@@ -593,16 +597,21 @@ class SarhuBattleApp {
     });
 
     this.cutscenePlayer = new CutscenePlayer({
+      audio: this.sound,
       onFocusCamera: (pose) => {
         this.cameraCtrl.setExplicitPose(pose.x, pose.z, getScenarioConfig(this.scenario).cameraBounds, pose.dist, pose.yaw, pose.pitch);
       },
       onCutsceneStart: () => {
+        const { target, dist, yaw, pitch } = this.cameraCtrl;
+        this.returnCamera = { x: target.x, z: target.z, dist, yaw, pitch };
+        this.returnPaused = this.simClient.getMetaState().paused;
         this.simClient.setPaused(true);
       },
       onCutsceneEnd: () => {
-        if (!this.briefingOpen) {
-          this.simClient.setPaused(false);
-        }
+        const pose = this.returnCamera;
+        if (pose) this.cameraCtrl.setExplicitPose(pose.x, pose.z, getScenarioConfig(this.scenario).cameraBounds, pose.dist, pose.yaw, pose.pitch);
+        this.returnCamera = undefined;
+        if (!this.briefingOpen) this.simClient.setPaused(this.returnPaused);
         this.refreshHudNow();
       },
     });
@@ -649,6 +658,7 @@ class SarhuBattleApp {
         this.sound.startAmbience();
         this.sound.playBattleStart();
         this.switchScenario('sarhu', { showBriefing: false });
+        this.playCampaignIntro();
       },
       onEnterTraining: () => {
         this.sound.unlock();
@@ -1017,10 +1027,12 @@ class SarhuBattleApp {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    this.cutscenePlayer.dispose();
     this.inputCtrl.dispose();
     this.bench?.dispose();
     this.simClient.dispose();
     this.sound.dispose();
+    this.armyRenderer.dispose();
     this.fortVisuals.dispose();
     this.env.dispose();
     this.events.clear();
@@ -1604,6 +1616,7 @@ class SarhuBattleApp {
     nextScenario: ScenarioId,
     opts: { startTutorial?: boolean; showBriefing?: boolean } = {},
   ): void {
+    this.resetCampaignStory();
     const prevScenario = this.scenario;
     this.bench?.dispose();
     this.bench = null;
@@ -1634,6 +1647,7 @@ class SarhuBattleApp {
       this.fortVisuals.dispose();
       this.scene.remove(this.fortVisuals.group);
       this.scenario = nextScenario;
+      this.armyRenderer.setScenario(nextScenario);
       this.env = SCENARIO_ENV_BUILDERS[nextScenario](this.scene, this.textures);
       this.fortVisuals = createFortificationVisuals(nextScenario);
       this.scene.add(this.fortVisuals.group);
@@ -1733,6 +1747,7 @@ class SarhuBattleApp {
         showBriefing: false,
       });
       this.sound.playBattleStart();
+      this.playCampaignIntro();
       return;
     }
 
@@ -1742,16 +1757,19 @@ class SarhuBattleApp {
     this.sound.playBattleStart();
     this.syncObjectiveBaseline(st);
     this.tutorialAutoPaused = false;
-    const introCs = !this.cutscenesDisabled && !this.playedCutscenes.has('intro_crossing')
-      ? getLevel1Cutscene('intro_crossing')
-      : undefined;
-    if (introCs) {
-      this.playedCutscenes.add('intro_crossing');
-      this.cutscenePlayer.play(introCs);
-    } else {
-      this.simClient.setPaused(false);
-    }
+    this.simClient.setPaused(false);
+    this.playCampaignIntro();
     this.refreshHudNow();
+  }
+
+  private playCampaignIntro(): void {
+    if (this.scenario !== 'sarhu' || this.cutscenesDisabled) return;
+    const intro = getLevel1Cutscene('intro_crossing');
+    if (intro && !this.playedCutscenes.has(intro.id)) {
+      this.playedCutscenes.add(intro.id);
+      this.cutscenePlayer.play(intro);
+      this.returnPaused = false;
+    }
   }
 
   private pulseSelectedSquads(kind: CommandPulseKind): void {
@@ -1962,6 +1980,7 @@ class SarhuBattleApp {
     this.events.emit('tier:changed', { tier });
 
     if (resetIfScaleChanged && Math.abs(prevScale - nextScale) > 0.01) {
+      this.resetCampaignStory();
       this.tutorial.resetProgress();
       this.inspectedEnemySquadId = null;
       this.hoveredSquadId = null;
@@ -1995,10 +2014,16 @@ class SarhuBattleApp {
     this.renderDirty = true;
   }
 
-  private restartBattle(): void {
+  private resetCampaignStory(): void {
+    this.pendingCutscenes.length = 0;
+    this.returnCamera = undefined;
     this.playedCutscenes.clear();
     this.cutscenePlayer.stop(false);
     this.cutscenePlayer.closeTacticalMap();
+  }
+
+  private restartBattle(): void {
+    this.resetCampaignStory();
     this.sound.unlock();
     this.sound.startAmbience();
     if (this.scenario === 'sarhu') {
@@ -2035,6 +2060,7 @@ class SarhuBattleApp {
     this.env.setCaptureState?.(0, false);
     this.cameraCtrl.resetToScenario(getScenarioConfig(this.scenario));
     this.syncVisuals(st, 0.016, true);
+    this.playCampaignIntro();
     this.renderDirty = true;
   }
 
@@ -2066,7 +2092,7 @@ class SarhuBattleApp {
     forceHud = false,
     substepEvents?: BattleEvent[],
   ): void {
-    this.env.update(state.timeSec);
+    this.env.update(state.timeSec, state.campaignAct);
     const fortStates =
       (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
     const nowMs = performance.now();
@@ -2093,6 +2119,7 @@ class SarhuBattleApp {
       this.hoverFortId,
       this.highlightedFortIdsScratch,
       state.timeSec,
+      state.capturePoints,
     );
     this.env.setCaptureState?.(
       state.trainingCampCapture,
@@ -2225,16 +2252,16 @@ class SarhuBattleApp {
       trainingDrillCleared: state.trainingDrillCleared,
       trainingDrillFailed: state.trainingDrillFailed,
     });
-    if (state.scenario === 'sarhu' && !this.cutscenesDisabled && !this.cutscenePlayer.isPlaying()) {
+    if (state.scenario === 'sarhu' && !this.cutscenesDisabled && !this.briefingOpen) {
       for (const ev of events) {
-        if (ev.type === 'story_cutscene' && ev.cutsceneId && !this.playedCutscenes.has(ev.cutsceneId)) {
-          const cs = getLevel1Cutscene(ev.cutsceneId);
-          if (cs) {
-            this.playedCutscenes.add(ev.cutsceneId);
-            this.cutscenePlayer.play(cs);
-            break;
-          }
-        }
+        if (ev.type !== 'story_cutscene' || !ev.cutsceneId || this.playedCutscenes.has(ev.cutsceneId)) continue;
+        this.playedCutscenes.add(ev.cutsceneId);
+        this.pendingCutscenes.push(ev.cutsceneId);
+      }
+      if (!this.cutscenePlayer.isPlaying() && !this.cutscenePlayer.isMapOpen()) {
+        const next = this.pendingCutscenes.shift();
+        const cs = next && getLevel1Cutscene(next);
+        if (cs) this.cutscenePlayer.play(cs);
       }
     }
 

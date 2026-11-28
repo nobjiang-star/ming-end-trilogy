@@ -13,5 +13,29 @@
       "url": null,
       "clips": {}
     }
+  },
+  "cutscenes": {
+    "intro_crossing": {
+      "bed": null,
+      "lines": [
+        null,
+        null,
+        null
+      ]
+    },
+    "act2_seize_pass": {
+      "bed": null,
+      "lines": [
+        null,
+        null
+      ]
+    },
+    "act3_jilin_beacon": {
+      "bed": null,
+      "lines": [
+        null,
+        null
+      ]
+    }
   }
 }

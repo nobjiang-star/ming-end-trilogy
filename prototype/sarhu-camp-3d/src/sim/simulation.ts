@@ -2988,6 +2988,7 @@ export class BattleSimulation {
       this.jilinReinforcementTriggered,
       this.forceWave3,
       this.forceWave4,
+      this.capturePoints,
     );
     this.waveIndex = result.waveIndex;
 

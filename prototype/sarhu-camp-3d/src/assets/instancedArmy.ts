@@ -27,10 +27,12 @@ import {
   isCavalryUnit,
   sampleTerrainHeight,
   sampleTerrainNormalInto,
+  type ScenarioId,
   type SoldierAnimState,
   type SoldierSnapshot,
   type UnitType,
 } from '../shared/contracts';
+import { createCampaignCommandStandard, STANDARD_BEARER_ID, STANDARD_BEARER_INDEX } from './campaignCommandStandard';
 import type { AssetTextureSet } from './textures';
 import {
   MELEE_CYCLE_SEC,
@@ -52,9 +54,18 @@ const UNIT_TYPES: readonly UnitType[] = [
   'ming_archer' as UnitType,
 ];
 
-const VAT_MESH_COUNT = 11; // 0..7 主武器态（含 index 7=ming_archer）；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀；10=ming_archer 拔刀
 const VAT_ROW_WIDTH = 1024;
 const VAT_FRAME_COUNT = 20;
+
+// Used by the color pass and by the directional shadow pass on the two-bank archer.
+const VAT_POSITION_GLSL = `int vatVId = int(aVertexId + 0.5);
+int vatTx = vatVId & 1023;
+int vatTy = vatVId >> 10;
+int vatF0 = int(aVatAnim.x + 0.5);
+int vatF1 = int(aVatAnim.y + 0.5);
+vec4 vatP0 = texelFetch(uVatPosTex, ivec2(vatTx, vatF0 * uVatRowsPerFrame + vatTy), 0);
+vec3 vatP1 = texelFetch(uVatPosTex, ivec2(vatTx, vatF1 * uVatRowsPerFrame + vatTy), 0).xyz;
+transformed = mix(vatP0.xyz, vatP1, aVatAnim.z);`;
 
 const INITIAL_VAT_CAPACITY = 256;
 const INITIAL_LOD1_CAPACITY = 1024;
@@ -1353,6 +1364,7 @@ function bakeVatUnitMesh(
   unitType: UnitType,
   weaponState: 0 | 1,
   maxHeight: number,
+  packBothWeapons: boolean,
 ): {
   baseGeo: THREE.BufferGeometry;
   vatTexture: THREE.DataTexture;
@@ -1361,6 +1373,13 @@ function bakeVatUnitMesh(
   const frames = buildVat20Frames(unitType, weaponState);
   settleRigPose(rig, frames[0]);
   stabilizeRigVisibilityForVat(rig, weaponState);
+  // Both banks use one body and the union of the bow and saber attachment vertices.
+  if (packBothWeapons) {
+    for (const part of [rig.bowGroup, rig.meleeSaber, rig.sheathedSaberHilt, rig.stowedBowTips]) {
+      if (part) part.visible = true;
+    }
+    frames.push(...buildVat20Frames(unitType, 1));
+  }
   const { merged: baseGeo, records } = bakeRigToMergedGeometry(rig.root, maxHeight);
   const vCount = baseGeo.attributes.position.count;
 
@@ -1369,22 +1388,8 @@ function bakeVatUnitMesh(
   baseGeo.setAttribute('aVertexId', new THREE.BufferAttribute(vIds, 1));
 
   const rowsPerFrame = Math.max(1, Math.ceil(vCount / VAT_ROW_WIDTH));
-  const totalHeight = rowsPerFrame * VAT_FRAME_COUNT;
+  const totalHeight = rowsPerFrame * frames.length;
   const texData = new Float32Array(VAT_ROW_WIDTH * totalHeight * 4);
-
-  const writeBasePosToData = (frameIdx: number, posArr: Float32Array) => {
-    const rowBase = frameIdx * rowsPerFrame;
-    for (let v = 0; v < vCount; v++) {
-      const ty = rowBase + (v >> 10);
-      const tx = v & (VAT_ROW_WIDTH - 1);
-      const outIdx = (ty * VAT_ROW_WIDTH + tx) * 4;
-      const pBase = v * 3;
-      texData[outIdx] = posArr[pBase];
-      texData[outIdx + 1] = posArr[pBase + 1];
-      texData[outIdx + 2] = posArr[pBase + 2];
-      texData[outIdx + 3] = 1;
-    }
-  };
 
   // 零几何拷贝快速逐帧矩阵变换：严格保持 20 帧顶点数与顺序 100% 一致，启动烘焙提速 ~8x
   const writePoseRecordsToData = (frameIdx: number) => {
@@ -1394,6 +1399,15 @@ function bakeVatUnitMesh(
 
     for (let r = 0; r < records.length; r++) {
       const rec = records[r];
+      if (packBothWeapons) {
+        let part: THREE.Object3D | null = rec.mesh;
+        while (part && part.visible) part = part.parent;
+        if (part) {
+          // Unwritten RGBA = (0,0,0,0). The shader collapses the whole inactive triangle.
+          vCursor += (rec.localPos.length / 3) * (rec.isThinSheet ? 2 : 1);
+          continue;
+        }
+      }
       const m = rec.mesh.matrixWorld.elements;
       const m0 = m[0], m1 = m[1], m2 = m[2];
       const m4 = m[4], m5 = m[5], m6 = m[6];
@@ -1443,12 +1457,9 @@ function bakeVatUnitMesh(
     }
   };
 
-  const basePosArr = (baseGeo.attributes.position as THREE.BufferAttribute).array as Float32Array;
-  writeBasePosToData(0, basePosArr);
-
-  for (let f = 1; f < VAT_FRAME_COUNT; f++) {
-    settleRigPose(rig, frames[f]);
-    stabilizeRigVisibilityForVat(rig, weaponState);
+  for (let f = 0; f < frames.length; f++) {
+    if (f > 0) settleRigPose(rig, frames[f]);
+    stabilizeRigVisibilityForVat(rig, f >= VAT_FRAME_COUNT ? 1 : weaponState);
     writePoseRecordsToData(f);
   }
 
@@ -1470,7 +1481,7 @@ function bakeVatUnitMesh(
 }
 
 /**
- * 9 批次 GPU VAT 大军团渲染器（7 兵种主态 + 2 副武器态）+ LOD1(7) + LOD2(1)
+ * 战役 10 个 VAT 批次，校场保留原有 11 个批次。中远景共用 LOD1 与 LOD2。
  */
 export class InstancedArmyRenderer {
   public readonly group = new THREE.Group();
@@ -1480,7 +1491,8 @@ export class InstancedArmyRenderer {
     uDetailMap: { value: null as THREE.Texture | null },
   };
 
-  private readonly vatSlots: VatMeshSlot[] = new Array(VAT_MESH_COUNT);
+  private readonly vatSlots: VatMeshSlot[] = [];
+  private readonly standard = createCampaignCommandStandard();
   private castShadowEnabled = false;
   private readonly initColor = new THREE.Color(1, 1, 1);
   private readonly initMat = new THREE.Matrix4();
@@ -1551,7 +1563,7 @@ export class InstancedArmyRenderer {
   private readonly tmpScale = new THREE.Vector3(1, 1, 1);
   private readonly tmpColor = new THREE.Color();
 
-  constructor(textures: AssetTextureSet) {
+  constructor(private readonly textures: AssetTextureSet, private scenario: ScenarioId = 'sarhu') {
     this.group.name = 'instanced_army_layer';
     this.detailTexture = createArmyDetailTexture();
     this.sharedUniforms.uDetailMap.value = this.detailTexture;
@@ -1600,71 +1612,8 @@ export class InstancedArmyRenderer {
     this.wagonMesh.visible = false;
     this.group.add(this.wagonMesh);
 
-    const slotDefs: { unitType: UnitType; weaponState: 0 | 1 }[] = [
-      ...UNIT_TYPES.map((unitType) => ({ unitType, weaponState: 0 as const })),
-      { unitType: 'laterjin_archer', weaponState: 1 },
-      { unitType: 'laterjin_cavalry', weaponState: 1 },
-      { unitType: 'ming_archer' as UnitType, weaponState: 1 },
-    ];
-
-    for (let sIdx = 0; sIdx < slotDefs.length; sIdx++) {
-      const def = slotDefs[sIdx];
-      const maxH = isCavalryUnit(def.unitType) ? 2.4 : 1.75;
-      const rig = createSoldierRig(def.unitType, 0, textures, 'army');
-      const { baseGeo, vatTexture, rowsPerFrame } = bakeVatUnitMesh(
-        rig,
-        def.unitType,
-        def.weaponState,
-        maxH,
-      );
-
-      const instParamsAttr = new THREE.InstancedBufferAttribute(
-        new Float32Array(INITIAL_VAT_CAPACITY * 4),
-        4,
-      );
-      instParamsAttr.setUsage(THREE.DynamicDrawUsage);
-      baseGeo.setAttribute('aInstParams', instParamsAttr);
-
-      const instParams2Attr = new THREE.InstancedBufferAttribute(
-        new Float32Array(INITIAL_VAT_CAPACITY * 3),
-        3,
-      );
-      instParams2Attr.setUsage(THREE.DynamicDrawUsage);
-      baseGeo.setAttribute('aInstParams2', instParams2Attr);
-
-      const vatAnimAttr = new THREE.InstancedBufferAttribute(
-        new Float32Array(INITIAL_VAT_CAPACITY * 4),
-        4,
-      );
-      vatAnimAttr.setUsage(THREE.DynamicDrawUsage);
-      baseGeo.setAttribute('aVatAnim', vatAnimAttr);
-
-      const mat = this.createVatMaterial(vatTexture, rowsPerFrame);
-      const instMesh = new THREE.InstancedMesh(baseGeo, mat, INITIAL_VAT_CAPACITY);
-      instMesh.name = `army_vat_${def.unitType}_w${def.weaponState}`;
-      instMesh.frustumCulled = false;
-      instMesh.castShadow = this.castShadowEnabled;
-      instMesh.receiveShadow = true;
-      instMesh.setMatrixAt(0, this.initMat);
-      instMesh.setColorAt(0, this.initColor);
-      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-      instMesh.count = 0;
-
-      this.vatSlots[sIdx] = {
-        unitType: def.unitType,
-        weaponState: def.weaponState,
-        mesh: instMesh,
-        material: mat,
-        vatTexture,
-        rowsPerFrame,
-        instParamsAttr,
-        instParams2Attr,
-        vatAnimAttr,
-        count: 0,
-        capacity: INITIAL_VAT_CAPACITY,
-      };
-      this.group.add(instMesh);
-    }
+    this.buildVatSlots();
+    if (this.scenario === 'sarhu') this.group.add(this.standard.mesh);
 
     // 初始化 LOD1（7 兵种真 3D 雕刻低模 InstancedMesh，零 Morph、MeshLambertMaterial + 步态/奔马/拼杀顶点动画 + 4 马毛色 + 队色微变）
     this.lod1Material = new THREE.MeshLambertMaterial({
@@ -1869,6 +1818,92 @@ outgoingLight += vec3(0.76, 0.72, 0.65) * lod1Fresnel * 0.14;
     this.group.add(this.lod2Mesh);
   }
 
+  private buildVatSlots(): void {
+    const slotDefs: { unitType: UnitType; weaponState: 0 | 1 }[] = [
+      ...UNIT_TYPES.map((unitType) => ({ unitType, weaponState: 0 as const })),
+      { unitType: 'laterjin_archer', weaponState: 1 },
+      { unitType: 'laterjin_cavalry', weaponState: 1 },
+    ];
+
+    const campaign = this.scenario === 'sarhu';
+    if (!campaign) slotDefs.push({ unitType: 'ming_archer', weaponState: 1 });
+
+    for (let sIdx = 0; sIdx < slotDefs.length; sIdx++) {
+      const def = slotDefs[sIdx];
+      const maxH = isCavalryUnit(def.unitType) ? 2.4 : 1.75;
+      const rig = createSoldierRig(def.unitType, 0, this.textures, campaign ? 'campaign' : 'army');
+      const packBothWeapons = campaign && def.unitType === 'ming_archer';
+      const { baseGeo, vatTexture, rowsPerFrame } = bakeVatUnitMesh(
+        rig,
+        def.unitType,
+        def.weaponState,
+        maxH,
+        packBothWeapons,
+      );
+
+      const instParamsAttr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 4),
+        4,
+      );
+      instParamsAttr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aInstParams', instParamsAttr);
+
+      const instParams2Attr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 3),
+        3,
+      );
+      instParams2Attr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aInstParams2', instParams2Attr);
+
+      const vatAnimAttr = new THREE.InstancedBufferAttribute(
+        new Float32Array(INITIAL_VAT_CAPACITY * 4),
+        4,
+      );
+      vatAnimAttr.setUsage(THREE.DynamicDrawUsage);
+      baseGeo.setAttribute('aVatAnim', vatAnimAttr);
+
+      const mat = this.createVatMaterial(vatTexture, rowsPerFrame);
+      const instMesh = new THREE.InstancedMesh(baseGeo, mat, INITIAL_VAT_CAPACITY);
+      instMesh.name = `army_vat_${def.unitType}_w${def.weaponState}`;
+      if (packBothWeapons) {
+        const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+        depth.onBeforeCompile = shader => {
+          shader.uniforms.uVatPosTex = { value: vatTexture };
+          shader.uniforms.uVatRowsPerFrame = { value: rowsPerFrame };
+          shader.vertexShader = `attribute float aVertexId;
+attribute vec4 aVatAnim;
+uniform highp sampler2D uVatPosTex;
+uniform int uVatRowsPerFrame;
+${shader.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+${VAT_POSITION_GLSL}`);
+        };
+        instMesh.customDepthMaterial = depth;
+      }
+      instMesh.frustumCulled = false;
+      instMesh.castShadow = this.castShadowEnabled;
+      instMesh.receiveShadow = true;
+      instMesh.setMatrixAt(0, this.initMat);
+      instMesh.setColorAt(0, this.initColor);
+      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+      instMesh.count = 0;
+
+      this.vatSlots[sIdx] = {
+        unitType: def.unitType,
+        weaponState: def.weaponState,
+        mesh: instMesh,
+        material: mat,
+        vatTexture,
+        rowsPerFrame,
+        instParamsAttr,
+        instParams2Attr,
+        vatAnimAttr,
+        count: 0,
+        capacity: INITIAL_VAT_CAPACITY,
+      };
+      this.group.add(instMesh);
+    }
+  }
+
   private createVatMaterial(
     vatTexture: THREE.DataTexture,
     rowsPerFrame: number,
@@ -1923,14 +1958,7 @@ if (aInstParams2.y >= -0.5 && aPartMask.w > 0.5 && aPartMask.w < 2.5 && abs(aIns
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-int vatVId = int(aVertexId + 0.5);
-int vatTx = vatVId & 1023;
-int vatTy = vatVId >> 10;
-int vatF0 = int(aVatAnim.x + 0.5);
-int vatF1 = int(aVatAnim.y + 0.5);
-vec3 vatP0 = texelFetch(uVatPosTex, ivec2(vatTx, vatF0 * uVatRowsPerFrame + vatTy), 0).xyz;
-vec3 vatP1 = texelFetch(uVatPosTex, ivec2(vatTx, vatF1 * uVatRowsPerFrame + vatTy), 0).xyz;
-transformed = mix(vatP0, vatP1, aVatAnim.z);
+${VAT_POSITION_GLSL}
 vLocalPos = transformed;
 vRoughMetal = aRoughMetal;
 vPartMask = aPartMask;
@@ -1959,7 +1987,8 @@ if (aInstParams.w > 0.001) {
   transformed.x += sway * 0.013;
   transformed.z += cos(breathPhase * 0.77) * aPartMask.z * 0.009;
   transformed.y += sin(breathPhase * 1.3) * aPartMask.z * 0.005;
-}`,
+}
+if (vatP0.w < 0.5) transformed = vec3(0.0);`,
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -2082,6 +2111,7 @@ if (vInstParams2.y > 0.05) {
 
     const newMesh = new THREE.InstancedMesh(oldMesh.geometry, slot.material, nextCap);
     newMesh.name = oldMesh.name;
+    newMesh.customDepthMaterial = oldMesh.customDepthMaterial;
     newMesh.frustumCulled = false;
     newMesh.castShadow = this.castShadowEnabled;
     newMesh.receiveShadow = true;
@@ -2190,6 +2220,7 @@ if (vInstParams2.y > 0.05) {
   }
 
   public resetTransientState(): void {
+    this.standard.mesh.visible = false;
     this.seenAlive.fill(0);
     this.deathTimers.fill(-1);
   }
@@ -2288,6 +2319,7 @@ if (vInstParams2.y > 0.05) {
   }
 
   private beginFrame(timeSec: number, camera?: THREE.Camera): boolean {
+    this.standard.mesh.visible = false;
     this.sharedUniforms.uTime.value = timeSec;
     this.lod1TimeUniform.value = timeSec;
     for (let i = 0; i < this.vatSlots.length; i++) {
@@ -2331,6 +2363,7 @@ if (vInstParams2.y > 0.05) {
     safeDt: number,
     doCull: boolean,
     shadowWriteIdx: number,
+    isStandardBearer: boolean,
     alreadyCulled = false,
   ): number {
     this.ensureTrackerCapacity(keyIdx);
@@ -2418,6 +2451,14 @@ if (vInstParams2.y > 0.05) {
     const scaleY = 0.94 + ((hash >>> 12) % 101) * 0.0012;
     const scaleXZ = scaleY * (0.96 + ((hash2 >>> 10) % 101) * 0.0008);
     const phaseSeed = 0.1 + (hash2 % 900) / 1000;
+
+    if (isStandardBearer && this.scenario === 'sarhu' && !isLaterJin && !isDead) {
+      const flag = this.standard.mesh;
+      flag.position.set(jx, onWallSurface ? y : sampleTerrainHeight(jx, jz), jz);
+      flag.rotation.y = facing;
+      flag.scale.set(scaleXZ, scaleY, scaleXZ);
+      flag.visible = true;
+    }
 
     const wantLod0 =
       (!doCull || distSq < this.lod0DistSq) && this.lodStats.lod0 < this.maxLod0;
@@ -2585,17 +2626,13 @@ if (vInstParams2.y > 0.05) {
     this.tmpScale.set(scaleXZ, scaleY, scaleXZ);
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-    // 解析 0..10 VAT 网格槽（0..7 主武器态含 ming_archer；8=laterjin_archer 拔刀；9=laterjin_cavalry 拔刀；10=ming_archer 拔刀）
-    const effectiveWeapon: 0 | 1 =
-      !isDead && weaponState === 1 && (uIdx === 4 || uIdx === 6 || uIdx === 7) ? 1 : 0;
-    const slotIdx =
-      effectiveWeapon === 1
-        ? uIdx === 4
-          ? 8
-          : uIdx === 6
-            ? 9
-            : 10
-        : Math.max(0, Math.min(7, uIdx));
+    // In campaign the Ming archer's saber frames follow its bow frames in slot 7.
+    const usingSaber = !isDead && weaponState === 1;
+    const packedSaber = usingSaber && uIdx === 7 && this.scenario === 'sarhu';
+    let slotIdx = uIdx;
+    if (usingSaber && uIdx === 4) slotIdx = 8;
+    if (usingSaber && uIdx === 6) slotIdx = 9;
+    if (usingSaber && uIdx === 7 && !packedSaber) slotIdx = 10;
 
     let slot = this.vatSlots[slotIdx];
     const writeIdx = slot.count;
@@ -2629,8 +2666,9 @@ if (vInstParams2.y > 0.05) {
     const vat = this.resolveVatAnimFrame(uIdx, animIdx, isDead, animTime, phaseOffset);
     const vArr = slot.vatAnimAttr.array as Float32Array;
     const vBase = writeIdx * 4;
-    vArr[vBase] = vat.f0;
-    vArr[vBase + 1] = vat.f1;
+    const bankOffset = packedSaber ? VAT_FRAME_COUNT : 0;
+    vArr[vBase] = bankOffset + vat.f0;
+    vArr[vBase + 1] = bankOffset + vat.f1;
     vArr[vBase + 2] = vat.alpha;
     vArr[vBase + 3] = 0;
 
@@ -2743,7 +2781,7 @@ if (vInstParams2.y > 0.05) {
   }
 
   /**
-   * V2 零 GC 主渲染路径：视锥早剔除 + 20 Hz 双缓冲 60/120 Hz 位姿插值 + 9 批次 GPU VAT
+   * V2 零 GC 主渲染路径：视锥早剔除 + 20 Hz 双缓冲 60/120 Hz 位姿插值 + GPU VAT
    */
   public updateFromBuffer(
     buf: SoldierRenderBuffer,
@@ -2854,6 +2892,7 @@ if (vInstParams2.y > 0.05) {
         safeDt,
         doCull,
         shadowWriteIdx,
+        keyIdx === STANDARD_BEARER_INDEX,
         alive && animIdx !== 9,
       );
     }
@@ -2894,19 +2933,41 @@ if (vInstParams2.y > 0.05) {
         safeDt,
         doCull,
         shadowWriteIdx,
+        s.id === STANDARD_BEARER_ID,
       );
     }
 
     this.endFrame(shadowWriteIdx);
   }
 
-  public dispose(): void {
+  private disposeVatSlots(): void {
     for (const slot of this.vatSlots) {
+      this.group.remove(slot.mesh);
+      slot.mesh.customDepthMaterial?.dispose();
       slot.mesh.geometry.dispose();
       slot.mesh.dispose();
       slot.material.dispose();
       slot.vatTexture.dispose();
     }
+    this.vatSlots.length = 0;
+  }
+
+  public setScenario(scenario: ScenarioId): void {
+    if (scenario === this.scenario) return;
+    this.disposeVatSlots();
+    this.scenario = scenario;
+    this.buildVatSlots();
+    if (scenario === 'sarhu') this.group.add(this.standard.mesh);
+    else this.standard.mesh.removeFromParent();
+    this.resetTransientState();
+    this.beginFrame(0);
+    this.endFrame(0);
+  }
+
+  public dispose(): void {
+    this.disposeVatSlots();
+    this.standard.mesh.removeFromParent();
+    this.standard.dispose();
     for (const mesh of this.lod1Meshes) {
       mesh.geometry.dispose();
       mesh.dispose();

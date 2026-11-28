@@ -38,6 +38,8 @@ import {
 import { sarhuBaihuaCreekDist, sarhuTiebeiRidgeDist } from '../shared/sarhuTerrain';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
+import { batchCampProps, createJilinBeacon } from './campaignScenery';
+
 const TRAINING_TERRAIN_SIZE = 360;
 const TRAINING_TERRAIN_HALF = 180;
 
@@ -55,7 +57,7 @@ export interface SceneAtmosphereLights {
 export interface BattlefieldEnv {
   terrainMesh: THREE.Object3D;
   group: THREE.Group;
-  update(timeSec: number): void;
+  update(timeSec: number, campaignAct?: number): void;
   applyStageAtmosphere(
     battleStage: number,
     windSandIntensity: number,
@@ -408,7 +410,7 @@ uniform float uFlagWind;`,
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-float flagFactor = clamp(transformed.x / 1.9, 0.0, 1.0);
+float flagFactor = clamp(uv.x, 0.0, 1.0);
 float flagSpeed = 4.6 + uFlagWind * 2.2;
 float flagAmp = 0.18 + uFlagWind * 0.10;
 float flagWave = sin(transformed.x * 3.1 - uFlagTime * flagSpeed + aFlagPhase) * flagAmp * flagFactor
@@ -726,12 +728,35 @@ function buildPalisadesAndCampProps(
   gateGroup.add(plinthL, plinthR, colL, colR, roof);
   group.add(gateGroup);
 
-  // C. 交汇口西岸泥滩滞留重型车营：16 辆木制偏厢车 + 6 门陷岸大将军炮/大型佛郎机炮车 (-50, 14)
-  const wagonBodyGeo = new THREE.BoxGeometry(2.6, 0.92, 1.48);
-  const wheelGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.16, 12);
-  wheelGeo.rotateX(Math.PI / 2);
-  const barrelGeo = new THREE.CylinderGeometry(0.14, 0.21, 2.35, 10);
-  barrelGeo.rotateZ(Math.PI / 2);
+  // 河西泥滩的静态叙事车营，由 WORLD.strandedWagonsCenter 定位。
+  const panels: THREE.BufferGeometry[] = [];
+  function board(w: number, h: number, d: number, x: number, y: number, z: number) {
+    panels.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z));
+  }
+  board(2.9, 0.40, 1.58, 0, 0, 0);
+  // 偏厢护板一侧高、另一侧敞开，缺口露出厢内横档与堆叠物资。
+  for (let k=0; k<7; k++) board(.38, k===4 ? .65 : 1.34, .16, (k-3)*.40, k===4 ? .46 : .80, -.76);
+  for (const x of [-1.12, .96]) board(.15, 1.45, .24, x, .76, -.68);
+  board(2.9, .25, .16, 0, .34, .72);
+  board(.84, .55, .72, -.64, .47, .08);
+  board(1.35, .17, .18, 1.98, -.10, .40);
+  board(1.35, .17, .18, 1.98, -.10, -.40);
+  const wagonBodyGeo = mergeGeometries(panels, false);
+  panels.forEach(g => g.dispose());
+  const wheelParts: THREE.BufferGeometry[] = [
+    new THREE.TorusGeometry(0.49, 0.075, 4, 12),
+    new THREE.CylinderGeometry(0.12, 0.12, 0.23, 8).rotateX(Math.PI / 2),
+  ];
+  for (let k = 0; k < 4; k++) wheelParts.push(new THREE.BoxGeometry(0.94, 0.08, 0.09).rotateZ(k * Math.PI / 4));
+  const wheelGeo = mergeGeometries(wheelParts, false);
+  wheelParts.forEach(g => g.dispose());
+  const ironParts = [new THREE.CylinderGeometry(.17,.23,2.35,10).rotateZ(Math.PI/2),
+    new THREE.CylinderGeometry(.19,.22,.70,8).rotateZ(Math.PI/2).translate(-1.18,-.04,.03),
+    new THREE.CylinderGeometry(.17,.18,.57,8).rotateZ(Math.PI/2).translate(-.54,-.24,.36),
+    new THREE.BoxGeometry(2.3,.24,.83).translate(-.14,-.30,0)];
+  for (const x of [-.72,.3,.98]) ironParts.push(new THREE.CylinderGeometry(.23,.23,.12,10).rotateZ(Math.PI/2).translate(x,0,0));
+  const barrelGeo = mergeGeometries(ironParts, false);
+  ironParts.forEach(g => g.dispose());
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0x8a6d4b,
     map: textures.woodPolished.map,
@@ -761,10 +786,12 @@ function buildPalisadesAndCampProps(
   wheelInst.castShadow = true;
 
   let wIdx = 0;
+  const rutGeo = new THREE.SphereGeometry(1, 10, 4);
+  const rutMat = new THREE.MeshStandardMaterial({ color: 0x564638, roughness: 0.98 });
   for (let i = 0; i < wagonPositions.length; i++) {
     const wp = wagonPositions[i];
     const wy = sampleTerrainHeight(wp.x, wp.z);
-    dummy.position.set(wp.x, wy + 0.92, wp.z);
+    dummy.position.set(wp.x, wy + 0.64, wp.z);
     dummy.rotation.set(0, wp.rot, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -772,11 +799,20 @@ function buildPalisadesAndCampProps(
 
     const cos = Math.cos(wp.rot);
     const sin = Math.sin(wp.rot);
+    for (const side of [-0.84, 0.84]) {
+      const rut = new THREE.Mesh(rutGeo, rutMat);
+      const x = wp.x - 1.2 * cos + side * sin;
+      const z = wp.z + 1.2 * sin + side * cos;
+      rut.position.set(x, sampleTerrainHeight(x, z) + 0.04, z);
+      rut.scale.set(2.7, 0.12, 0.32);
+      rut.rotation.y = wp.rot;
+      group.add(rut);
+    }
     for (const lx of [-0.95, 0.95]) {
       for (const lz of [-0.82, 0.82]) {
         const wx = wp.x + lx * cos + lz * sin;
         const wz = wp.z - lx * sin + lz * cos;
-        dummy.position.set(wx, wy + 0.56, wz);
+        dummy.position.set(wx, wy + 0.29, wz);
         dummy.rotation.set(0, wp.rot, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -903,6 +939,7 @@ function buildPalisadesAndCampProps(
   poleInst.instanceMatrix.needsUpdate = true;
   group.add(poleInst);
 
+  batchCampProps(group, logInst, mingFlagMat);
   return { group, flagUniforms };
 }
 
@@ -1854,6 +1891,14 @@ transformed *= gFade;`,
     dummy.scale.set(0.95 + rng() * 0.35, 0.85 + rng() * 0.55, 0.9 + rng() * 0.3);
     dummy.updateMatrix();
     stoneMatrices.push(dummy.matrix.clone());
+    // 错缝上一层只沿部分基段延伸，保留豁口与散石。
+    if (i % 9 < 5) {
+      dummy.position.y += 0.61;
+      dummy.position.z += 0.28 * Math.cos(ang);
+      dummy.scale.multiplyScalar(0.86);
+      dummy.updateMatrix();
+      stoneMatrices.push(dummy.matrix.clone());
+    }
   }
   for (let i = 0; i < 18; i++) {
     const x = jx + (rng() - 0.5) * 16;
@@ -1875,6 +1920,7 @@ transformed *= gFade;`,
       roughness: 0.94,
     });
     const stoneInst = new THREE.InstancedMesh(stoneGeo, stoneMat, stoneMatrices.length);
+    stoneInst.name = 'jilin_unfinished_stonework';
     stoneInst.castShadow = true;
     stoneInst.receiveShadow = true;
     for (let i = 0; i < stoneMatrices.length; i++) {
@@ -2117,6 +2163,10 @@ export function buildBattlefieldEnvironment(
   const river = buildHunSuziRiverAndIceFloes(tex, rng);
   root.add(river.group);
 
+  const beacon = createJilinBeacon(tex.smokeSprite, tex.glowSprite);
+  const cliff = WORLD.jilinCliffCenter;
+  beacon.position.set(cliff.x, sampleTerrainHeight(cliff.x, cliff.z), cliff.z);
+  root.add(beacon);
   const camps = buildPalisadesAndCampProps(tex, rng);
   root.add(camps.group);
 
@@ -2140,7 +2190,9 @@ export function buildBattlefieldEnvironment(
   const colSunNight = new THREE.Color('#6b82aa');
   const tmpColor = new THREE.Color();
 
-  const update = (timeSec: number): void => {
+  const update = (timeSec: number, campaignAct = 1): void => {
+    beacon.visible = campaignAct >= 3;
+    beacon.material.uniforms.clock.value = timeSec;
     // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];

@@ -14,7 +14,7 @@ const DEFAULT_MODEL_PATHS = {
   ming_archer: '/models/ming_archer.glb',
 } as Record<UnitType, string>;
 
-const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x74, 0x66] as const; // 'glTF'
+const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x54, 0x46] as const; // 'glTF'
 
 function isValidGlbBuffer(buffer: ArrayBuffer): boolean {
   if (buffer.byteLength < 12) return false;

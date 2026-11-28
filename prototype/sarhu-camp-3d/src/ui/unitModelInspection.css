@@ -1,0 +1,16 @@
+.model-library { display: flex; flex-wrap: wrap; gap: 4px; }
+[data-scenario="training"] :is(.model-library, [data-el="selected-models"]) { display: none; }
+.unit-model-inspection {
+  width: min(460px, 85vw, 66vh);
+  margin: auto;
+  border: 1px solid var(--bronze);
+  padding: 12px;
+  color: var(--ink);
+  background: #eee4cd;
+  font: inherit;
+}
+.unit-model-inspection::backdrop { background: rgb(20 18 15 / 65%); }
+.unit-model-inspection header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.unit-model-inspection .model-stage { margin-top: 8px; aspect-ratio: 1; background: #302d29; }
+.unit-model-inspection canvas { display: block; width: 100%; height: 100%; }
+.unit-model-inspection p { margin: 8px 0 0; font-size: 13px; }

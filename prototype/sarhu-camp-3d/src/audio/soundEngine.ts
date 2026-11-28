@@ -1,3 +1,4 @@
+import { LEVEL1_CUTSCENES, type Level1CutsceneId } from '../shared/level1Campaign';
 import {
   SOLDIER_FLOAT_STRIDE,
   decodeAlive,
@@ -28,7 +29,13 @@ export interface VoiceSpriteEntryManifest {
   clips?: Partial<Record<VoiceClipKey, [number, number][]>>;
 }
 
+interface CutsceneAudioSlots {
+  bed?: string | null;
+  lines?: (string | null)[];
+}
+
 export interface AudioManifest {
+  cutscenes?: Partial<Record<Level1CutsceneId, CutsceneAudioSlots>>;
   music?: {
     vanguard?: string | null;
     siege?: string | null;
@@ -373,6 +380,39 @@ function findNonSilentLoopBounds(buffer: AudioBuffer): LoopBounds {
   };
 }
 
+// Six-second loops are synthesized once per act. Rhythm and timbre follow the three camera sequences.
+function buildCutsceneBed(ctx: AudioContext, id: Level1CutsceneId): AudioBuffer {
+  const rate = 22050;
+  const bed = ctx.createBuffer(1, rate * 6, rate);
+  const pcm = bed.getChannelData(0);
+  const tau = 2 * Math.PI;
+  let air = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const t = i / rate;
+    const noise = Math.random() * 2 - 1;
+    air += 0.035 * (noise - air);
+    // Short edge envelope keeps the wrap silent even for the stochastic wind/river layer.
+    const edge = Math.min(1, t * 20, (6 - t) * 20);
+    if (id === 'intro_crossing') {
+      const beat = t % 1.5;
+      const drum = Math.sin(tau * (63 * beat + 1.4 * (1 - Math.exp(-18 * beat))));
+      pcm[i] = edge * (air * (0.35 + 0.15 * Math.sin(tau * t / 6)) + noise * 0.024 + 0.34 * drum * Math.exp(-9 * beat));
+    } else if (id === 'act2_seize_pass') {
+      const phrase = t % 3;
+      const hz = t < 3 ? 147 : 165;
+      const envelope = Math.min(1, phrase * 5) * Math.max(0, Math.min(1, (2.3 - phrase) * 2));
+      pcm[i] = edge * (air * 0.12 + envelope * (0.18 * Math.sin(tau * hz * t) +
+        0.10 * Math.sin(tau * hz * 1.5 * t) + 0.045 * Math.sin(tau * hz * 2.01 * t)));
+    } else {
+      const bell = t % 2;
+      const hoof = (t % 0.6) % 0.37;
+      pcm[i] = edge * (Math.exp(-2.8 * bell) * (0.20 * Math.sin(tau * 390 * t) + 0.09 * Math.sin(tau * 941 * t)) +
+        Math.exp(-31 * hoof) * (0.22 * Math.sin(tau * 86 * hoof) + 0.10 * noise));
+    }
+  }
+  return bed;
+}
+
 export class BattleSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -481,11 +521,123 @@ export class BattleSoundEngine {
   private voiceDuckRestoreTimer: number | null = null;
   private activeVoices = 0;
 
+  private cutsceneId: Level1CutsceneId | null = null;
+  private cutsceneLine = 0;
+  private cutsceneBed: AudioBufferSourceNode | null = null;
+  private cutsceneVoice: AudioBufferSourceNode | null = null;
+  private spokenBuffer: AudioBuffer | null = null;
+  private cutsceneRevision = 0;
+  private cutsceneBuffers = new Map<string, AudioBuffer>();
+  private readonly fallbackBeds = new Map<Level1CutsceneId, AudioBuffer>();
+
+  public playCutsceneLine(id: Level1CutsceneId, line: number): void {
+    if (this.disposed) return;
+    if (this.cutsceneId !== id) this.stopCutscene();
+    if (this.cutsceneLine !== line) this.stopCutsceneVoice();
+    this.cutsceneId = id;
+    this.cutsceneLine = line;
+    this.applyMusicDuck();
+    this.syncCutsceneAudio();
+  }
+
+  public stopCutscene(): void {
+    this.cutsceneId = null;
+    this.cutsceneLine = 0;
+    this.stopCutsceneVoice();
+    this.stopCutsceneSource(this.cutsceneBed);
+    this.cutsceneBed = null;
+    this.applyMusicDuck();
+  }
+
+  private stopCutsceneVoice(): void {
+    this.stopCutsceneSource(this.cutsceneVoice);
+    this.cutsceneVoice = null;
+    this.spokenBuffer = null;
+  }
+
+  private stopCutsceneSource(source: AudioBufferSourceNode | null): void {
+    if (!source) return;
+    source.stop();
+    source.disconnect();
+  }
+
+  private syncCutsceneAudio(): void {
+    const id = this.cutsceneId;
+    const ctx = this.ctx;
+    if (!id || !ctx || ctx.state !== 'running' || !this.uiBus || this.disposed) return;
+    let bed = this.cutsceneBuffers.get(`${id}.bed`) ?? this.fallbackBeds.get(id);
+    if (!bed) {
+      bed = buildCutsceneBed(ctx, id);
+      this.fallbackBeds.set(id, bed);
+    }
+    if (this.cutsceneBed?.buffer !== bed) {
+      this.stopCutsceneSource(this.cutsceneBed);
+      this.cutsceneBed = ctx.createBufferSource();
+      this.cutsceneBed.buffer = bed;
+      this.cutsceneBed.loop = true;
+      this.cutsceneBed.connect(this.uiBus);
+      this.cutsceneBed.start();
+    }
+    const voice = this.cutsceneBuffers.get(`${id}.${this.cutsceneLine}`);
+    if (voice !== this.spokenBuffer && (voice || this.spokenBuffer)) {
+      this.stopCutsceneVoice();
+      if (!voice) return;
+      const source = ctx.createBufferSource();
+      source.buffer = voice;
+      source.connect(this.voiceCompressor ?? this.uiBus);
+      source.onended = () => {
+        source.disconnect();
+        if (this.cutsceneVoice === source) this.cutsceneVoice = null;
+      };
+      this.spokenBuffer = voice;
+      this.cutsceneVoice = source;
+      source.start();
+    }
+  }
+
+  /** Revalidate just the cinematic slots and their files, including replacements at the same URL. */
+  public async reloadCutsceneAudio(): Promise<boolean> {
+    if (this.disposed || !this.ctx) return false;
+    const revision = ++this.cutsceneRevision;
+    try {
+      const res = await fetch('./audio/manifest.json', { cache: 'no-store' });
+      if (!res.ok) return false;
+      const manifest: AudioManifest = await res.json();
+      return await this.loadCutsceneSlots(manifest.cutscenes, revision);
+    } catch {
+      return false;
+    }
+  }
+
+  private async loadCutsceneSlots(slots: AudioManifest['cutscenes'], revision: number): Promise<boolean> {
+    const buffers = new Map<string, AudioBuffer>();
+    const files = new Map<string, Promise<AudioBuffer | null>>();
+    let allDecoded = true;
+    const load = async (key: string, path: unknown) => {
+      if (typeof path !== 'string' || !path.trim()) return;
+      const url = resolveAudioUrl(path);
+      const request = files.get(url) ?? this.fetchDecodeAudio(url, 'no-store');
+      files.set(url, request);
+      const buf = await request;
+      if (buf) buffers.set(key, buf);
+      else allDecoded = false;
+    };
+    await Promise.all(LEVEL1_CUTSCENES.flatMap(({ id, lines }) => [
+      load(`${id}.bed`, slots?.[id]?.bed),
+      ...lines.map((_, i) => load(`${id}.${i}`, slots?.[id]?.lines?.[i])),
+    ]));
+    if (this.disposed || revision !== this.cutsceneRevision) return false;
+    this.cutsceneBuffers = buffers;
+    this.syncCutsceneAudio();
+    return allDecoded;
+  }
+
   constructor() {
     this.voiceDirector = new VoiceDirector((req) => this.playVoiceTrigger(req));
   }
 
   public resetTransientVoices(): void {
+    this.stopCutscene();
     this.voiceDirector.reset();
     this.lastPlayed.clear();
     this.squadChargeCryLastMs.clear();
@@ -521,6 +673,7 @@ export class BattleSoundEngine {
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
+    this.syncCutsceneAudio();
     this.startManifestLoadIfNeeded();
     if (this.wantAmbience && !this.bedsInitialized) {
       this.initBedsAndUnderscore();
@@ -1195,6 +1348,9 @@ export class BattleSoundEngine {
   }
 
   public dispose(): void {
+    this.stopCutscene();
+    this.cutsceneBuffers.clear();
+    this.fallbackBeds.clear();
     this.disposed = true;
     this.wantAmbience = false;
     this.voiceDirector.reset();
@@ -1267,6 +1423,7 @@ export class BattleSoundEngine {
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
+    ctx.addEventListener('statechange', () => this.syncCutsceneAudio());
 
     // 总控母线 -> 动态压缩 -> 砖墙防削波限幅器 -> 输出（7000人混战零爆音）
     const limiter = ctx.createDynamicsCompressor();
@@ -1389,6 +1546,7 @@ export class BattleSoundEngine {
     const ctx = this.ctx;
     if (!ctx || this.disposed) return;
 
+    const revision = this.cutsceneRevision;
     let manifest: AudioManifest | null = null;
     try {
       const res = await fetch('./audio/manifest.json', { cache: 'no-cache' });
@@ -1400,7 +1558,7 @@ export class BattleSoundEngine {
     }
     if (!manifest || this.disposed) return;
 
-    const tasks: Promise<void>[] = [];
+    const tasks: Promise<unknown>[] = [this.loadCutsceneSlots(manifest.cutscenes, revision)];
 
     const loadMusicKey = async (key: MusicTrackKey, rawPath?: string | null): Promise<void> => {
       if (!rawPath || this.disposed) return;
@@ -1458,11 +1616,11 @@ export class BattleSoundEngine {
     await Promise.allSettled(tasks);
   }
 
-  private async fetchDecodeAudio(url: string): Promise<AudioBuffer | null> {
+  private async fetchDecodeAudio(url: string, cache: RequestCache = 'default'): Promise<AudioBuffer | null> {
     const ctx = this.ctx;
     if (!ctx || this.disposed) return null;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { cache });
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
       if (this.disposed || !this.ctx) return null;
@@ -1846,12 +2004,13 @@ export class BattleSoundEngine {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     const pausedTarget = this.pausedDuckActive ? 0.35 : 1.0;
-    const combinedMusic = pausedTarget * this.eventDuckRatio * this.voiceDuckRatio;
+    const sceneDuck = this.cutsceneId ? 0.22 : 1;
+    const combinedMusic = pausedTarget * this.eventDuckRatio * this.voiceDuckRatio * sceneDuck;
     if (this.musicDuckGain) {
       this.musicDuckGain.gain.setTargetAtTime(combinedMusic, now, timeConstant);
     }
     if (this.bedDuckGain) {
-      this.bedDuckGain.gain.setTargetAtTime(this.voiceDuckRatio, now, timeConstant);
+      this.bedDuckGain.gain.setTargetAtTime(this.voiceDuckRatio * sceneDuck, now, timeConstant);
     }
   }
 

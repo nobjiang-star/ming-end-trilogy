@@ -6,6 +6,7 @@
 import {
   WORLD,
   getMapRegion,
+  type CapturePointState,
   type Faction,
   type OrderState,
   type SquadCommand,
@@ -28,6 +29,7 @@ export type JinTacticalRole =
   | 'pursuit_cutoff';
 
 export type JinAiMode =
+  | 'RETAKE_POINT'
   | 'HOLD_IN_FOREST'
   | 'ADVANCE_SKIRMISH'
   | 'VOLLEY_PRESSURE'
@@ -77,6 +79,8 @@ export interface JinSquadSpawnSpec {
   role: JinTacticalRole;
   activationDelaySec: number;
   waveIndex: number;
+  /** Optional detachment duty, assigned only to designated campaign reinforcements. */
+  retakePriority?: 'cp_suzi_ford' | 'cp_east_pass';
 }
 
 export interface AiSquadDirective {
@@ -99,6 +103,7 @@ export interface AiUpdateResult {
 }
 
 interface JinSquadMemory {
+  retakePriority?: JinSquadSpawnSpec['retakePriority'];
   role: JinTacticalRole;
   mode: JinAiMode;
   activationTimeSec: number;
@@ -300,6 +305,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 2,
     spec: {
       id: 'jin-heavy-3',
+      retakePriority: 'cp_east_pass',
       name: '正蓝旗 · 东山巴牙喇援军',
       unitType: 'laterjin_heavy_melee',
       count: 140,
@@ -333,6 +339,7 @@ export const REINFORCEMENT_WAVES: readonly ScheduledReinforcement[] = [
     waveIndex: 3,
     spec: {
       id: 'jin-cav-3',
+      retakePriority: 'cp_suzi_ford',
       name: '正黄旗 · 渡口截杀旗骑',
       unitType: 'laterjin_cavalry',
       count: 160,
@@ -449,6 +456,7 @@ export class LaterJinAIController {
   public registerSquad(spec: JinSquadSpawnSpec, nowSec: number): void {
     const flankSign = spec.spawnZ >= 0 || spec.role === 'east_flank' ? 1 : -1;
     this.memories.set(spec.id, {
+      retakePriority: spec.retakePriority,
       role: spec.role,
       mode: spec.activationDelaySec > 0 ? 'HOLD_IN_FOREST' : spec.unitType === 'laterjin_cavalry' ? 'SKIRMISH_ORBIT' : 'ADVANCE_SKIRMISH',
       activationTimeSec: nowSec + spec.activationDelaySec,
@@ -480,6 +488,7 @@ export class LaterJinAIController {
     jilinTriggered = false,
     forceWave3 = false,
     forceWave4 = false,
+    capturePoints: readonly CapturePointState[] = [],
   ): AiUpdateResult {
     const newSpawns: JinSquadSpawnSpec[] = [];
 
@@ -527,13 +536,34 @@ export class LaterJinAIController {
         (m.onWithdrawalPath && m.centerX < WORLD.strandedWagonsCenter.x - 10),
     );
 
+    // Reserve at most one active detachment per Ming-held point. Match preferred
+    // fronts first, then use an available detachment for an otherwise uncovered point.
+    const retakes = new Map<string, CapturePointState>();
+    const heldPoints = capturePoints.filter(cp => cp.owner === 'ming' &&
+      (cp.id === 'cp_east_pass' || cp.id === 'cp_suzi_ford'));
+    if (heldPoints.length) {
+      const available = jinActive.filter(sq => {
+        const mem = this.memories.get(sq.id);
+        return mem?.retakePriority && timeSec >= mem.activationTimeSec && sq.orderState !== 'ROUTED';
+      });
+      for (const preferredOnly of [true, false]) {
+        for (const cp of heldPoints) {
+          if ([...retakes.values()].includes(cp)) continue;
+          const index = available.findIndex(sq =>
+            !preferredOnly || this.memories.get(sq.id)?.retakePriority === cp.id);
+          if (index < 0) continue;
+          retakes.set(available.splice(index, 1)[0].id, cp);
+        }
+      }
+    }
+
     const pursuerIds = new Set<string>();
     if (withdrawingMing.length > 0) {
       const candidates = jinActive
         .filter((j) => {
           const mem = this.memories.get(j.id);
           return (
-            j.orderState !== 'ROUTED' &&
+            !retakes.has(j.id) && j.orderState !== 'ROUTED' &&
             j.meleeRatio < 0.45 &&
             mem !== undefined &&
             timeSec >= mem.activationTimeSec
@@ -598,6 +628,29 @@ export class LaterJinAIController {
           ),
           preferMelee: false,
           targetSquadId: nearestMing.id,
+        });
+        continue;
+      }
+
+      const point = retakes.get(jin.id);
+      if (point) {
+        // Approach inside the scoring radius on the spawn-facing side, outside
+        // the earthwork itself. Only engage defenders still within the objective.
+        const approach = safeAtan2(mem.spawnX - point.x, mem.spawnZ - point.z, jin.facing);
+        const defenders = mingActive.filter(sq => sq.isVanguardPlayer !== false &&
+          hypot(sq.centerX - point.x, sq.centerZ - point.z) <= point.radius);
+        const defender = point.contested && defenders.length ? this.pickNearest(jin, defenders) : null;
+        const goal = nudgeToSafeTerrain(
+          defender?.centerX ?? point.x + Math.sin(approach) * point.radius * 0.6,
+          defender?.centerZ ?? point.z + Math.cos(approach) * point.radius * 0.6,
+          0.9, jin.unitType === 'laterjin_cavalry',
+        );
+        this.switchMode(mem, 'RETAKE_POINT');
+        mem.targetSquadId = defender?.id ?? null;
+        directives.set(jin.id, {
+          squadId: jin.id, mode: 'RETAKE_POINT', command: 'MOVE', targetX: goal.x, targetZ: goal.z,
+          facing: safeAtan2(goal.x - jin.centerX, goal.z - jin.centerZ, jin.facing),
+          preferMelee: true, targetSquadId: mem.targetSquadId, weaponMode: 1, orbitSpeedMul: 1,
         });
         continue;
       }

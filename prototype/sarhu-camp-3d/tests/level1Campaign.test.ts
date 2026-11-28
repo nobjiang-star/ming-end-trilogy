@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { OUTCOME_COPY } from '../src/shared/dispatches';
 import { BattleSimulation } from '../src/sim/simulation';
 import {
   LEVEL1_CAPTURE_POINTS,
@@ -84,4 +85,10 @@ test('ADR-054: Moving Ming vanguard into Suzi Ford Redoubt captures cp_suzi_ford
   assert.equal(captured, true, 'Ming vanguard should capture cp_suzi_ford within 50s');
   assert.equal(sawAct2Event, true, 'Capturing cp_suzi_ford should emit act2_seize_pass story_cutscene event');
   assert.ok((sim.getState().campaignAct ?? 1) >= 2);
+});
+
+test('All campaign endings retain the historical outcome, including a local breakthrough or withdrawal', () => {
+  for (const outcome of ['TACTICAL_BREAKTHROUGH', 'EVACUATED_PARTIAL', 'OVERRUN'] as const) {
+    assert.ok(OUTCOME_COPY[outcome].historicalNote.includes('1619 年西路军历史总败局不变'), outcome);
+  }
 });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inspectionButton, inspectionSlots, showSelectedModels } from './unitModelInspection';
 import { FIELD_GUIDE } from '../shared/trainingRoster';
 import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
@@ -373,6 +374,8 @@ export class HudController {
   private readonly elRailTitle: HTMLElement;
   private readonly elSquadRailToggleBtn: HTMLButtonElement;
   private readonly elSelectionCard: HTMLElement;
+  private readonly elSelectionDetails: HTMLElement;
+  private readonly elSelectedModels: HTMLElement;
   private readonly elReportScroll: HTMLElement;
   private readonly elReportToast: HTMLElement;
   private readonly elReportList: HTMLElement;
@@ -469,6 +472,7 @@ export class HudController {
 
         <div class="topbar-controls">
           <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛先锋 [F]">先锋F</button>
+          <button type="button" class="hud-btn" data-action="tactical-map" title="打开战役态势舆图">舆图</button>
           <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]">河口</button>
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋营队 [Ctrl+A]">全选</button>
@@ -518,10 +522,8 @@ export class HudController {
       </aside>
 
       <section class="hud-selection-card woodblock-panel empty-hidden" data-el="selection-card" aria-label="选中单位状态">
-        <span class="corner-ornament tl"></span>
-        <span class="corner-ornament tr"></span>
-        <span class="corner-ornament bl"></span>
-        <span class="corner-ornament br"></span>
+        <div data-el="selected-models"></div>
+        <div data-el="selection-details"></div>
       </section>
 
       <nav class="hud-command-dock" aria-label="战术指令与阵法栏">
@@ -664,11 +666,11 @@ export class HudController {
                 <span class="seal-badge filled">第一关战役</span>
                 <span class="seal-badge">【玩法改编】可破围 / 可西渡</span>
               </div>
-              <h3 class="mode-card-title">萨尔浒 · 浑河西路血战</h3>
+              <h3 class="mode-card-title">第一关 · 先锋渡浑河</h3>
               <div class="mode-card-meta">东半岛先锋十一营（千人 1200 档 / 1.0×=1000 人）vs 后金八旗精骑主导四波次合围</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>明军五兵种协同</strong>：圆牌刀盾遮矢、长枪 2.35× 拒马、火绳鸟铳分层轮放/齐射、<strong>步营弓手</strong>高抛越阵曲射、游骑护翼。</li>
-                <li><strong>营垒与地形 Plus 协同</strong>：弓铳按 <strong>G</strong> 或右键营垒<strong>登墙俯射</strong>（女墙减伤 55%），兼有守门、高地、半渡与林木克制。</li>
+                <li><strong>抢占两关</strong>：率先锋进入渡口堡和东坡要隘的占领圈。换旗后留兵守关，留意后金援军反扑。</li>
                 <li><strong>双线破局抉择</strong>：坚守破围立功，或按 <strong>R 键西渡抚顺关</strong>保存残部。</li>
               </ul>
               <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
@@ -731,6 +733,19 @@ export class HudController {
     this.elRailTitle = this.q('[data-el="rail-title"]');
     this.elSquadRailToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-rail"]');
     this.elSelectionCard = this.q('[data-el="selection-card"]');
+    this.elSelectionDetails = this.q('[data-el="selection-details"]');
+    this.elSelectedModels = this.q('[data-el="selected-models"]');
+    if (inspectionSlots.length) {
+      const group = document.createElement('div');
+      group.className = 'model-library';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', '兵模近检视');
+      for (const unit of inspectionSlots) {
+        group.append(inspectionButton(unit));
+        this.elSelectedModels.append(inspectionButton(unit));
+      }
+      this.elSettingsPopover.append(group);
+    }
     this.elReportScroll = this.q('[data-el="report-scroll"]');
     this.elReportToast = this.q('[data-el="report-toast"]');
     this.elReportList = this.q('[data-el="report-list"]');
@@ -1049,6 +1064,7 @@ export class HudController {
     this.q('[data-action="focus-vanguard"]').addEventListener('click', () => {
       this.callbacks.onFocusVanguard();
     });
+    this.q('[data-action="tactical-map"]').addEventListener('click', () => this.callbacks.onToggleTacticalMap?.());
     this.q('[data-action="focus-fords"]').addEventListener('click', () => {
       this.callbacks.onFocusFords();
     });
@@ -1323,6 +1339,7 @@ export class HudController {
     this.elFocusFordsBtn.title = isTraining
       ? '定位东侧会操界旗 [Alt+G]'
       : '定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]';
+    this.q('[data-action="tactical-map"]').classList.toggle('hidden', isTraining);
     this.elFocusCampBtn.classList.toggle('hidden', isTraining);
     this.elEnterBattleBtn.classList.toggle('hidden', !cfg.showEnterBattleBtn);
 
@@ -2163,6 +2180,11 @@ export class HudController {
       return;
     }
     this.elSelectionCard.classList.remove('empty-hidden');
+    if (inspectionSlots.length && this.currentScenario === 'sarhu') {
+      const types = primaryList.map(s => s.unitType);
+      if (inspectedEnemy) types.push(inspectedEnemy.unitType);
+      showSelectedModels(this.elSelectedModels, types);
+    }
 
     const isEnemyPreview = selected.length === 0 && inspectedEnemy !== null;
     const primary = primaryList[0];
@@ -2357,7 +2379,7 @@ export class HudController {
         </div>`
       : '';
 
-    this.elSelectionCard.innerHTML = `
+    this.elSelectionDetails.innerHTML = `
       <span class="corner-ornament tl"></span>
       <span class="corner-ornament tr"></span>
       <span class="corner-ornament bl"></span>

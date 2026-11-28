@@ -3643,3 +3643,13 @@ body {
   height: auto;
   border-radius: 4px;
 }
+
+/* 两行顶栏下留出间距；矮屏上为左下选阵卡保留空间。 */
+@media (min-width: 1200px) {
+  [data-scenario="sarhu"] .hud-objectives-bar,
+  [data-scenario="sarhu"] .hud-squad-rail,
+  [data-scenario="sarhu"] .hud-report-scroll { top: 58px; }
+}
+@media (min-width: 1200px) and (max-height: 760px) {
+  [data-scenario="sarhu"] .hud-squad-rail { max-height: calc(100vh - 310px); }
+}

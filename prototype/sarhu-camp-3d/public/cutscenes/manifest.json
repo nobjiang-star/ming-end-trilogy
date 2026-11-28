@@ -21,9 +21,9 @@
       "id": "intro_crossing",
       "act": 1,
       "title": "第一幕 · 强渡浑河",
-      "subtitle": "万历四十七年旧历三月初一（1619年4月14日）· 辰时",
+      "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）· 辰时",
       "image": "./cutscenes/act1_hun_river_crossing.jpg",
-      "audioSlot": "music.vanguard",
+      "audioSlot": "cutscenes.intro_crossing.bed",
       "historicalTag": "【史实框架 · 玩法改编】"
     },
     {
@@ -32,7 +32,7 @@
       "title": "第二幕 · 先锋抢关",
       "subtitle": "渡口初定 · 东坡要隘争夺",
       "image": "./cutscenes/act2_vanguard_seize_pass.jpg",
-      "audioSlot": "music.vanguard",
+      "audioSlot": "cutscenes.act2_seize_pass.bed",
       "historicalTag": "【玩法改编】"
     },
     {
@@ -41,7 +41,7 @@
       "title": "第三幕 · 烽火惊变",
       "subtitle": "吉林崖急报 · 八旗六旗合围",
       "image": "./cutscenes/act3_jilin_beacon_encirclement.jpg",
-      "audioSlot": "music.siege",
+      "audioSlot": "cutscenes.act3_jilin_beacon.bed",
       "historicalTag": "【史实节点 · 玩法改编】"
     }
   ]

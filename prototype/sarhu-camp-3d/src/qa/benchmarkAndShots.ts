@@ -1,7 +1,7 @@
 /**
  * 模块：benchmarkAndShots（第 0 阶段量尺：5 固定对比机位 + 确定性回放基准测试）
  */
-import { isCavalryUnit, type SimulationState } from '../shared/contracts';
+import { WORLD, isCavalryUnit, type SimulationState } from '../shared/contracts';
 
 export interface FixedShotPreset {
   index: number;
@@ -86,7 +86,7 @@ export const FIXED_SHOT_PRESETS: readonly FixedShotPreset[] = [
     index: 5,
     name: '吉林崖远景',
     fastForwardSec: 46,
-    target: { x: 295, z: -56 },
+    target: WORLD.jilinCliffCenter,
     dist: 165,
     yaw: -0.95,
     pitch: 0.42,

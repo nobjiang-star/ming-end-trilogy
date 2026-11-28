@@ -8,6 +8,7 @@ import {
   type UnitType,
 } from '../shared/contracts';
 import { getAssetTextures, type AssetTextureSet } from './textures';
+import { createCampaignRig } from './campaignUnitRig';
 
 export interface ArmyPbrTag {
   roughness: number;
@@ -43,6 +44,8 @@ export interface SoldierRig {
   meleeSaber?: THREE.Group;
   sheathedSaberHilt?: THREE.Object3D;
   bowStringGeo?: THREE.BufferGeometry;
+  /** Rigid string halves pivot at the upper tip and nock, so VAT captures the draw. */
+  bowStringSegments?: readonly [THREE.Object3D, THREE.Object3D];
   drawnArrow?: THREE.Object3D;
   emberSprite?: THREE.Sprite;
   horsePelvis?: THREE.Group;
@@ -1932,8 +1935,9 @@ export function createSoldierRig(
   unitType: UnitType,
   variantSeed: number,
   textures?: AssetTextureSet,
-  quality: 'high' | 'army' = 'high',
+  quality: 'high' | 'army' | 'campaign' = 'high',
 ): SoldierRig {
+  if (quality === 'campaign') return createCampaignRig(unitType, variantSeed);
   const tex = textures ?? getAssetTextures();
   const geos = getSharedGeometries(quality);
   const mats = getSharedMaterials(tex);
@@ -2769,6 +2773,15 @@ function dampEuler(
 }
 
 /** 驱动七兵种步骑层次骨骼动画（含战马四足奔驰步态与鞍座骑姿） */
+// The wrist carries the grip position. Specify the weapon's tilt relative to the
+// rider so rotations of the bent elbow do not drive its far tip into the horse.
+const mountedGripRotation = new THREE.Quaternion();
+const mountedGripEuler = new THREE.Euler();
+function orientMountedGrip(grip: THREE.Group, upper: THREE.Group, fore: THREE.Group, x: number, y: number, z: number) {
+  mountedGripRotation.setFromEuler(mountedGripEuler.set(x, y, z));
+  grip.quaternion.copy(upper.quaternion).multiply(fore.quaternion).invert().multiply(mountedGripRotation);
+}
+
 export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: number): void {
   const safeDt = Math.max(0.001, Math.min(dt, 0.1));
   rig.root.position.set(snap.x, snap.y, snap.z);
@@ -3175,7 +3188,8 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
         rShinX = 0.16;
         torsoY = upperTwist * 0.55;
       } else {
-        torsoY = Math.max(-2.6, Math.min(2.1, -1.35 + upperTwist));
+        const restTwist = rig.bowStringSegments ? -.22 : -1.35;
+        torsoY = Math.max(-2.6, Math.min(2.1, restTwist + upperTwist));
       }
       torsoX = isMingArcher ? -0.06 : 0.04;
       headY = isCav ? 1.38 : 1.18;
@@ -3242,6 +3256,11 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     }
   }
 
+  if (isCav && rig.bowStringSegments && wantSaber && anim === 'melee') {
+    rArmZ -= .66;
+    rArmX -= .32;
+  }
+
   const speed = anim === 'fire' || anim === 'melee' || anim === 'charge' ? 18 : 11;
   rig.pelvis.position.y = damp(rig.pelvis.position.y, pelvisY, speed, safeDt);
   dampEuler(rig.pelvis.rotation, pelvisRotX, pelvisRotY, pelvisRotZ, speed, safeDt);
@@ -3259,6 +3278,15 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   dampEuler(rig.rightForearm.rotation, rForeX, 0, 0, speed, safeDt);
 
   dampEuler(rig.weapon.rotation, weapX, weapY, weapZ, speed, safeDt);
+  if (isCav && rig.bowStringSegments) {
+    if (!wantSaber && (anim === 'aim' || anim === 'fire')) {
+      orientMountedGrip(rig.weapon, rig.leftUpperArm, rig.leftForearm, .14, .84, -.15);
+    } else if (rig.meleeSaber && wantSaber) {
+      const swing = anim === 'melee' ? 1 : 0;
+      orientMountedGrip(rig.meleeSaber, rig.rightUpperArm, rig.rightForearm,
+        -.16 + swing * (.9 + rig.rightUpperArm.rotation.x), -.36, .48 + swing * .36);
+    }
+  }
 
   rig.tassets.frontLeft.rotation.x = damp(
     rig.tassets.frontLeft.rotation.x,
@@ -3290,6 +3318,15 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
     const pullZ = -0.125 - bowPull;
     posAttr.setXYZ(1, 0, 0, pullZ);
     posAttr.needsUpdate = true;
+  }
+  if (rig.bowStringSegments) {
+    const [upper, lower] = rig.bowStringSegments;
+    const halfSpan = upper.position.y;
+    const angle = Math.atan2(bowPull, halfSpan);
+    upper.rotation.x = angle;
+    lower.rotation.x = -angle;
+    lower.position.z = upper.position.z - bowPull;
+    upper.scale.y = lower.scale.y = Math.hypot(halfSpan, bowPull) / halfSpan;
   }
   if (rig.drawnArrow) {
     rig.drawnArrow.visible = showArrow && !st.usingSaber;

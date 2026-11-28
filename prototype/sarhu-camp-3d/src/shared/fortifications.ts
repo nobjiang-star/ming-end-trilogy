@@ -364,7 +364,7 @@ function buildSuziFordRedoubt(): FortificationDef {
     const az = Math.cos(a0) * r;
     const bx = -Math.sin(a1) * r;
     const bz = Math.cos(a1) * r;
-    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.3, wallHeight));
+    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.3, wallHeight, i === 2));
   }
 
   // 后侧双马道（位于马蹄敞口内翼，兼顾南北两翼来援步营快速登城）
@@ -449,7 +449,7 @@ function buildEastSlopeRedoubt(): FortificationDef {
     const az = Math.cos(a0) * r;
     const bx = -Math.sin(a1) * r;
     const bz = Math.cos(a1) * r;
-    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.4, wallHeight));
+    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.4, wallHeight, i === 1));
   }
 
   const rampPoints: Vec2[] = [

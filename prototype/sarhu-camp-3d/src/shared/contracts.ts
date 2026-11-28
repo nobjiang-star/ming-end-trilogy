@@ -354,7 +354,7 @@ export interface BattleEvent {
   /** 炮弹落点溅射半径（m） */
   splashRadius?: number;
   /** 第一关过场动画 ID（ADR-054） */
-  cutsceneId?: string;
+  cutsceneId?: import('./level1Campaign').Level1CutsceneId;
 }
 
 export interface SimulationState {
