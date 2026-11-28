@@ -40,13 +40,21 @@ export const FIELD_GUIDE = [
 
 export function fieldGuideRange(drill: TrainingDrillId | null): readonly [number, number] {
   switch (drill) {
-    case null: return [0, 5];
+    case null: return [0, 0];
     case 'drill_cavalry': return [0, 1];
     case 'drill_fire_archer': return [1, 3];
     case 'drill_wagon_artillery': return [3, 5];
     default: return [0, 0];
   }
 }
+
+export const POSTURE_GUIDE = [
+  { posture: 'march', text: '按 Ctrl+A 全选，点「快速行军」收成纵队。右键地面即可行军。' },
+  { posture: 'attack', text: '全选后点「攻击」，看各阵展开横队。右键移动时会迎击近敌。' },
+  { posture: 'defend', text: '全选后点「防御」，看盾、枪、弓、铳、炮依次就位，骑兵分列两翼。' },
+] as const;
+export const DEPLOYMENT_HINT = '可继续调整弓阵和炮位。布阵时间不限，准备好后点「开始迎敌」。';
+export const RANGED_GUARDS = 20;
 
 export const TRAINING_ASSEMBLY = { x: 48, z: 0 } as const;
 const all = TRAINING_ROSTER.map(s => s.id);
@@ -60,6 +68,7 @@ export const TRAINING_DRILLS = {
 } as const satisfies Record<TrainingDrillId, { squads: readonly string[]; text: string }>;
 
 export function trainingMemberType(role: UnitType, index: number): UnitType {
+  if ((role === 'ming_archer' || role === 'ming_matchlock') && index < RANGED_GUARDS) return 'ming_shield_guard';
   if (role === 'ming_wagon_artillery') return index % 10 === 0 ? role : 'ming_spearman';
   if (role === 'ming_shield_guard' && index % 10 >= 6) return 'ming_spearman';
   if (role === 'ming_spearman' && index % 10 >= 7) return 'ming_shield_guard';

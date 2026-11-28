@@ -52,6 +52,9 @@ for (const id of rangeFlags) {
       return sim['pendingImpacts'].find(v => v.attackerSquadId === id);
     };
     assert.equal(fire()?.targetSquadId, 'near');
+    if (id === 'train-fire') {
+      assert.ok(sq.members.filter(m => m.unitType === 'ming_shield_guard').every(m => m.fireAnimTimer === 0));
+    }
     if (id !== 'train-fire') {
       assert.equal(sim.issueGroundFire(sq.centerX+19, sq.centerZ), 1);
       assert.equal(fire()?.targetSquadId, null);

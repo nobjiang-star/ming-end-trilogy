@@ -43,6 +43,7 @@ export interface HudCallbacks {
   onToggleFireMode: () => void;
   onToggleAttackMoveMode: () => void;
   onToggleGroundFire: () => void;
+  onStartOpposition: () => void;
   onTrainingPosture: (posture: 'march' | 'defend' | 'attack') => void;
   onToggleLockFormation: () => void;
   onToggleWorldBanners: () => void;
@@ -335,6 +336,7 @@ export class HudController {
   private readonly elTopbarTitle: HTMLElement;
   private readonly elTopbarBadge: HTMLElement;
   private readonly elStage: HTMLElement;
+  private readonly elStartOpposition: HTMLButtonElement;
   private readonly elGuideMark: HTMLElement;
   private readonly elObjectivesBar: HTMLElement;
   private readonly elObjective: HTMLElement;
@@ -526,6 +528,7 @@ export class HudController {
           <button type="button" class="shape-btn" data-posture="march" title="收拢队列，加快行军">快速行军</button>
           <button type="button" class="shape-btn" data-posture="defend" title="全选时结全军防御阵：盾、枪、弓、铳、炮依次布列，骑兵分守两翼。部分选中时各阵自行收紧。">防御</button>
           <button type="button" class="shape-btn" data-posture="attack" title="展开攻击阵形">攻击</button>
+          <button type="button" class="shape-btn hidden" data-action="start-opposition" title="布阵时间不限。准备好后，让东侧十五个敌阵入场。">开始迎敌</button>
           <button type="button" class="shape-btn" data-action="ground-fire" title="选中弓手或炮车，左键点地射击一轮。Esc 取消">指定地面</button>
           <button type="button" class="shape-btn active" data-shape="line" title="一字横阵：明军标准作战正阵，利火绳鸟铳展开射界与长枪正面列阵 [Z 轮换]">横阵(Z)</button>
           <button type="button" class="shape-btn" data-shape="dense" title="密阵（厚阵）：收紧列距，长枪拒马+35%、圆牌叠盾抗箭并强化前排掩护；但移速降，无盾长枪与火铳易遭箭雨且火铳装填略慢">密阵</button>
@@ -647,12 +650,12 @@ export class HudController {
               <h3 class="mode-card-title">千总演武校场 · 十阵会操</h3>
               <div class="mode-card-meta">千总领十阵 · 每阵一位把总，编额百人【玩法改编】</div>
               <ul class="briefing-points mode-card-points">
-                <li><strong>分幕克制实战</strong>：点齐十阵，切换快速行军、防御、攻击，带队到东侧界旗会操。</li>
+                <li><strong>变阵演练</strong>：在空场练习行军、攻击与防御。布好弓阵和炮位后，自行下令迎敌。</li>
                 <li><strong>明军车营·佛郎机炮车</strong>：64m 铁弹破甲溅射、V 键切 36m 虎蹲霰弹，驻阵庇护 11.5m 内步兵。</li>
                 <li><strong>编制出处</strong>：《练兵实纪》载千总、把总等职，各部辖额有别。校场取十阵百人，方便点兵与换阵。</li>
               </ul>
-              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">六幕专项教学</button>
-              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="free-practice">自由演练 · 五步后迎敌</button>
+              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="free-practice">进入校场 · 练习变阵</button>
+              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">选修 · 六幕专项操练</button>
             </section>
 
             <section class="mode-card campaign" data-mode-card="sarhu">
@@ -690,6 +693,8 @@ export class HudController {
     this.elTopbarTitle = this.q('[data-el="topbar-title"]');
     this.elTopbarBadge = this.q('[data-el="topbar-badge"]');
     this.elStage = this.q('[data-el="stage"]');
+    this.elStartOpposition = this.q<HTMLButtonElement>('[data-action="start-opposition"]');
+    this.elStartOpposition.addEventListener('click', () => this.callbacks.onStartOpposition());
     this.elGuideMark = this.q('[data-el="guide-mark"]');
     this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
     this.elObjective = this.q('[data-el="objective"]');
@@ -1479,6 +1484,7 @@ export class HudController {
     this.lastPausedRendered = state.paused;
     this.lastTierRendered = perfInfo.tier;
 
+    this.elStartOpposition.classList.toggle('hidden', state.scenario !== 'training' || Boolean(state.trainingDrillId) || state.jinInitial > 0 || state.outcome !== 'ONGOING');
     this.elStage.textContent = getStageLabel(state);
     this.elObjective.textContent = stalemateMsg
       ? `${state.objectiveText} · ⚠ ${stalemateMsg}`
@@ -2214,6 +2220,9 @@ export class HudController {
           : { text: COMMAND_TEXT[primary.command] ?? '待命' },
       );
       statusTags.push({ text: SHAPE_LABEL[primary.formationShape] });
+    }
+    if (primaryList.length === 1 && primary.trainingPosture && (primary.unitType === 'ming_archer' || primary.unitType === 'ming_matchlock')) {
+      statusTags.push({ text: `编额：80${primary.unitType === 'ming_archer' ? '弓手' : '铳手'} · 20刀牌护卫` });
     }
     if (primary.isCavalry) statusTags.push({ text: '无铠战骑' });
     const f = primary.tacticalFlags;

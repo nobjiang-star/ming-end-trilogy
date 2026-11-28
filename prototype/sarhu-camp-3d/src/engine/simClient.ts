@@ -60,6 +60,7 @@ export interface ISimulationClient {
 
   issueMove(worldX: number, worldZ: number, facing?: number, options?: MoveOrderOptions): void;
   issueGroundFire(x: number, z: number): void;
+  startTrainingOpposition(): void;
   setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
   issueCommand(cmd: SquadCommand, targetFortId?: string): void;
@@ -278,6 +279,11 @@ export class SyncSimulationClient implements ISimulationClient {
 
   public issueGroundFire(x: number, z: number): void {
     this.sim.issueGroundFire(x, z);
+    this.flushCommandEvents();
+  }
+
+  public startTrainingOpposition(): void {
+    this.sim.startTrainingOpposition();
     this.flushCommandEvents();
   }
 
@@ -704,6 +710,10 @@ export class WorkerSimulationClient implements ISimulationClient {
 
   public issueGroundFire(x: number, z: number): void {
     this.postAction({ kind: 'issueGroundFire', x, z });
+  }
+
+  public startTrainingOpposition(): void {
+    this.postAction({ kind: 'startTrainingOpposition' });
   }
 
   public setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void {

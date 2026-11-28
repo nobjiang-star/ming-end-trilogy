@@ -275,6 +275,7 @@ export function evaluateSquadScreenState(
 }
 
 export interface RankAssignableMember {
+  unitType?: UnitType;
   alive: boolean;
   x: number;
   z: number;
@@ -301,7 +302,7 @@ export function assignMatchlockRankBands(
 
   for (let i = 0; i < members.length; i++) {
     const m = members[i];
-    if (!m.alive) continue;
+    if (!m.alive || (m.unitType && m.unitType !== 'ming_matchlock')) continue;
     order.push(i);
     proj.push(m.x * fwdX + m.z * fwdZ);
   }

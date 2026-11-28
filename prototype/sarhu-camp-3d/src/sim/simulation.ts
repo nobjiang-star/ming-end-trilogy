@@ -132,7 +132,7 @@ import {
   type SeparationBody,
   type SquadMoveTarget,
 } from './formations';
-import { DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
+import { DEPLOYMENT_HINT, POSTURE_GUIDE, DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
@@ -347,6 +347,7 @@ export class BattleSimulation {
   private readonly separationGrid = new SpatialSeparationGrid();
 
   private scenario: ScenarioId = 'sarhu';
+  private postureStep = 0;
   private guideIndex = 0;
   private guideEnd = 0;
   private trainingEnemyArrivalSec: number | null = null;
@@ -467,6 +468,7 @@ export class BattleSimulation {
     this.trainingCampCapture = 0;
     this.jointDefense = false;
     this.trainingOrdered = false;
+    this.postureStep = 0;
     this.trainingDrillId = drill;
     this.trainingEnemyArrivalSec = null;
     [this.guideIndex, this.guideEnd] = fieldGuideRange(drill);
@@ -491,7 +493,7 @@ export class BattleSimulation {
     this.sarhuCampFallen = false;
     this.objectiveText =
       this.scenario === 'training'
-        ? TRAINING_DRILLS.final_assault.text
+        ? (drill ? TRAINING_DRILLS[drill].text : POSTURE_GUIDE[0].text)
         : '目标一：沿河口—台地进军轴列阵推进。后金前哨可见，尚未接战';
     this.windSandIntensity = 0;
     this.nightTorchIntensity = 0;
@@ -590,6 +592,11 @@ export class BattleSimulation {
         : Math.PI / 2;
       for (const sq of selected) sq.waypoints.length = 0;
       this.applyMoveTargets(selected, this.trainingMoveTargets(selected, x, z, facing));
+    }
+    if (!this.trainingDrillId && this.trainingEnemyArrivalSec === null &&
+        POSTURE_GUIDE[this.postureStep]?.posture === posture && this.isWholeTrainingForce(selected)) {
+      this.postureStep++;
+      this.objectiveText = POSTURE_GUIDE[this.postureStep]?.text ?? DEPLOYMENT_HINT;
     }
     this.trainingOrdered = true;
   }
@@ -1678,11 +1685,12 @@ export class BattleSimulation {
       o3.status = this.trainingDrillCleared ? 'done' : 'active';
       o3.progressText = `${Math.round(this.trainingCampCapture * 100)}%`;
       if (!this.trainingDrillId) {
-        o2.title = '校场引导';
-        o2.progressText = `${this.guideIndex}/${this.guideEnd}`;
-        o2.status = this.guideIndex === this.guideEnd ? 'done' : 'active';
+        o2.title = '练习变阵';
+        o2.detail = POSTURE_GUIDE[this.postureStep]?.text ?? DEPLOYMENT_HINT;
+        o2.progressText = `${this.postureStep}/${POSTURE_GUIDE.length}`;
+        o2.status = this.postureStep === POSTURE_GUIDE.length ? 'done' : 'active';
         o3.title = '对练敌军';
-        o3.progressText = this.trainingEnemyArrivalSec === null ? '练完五步后入场' : `${jinAlive} / ${this.jinInitial}`;
+        o3.progressText = this.trainingEnemyArrivalSec === null ? '等候迎敌令' : `${jinAlive} / ${this.jinInitial}`;
       }
       if (this.outcome === 'TRAINING_VICTORY') {
         battleRating = mingAlive / Math.max(1, this.mingInitial) >= 0.65 ? '甲' : '乙';
@@ -1889,7 +1897,9 @@ export class BattleSimulation {
     this.refreshSquadStats();
   }
 
-  private deployTrainingOpposition(): void {
+  public startTrainingOpposition(): void {
+    if (this.scenario !== 'training' || this.trainingDrillId || this.outcome !== 'ONGOING' ||
+        this.trainingEnemyArrivalSec !== null) return;
     this.trainingEnemyArrivalSec = this.timeSec;
     for (let column = 0; column < 3; column++) {
       for (let lane = 0; lane < 5; lane++) {
@@ -1903,7 +1913,7 @@ export class BattleSimulation {
       }
     }
     this.wave1InitialJin = this.totalExpectedJin = this.jinInitial;
-    this.objectiveText = '五步操练完成。敌军十五阵已从东侧入场，准备迎战。';
+    this.objectiveText = '敌军十五阵已从东侧入场。';
   }
 
   /**
@@ -2345,7 +2355,7 @@ export class BattleSimulation {
             ? 24
             : unitType === 'laterjin_archer'
               ? 30
-              : unitType === 'ming_archer'
+              : memberType === 'ming_archer'
                 ? MING_ARCHER_TUNING.QUIVER_SIZE
                 : 0,
         shootCooldown: unitType === 'laterjin_cavalry' ? this.nextRand() * 2.2 : 0,
@@ -4420,7 +4430,7 @@ export class BattleSimulation {
     if (sq.onWallCount > 0 || sq.garrisonFortId || sq.inCamp) {
       for (let i = 0; i < sq.members.length; i++) {
         const m = sq.members[i];
-        if (m.alive && m.arrowsLeft < MING_ARCHER_TUNING.QUIVER_SIZE && (this.simTick & 15) === (i & 15)) {
+        if (m.alive && m.unitType === 'ming_archer' && m.arrowsLeft < MING_ARCHER_TUNING.QUIVER_SIZE && (this.simTick & 15) === (i & 15)) {
           m.arrowsLeft++;
         }
       }
@@ -4780,7 +4790,7 @@ export class BattleSimulation {
       let eligibleCount = 0;
       for (let i = 0; i < aliveLen; i++) {
         const s = aliveList[i];
-        if (!s.inMelee && (!useRankSplit || s.slotRank === activeRank)) {
+        if (s.unitType === 'ming_matchlock' && !s.inMelee && (!useRankSplit || s.slotRank === activeRank)) {
           eligibleCount++;
         }
       }
@@ -4806,7 +4816,7 @@ export class BattleSimulation {
       let wallZ = 0;
       for (let i = 0; i < aliveLen && shooters < maxShooters; i++) {
         const s = aliveList[i];
-        if (!s.inMelee && (!useRankSplit || s.slotRank === activeRank)) {
+        if (s.unitType === 'ming_matchlock' && !s.inMelee && (!useRankSplit || s.slotRank === activeRank)) {
           shooters++;
           s.fireAnimTimer = MATCHLOCK_TUNING.FIRE_ANIM_DURATION_SEC;
           s.facing = aimFacing;
@@ -6011,6 +6021,7 @@ export class BattleSimulation {
       let onWallCnt = 0;
       let chargeReadyCnt = 0;
       let arrowsSum = 0;
+      let bowmen = 0;
       let slotDistSum = 0;
 
       for (let i = 0; i < sq.members.length; i++) {
@@ -6021,6 +6032,7 @@ export class BattleSimulation {
         sumZ += s.z;
         sumY += s.y;
         arrowsSum += s.arrowsLeft;
+        if (s.unitType === 'ming_archer') bowmen++;
         if (s.inMelee) meleeCnt++;
         if (s.inFord) fordCnt++;
         if (s.onWall) onWallCnt++;
@@ -6054,7 +6066,7 @@ export class BattleSimulation {
             : sq.unitType === 'laterjin_archer'
               ? clamp(arrowsSum / Math.max(1, alive * 30), 0, 1)
               : sq.unitType === 'ming_archer'
-                ? clamp(arrowsSum / Math.max(1, alive * MING_ARCHER_TUNING.QUIVER_SIZE), 0, 1)
+                ? clamp(arrowsSum / Math.max(1, bowmen * MING_ARCHER_TUNING.QUIVER_SIZE), 0, 1)
                 : 0;
 
         if (sq.garrisonFortId) {
@@ -6319,11 +6331,7 @@ export class BattleSimulation {
           !squad.members.some(m => m.alive && m.wagonReforming)) this.advanceFieldGuide();
     }
     if (!this.trainingDrillId) {
-      if (this.guideIndex < this.guideEnd) return;
-      if (this.trainingEnemyArrivalSec === null) {
-        this.deployTrainingOpposition();
-        return;
-      }
+      if (this.trainingEnemyArrivalSec === null) return;
       if (this.squads.every(s => s.faction !== 'laterjin' || !s.aliveCount || s.orderState === 'ROUTED')) {
         this.outcome = 'TRAINING_VICTORY';
         this.objectiveText = '对练获胜，敌军各阵已退。';

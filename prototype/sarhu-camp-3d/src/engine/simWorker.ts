@@ -25,6 +25,7 @@ export type WorkerSimAction =
       attackMove?: boolean;
     }
   | { kind: 'issueGroundFire'; x: number; z: number }
+  | { kind: 'startTrainingOpposition' }
   | { kind: 'setTrainingPosture'; posture: 'march' | 'defend' | 'attack' }
   | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
   | { kind: 'issueCommand'; cmd: SquadCommand; targetFortId?: string }
@@ -214,6 +215,9 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         break;
       case 'issueGroundFire':
         sim.issueGroundFire(a.x, a.z);
+        break;
+      case 'startTrainingOpposition':
+        sim.startTrainingOpposition();
         break;
       case 'setTrainingPosture':
         sim.setTrainingPosture(a.posture);

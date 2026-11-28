@@ -1703,6 +1703,10 @@ test('Training muster counts real members, fixed flags, crews, and eligible squa
       const members = ming.filter(s => s.squadId === flag.id);
       assert.equal(members.length, 100);
       assert.ok(members.every(s => Number.isFinite(s.y) && !isDeepWater(s.x, s.z)));
+      if (flag.unitType === 'ming_archer' || flag.unitType === 'ming_matchlock') {
+        assert.equal(members.filter(m => m.unitType === 'ming_shield_guard').length, 20);
+        assert.equal(members.filter(m => m.unitType === flag.unitType).length, 80);
+      }
       if (flag.id === 'train-wagon') members.forEach((s, i) => {
         assert.equal(s.unitType, i % 10 === 0 ? 'ming_wagon_artillery' : 'ming_spearman');
       });
@@ -1788,30 +1792,31 @@ test('Six playable drills require their own actions and settle on the eastern mu
   }
 });
 
-test('Free practice deploys fifteen eastern flags exactly once after the final shell lands', () => {
+test('Free practice teaches posture changes and waits for an explicit muster order', () => {
   const sim = new BattleSimulation(undefined, 1, 'training');
-  const tick = (seconds: number) => { for (let i = 0; i < seconds * 20; i++) sim.stepOnly(.05); };
   const peaceful = () => {
-    const state = sim.getState();
-    assert.equal(state.outcome, 'ONGOING');
-    assert.equal(state.jinInitial, 0);
-    assert.ok(state.soldiers.every(s => s.faction === 'ming'));
+    const st = sim.getState();
+    assert.equal(st.fieldGuideIndex, undefined);
+    assert.equal(st.jinInitial, 0);
+    assert.equal(st.outcome, 'ONGOING');
   };
-  tick(35);
   peaceful();
-  for (const [id, x, z] of [['train-cav', -34, -39], ['train-arch', -9, -49]] as const) {
-    sim.selectSquads([id]); sim.issueMove(x, z); tick(25); peaceful();
-  }
-  assert.equal(sim.issueGroundFire(12, -51), 1); tick(5); peaceful();
-  sim.selectSquads(['train-wagon']); sim.issueMove(-39, 6); tick(35); peaceful();
-  assert.equal(sim.getState().fieldGuideIndex, 4);
-  assert.equal(sim.issueGroundFire(-10, 19), 1); tick(10); peaceful();
-  assert.equal(sim.issueGroundFire(-10, 12), 1); tick(.1); peaceful();
-  for (let i = 0; i < 400 && !sim.getMetaStateWithoutSoldiers().jinInitial; i++) sim.stepOnly(.05);
+  sim.selectSquads(['train-arch']);
+  sim.setTrainingPosture('march');
+  assert.equal(sim.getState().objectives[1].progressText, '0/3');
+  sim.selectAllMingSquads();
+  for (const posture of ['march', 'attack', 'defend'] as const) sim.setTrainingPosture(posture);
+  assert.equal(sim.getState().objectives[1].progressText, '3/3');
+  for (let i = 0; i < 1200; i++) sim.stepOnly(.05);
+  peaceful();
+  sim.startTrainingOpposition(); sim.startTrainingOpposition();
   const deployed = sim.getState();
   assert.equal(deployed.squads.filter(s => s.faction === 'laterjin').length, 15);
-  assert.equal(deployed.soldiers.filter(s => s.faction === 'laterjin').length, deployed.mingInitial * 1.5);
+  assert.equal(deployed.jinInitial, deployed.mingInitial * 1.5);
   assert.ok(deployed.squads.filter(s => s.faction === 'laterjin').every(s => s.centerX >= 46));
-  tick(3); assert.equal(sim.getState().jinInitial, 1500);
   sim.reset(1, 'training'); peaceful();
+  sim.startTrainingOpposition();
+  assert.equal(sim.getState().jinInitial, 1500);
+  sim.loadTrainingDrill('basics'); sim.startTrainingOpposition();
+  assert.equal(sim.getState().jinInitial, 0);
 });

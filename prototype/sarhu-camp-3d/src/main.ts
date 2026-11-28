@@ -409,6 +409,9 @@ class SarhuBattleApp {
         }
         this.refreshHudNow();
       },
+      onStartOpposition: () => {
+        if (!this.briefingOpen) this.simClient.startTrainingOpposition();
+      },
       onTrainingPosture: (posture) => {
         if (this.scenario !== 'training' || this.briefingOpen || !this.hasSelectedMingSquad()) return;
         this.setAttackMoveMode(false);
@@ -475,7 +478,7 @@ class SarhuBattleApp {
         this.sound.unlock();
         this.sound.startAmbience();
         this.switchScenario(scenario, {
-          startTutorial: scenario === 'training',
+          startTutorial: false,
           showBriefing: false,
         });
         if (scenario === 'sarhu') {
@@ -622,7 +625,7 @@ class SarhuBattleApp {
         this.sound.unlock();
         this.sound.startAmbience();
         this.switchScenario('training', {
-          startTutorial: true,
+          startTutorial: false,
           showBriefing: false,
         });
       },
@@ -1796,19 +1799,7 @@ class SarhuBattleApp {
       return;
     }
     if (params.get('scenario') === 'training') {
-      if (params.get('tutorial') !== '0' && params.get('hud') !== '0') {
-        this.simClient.setPaused(true);
-        this.tutorialAutoPaused = true;
-        this.tutorial.start('steps', {
-          paused: true,
-          simSpeed: this.simSpeed,
-          scenario: 'training',
-          captureProgress: this.simClient.getMetaState().trainingCampCapture,
-        });
-        this.hud.setTutorialActiveState(true);
-      } else {
-        this.simClient.setPaused(false);
-      }
+      this.simClient.setPaused(false);
       this.renderDirty = true;
       return;
     }

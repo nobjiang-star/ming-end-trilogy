@@ -24,7 +24,8 @@ for (const id of [bow, battery]) {
   const fire = id === bow ? 'arrow_volley' : 'cannon_fire';
   test(`${id}: one delayed volley at the last valid point; empty ground still receives fire`, () => {
     const { sim, sq, x, z } = setup(id);
-    const ammo = sq.members[0].arrowsLeft;
+    const shooter = sq.members.find(m => m.unitType === sq.unitType)!;
+    const ammo = shooter.arrowsLeft;
     sq.volleyCooldown = 0.4;
     sim.selectSquads([id, 'train-shield']);
     const shield = sim['squadMap'].get('train-shield')!;
@@ -39,8 +40,11 @@ for (const id of [bow, battery]) {
     const shots = events.filter(e => e.type === fire && e.squadId === id);
     assert.equal(shots.length, 1);
     assert.deepEqual([shots[0].targetX, shots[0].targetZ], [x, z]);
-    if (id === bow) assert.equal(sq.members[0].arrowsLeft, ammo - 1);
-    else {
+    if (id === bow) {
+      assert.equal(shots[0].count, 80);
+      assert.equal(shooter.arrowsLeft, ammo - 1);
+      assert.ok(sq.members.filter(m => m.unitType === 'ming_shield_guard').every(m => m.arrowsLeft === 0));
+    } else {
       assert.equal(shots[0].count, 10);
       const impact = events.find(e => e.type === 'cannon_impact') as CannonImpactFeedback;
       assert.ok(impact && events.indexOf(impact) > events.indexOf(shots[0]));
