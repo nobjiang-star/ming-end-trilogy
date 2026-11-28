@@ -59,6 +59,8 @@ export interface ISimulationClient {
   findSquadAt(worldX: number, worldZ: number, factionFilter?: Faction): SquadSnapshot | null;
 
   issueMove(worldX: number, worldZ: number, facing?: number, options?: MoveOrderOptions): void;
+  issueGroundFire(x: number, z: number): void;
+  setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
   issueCommand(cmd: SquadCommand, targetFortId?: string): void;
   issueGarrison(targetFortId?: string): void;
@@ -271,6 +273,16 @@ export class SyncSimulationClient implements ISimulationClient {
     options?: MoveOrderOptions,
   ): void {
     this.sim.issueMove(worldX, worldZ, facing, options);
+    this.flushCommandEvents();
+  }
+
+  public issueGroundFire(x: number, z: number): void {
+    this.sim.issueGroundFire(x, z);
+    this.flushCommandEvents();
+  }
+
+  public setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void {
+    this.sim.setTrainingPosture(posture);
     this.flushCommandEvents();
   }
 
@@ -688,6 +700,14 @@ export class WorkerSimulationClient implements ISimulationClient {
       preserveFormation: options?.preserveFormation,
       attackMove: options?.attackMove,
     });
+  }
+
+  public issueGroundFire(x: number, z: number): void {
+    this.postAction({ kind: 'issueGroundFire', x, z });
+  }
+
+  public setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void {
+    this.postAction({ kind: 'setTrainingPosture', posture });
   }
 
   public issueMoveLine(start: Vec2, end: Vec2): void {

@@ -516,55 +516,6 @@ function buildEastSlopeRedoubt(): FortificationDef {
   };
 }
 
-// ============================================================================
-// 独立新手训练场「演武校场」一座明军木寨墙（避开中路 z=0 交锋通道）
-// ============================================================================
-
-function buildTrainingStockade(): FortificationDef {
-  const id = 'training_stockade';
-  const center: Vec2 = { x: -44, z: 25 };
-  const facing = Math.PI * 0.5; // 面向正东 (+X)
-  const wallHeight = 2.9;
-
-  // 26m 宽南侧演武木寨墙（中设 4.6m 可破坏木门，完全避开 z=0 四营测试通道与 (-29,-19) 骑营）
-  const wallSegments: WallSegment[] = [
-    makeSegment(center, facing, id, -13.0, -0.8, -2.3, 0.0, 2.1, wallHeight),
-    makeSegment(center, facing, id, -2.3, 0.0, 2.3, 0.0, 1.9, 3.1, true),
-    makeSegment(center, facing, id, 2.3, 0.0, 13.0, -0.8, 2.1, wallHeight),
-  ];
-
-  const rampPoints: Vec2[] = [
-    localToWorld(center, facing, -7.5, -5.8),
-    localToWorld(center, facing, 7.5, -5.8),
-  ];
-
-  // 28 个双排登墙练习战位
-  const rampartSlots: RampartSlot[] = [];
-  addLineRampartSlots(rampartSlots, center, facing, id, -12.2, -0.75, -2.9, -0.05, 6, wallHeight, 1.65, 3.05);
-  for (const lx of [-1.1, 1.1]) {
-    rampartSlots.push(makeSlot(center, facing, id, lx, -1.25, 3.1, 0, 0.72));
-    rampartSlots.push(makeSlot(center, facing, id, lx, -2.55, 3.1, 0, 0.56));
-  }
-  addLineRampartSlots(rampartSlots, center, facing, id, 2.9, -0.05, 12.2, -0.75, 6, wallHeight, 1.65, 3.05);
-
-  return {
-    id,
-    name: '演武木寨墙',
-    scenario: 'training',
-    faction: 'ming',
-    kind: 'earth_palisade',
-    center,
-    radius: 16,
-    wallHeight,
-    facing,
-    maxHp: 1600,
-    rampPoints,
-    wallSegments,
-    rampartSlots,
-    description: '演武校场南侧木构寨墙与登墙栈道，供新兵演练弓手/鸟铳登墙俯射、女墙掩蔽与守门协同。',
-  };
-}
-
 const SARHU_FORTIFICATIONS: readonly FortificationDef[] = [
   buildSarhuEastPalisade(),
   buildSarhuNorthWatchtower(),
@@ -572,7 +523,7 @@ const SARHU_FORTIFICATIONS: readonly FortificationDef[] = [
   buildEastSlopeRedoubt(),
 ];
 
-const TRAINING_FORTIFICATIONS: readonly FortificationDef[] = [buildTrainingStockade()];
+const TRAINING_FORTIFICATIONS: readonly FortificationDef[] = [];
 
 function getList(scenario: ScenarioId): readonly FortificationDef[] {
   return scenario === 'training' ? TRAINING_FORTIFICATIONS : SARHU_FORTIFICATIONS;

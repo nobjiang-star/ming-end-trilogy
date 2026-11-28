@@ -3398,3 +3398,14 @@ body {
     white-space: normal;
   }
 }
+
+/* The parade ground exposes one set of three formation controls. */
+[data-scenario="sarhu"] [data-posture],
+[data-scenario="sarhu"] [data-action="ground-fire"],
+[data-scenario="training"] [data-shape],
+[data-scenario="training"] [data-cmd="GARRISON"],
+[data-scenario="training"] [data-cmd="WITHDRAW"] { display: none; }
+[data-scenario="training"] .formation-strip { flex-wrap: wrap; }
+[data-scenario="training"] .shape-btn[aria-pressed="true"] { background: #694326; color: #fff4d8; }
+#scene-canvas.cursor-ground-fire { cursor: crosshair; }
+#scene-canvas.cursor-ground-fire.ground-fire-unavailable { cursor: not-allowed; }

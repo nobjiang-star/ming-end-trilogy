@@ -2367,14 +2367,9 @@ if (vInstParams2.y > 0.05) {
       if (this.wagonCount < MAX_WAGON_INSTANCES) {
         const wIdx = this.wagonCount++;
         const gy = sampleTerrainHeight(x, z);
-        const recoil = animIdx === 5 ? 0.28 : Math.max(0, Math.min(1, hitRecoilRaw)) * 0.14;
-        const bobY = animIdx === 1 ? Math.abs(Math.sin(animTime * 4.5)) * 0.05 : 0;
-        const wx = x - Math.sin(facingRaw) * recoil;
-        const wz = z - Math.cos(facingRaw) * recoil;
-        const wy = gy + bobY;
-        const pitch = isDead ? 0.24 : animIdx === 5 ? -0.075 : 0;
+        const pitch = isDead ? 0.24 : 0;
         const roll = isDead ? ((hash & 2) === 0 ? 0.36 : -0.36) : 0;
-        this.tmpPos.set(wx, wy, wz);
+        this.tmpPos.set(x, gy, z);
         this.tmpEuler.set(pitch, facingRaw, roll, 'YXZ');
         this.tmpQuat.setFromEuler(this.tmpEuler);
         this.tmpScale.set(1, 1, 1);
@@ -2387,7 +2382,7 @@ if (vInstParams2.y > 0.05) {
 
         if (!this.castShadowEnabled && shadowWriteIdx < this.maxContactShadows && !isDead) {
           this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facingRaw);
-          this.tmpPos.set(wx, wy + 0.06, wz);
+          this.tmpPos.set(x, gy + 0.06, z);
           this.tmpScale.set(2.35, 1, 2.85);
           this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
           const sm =

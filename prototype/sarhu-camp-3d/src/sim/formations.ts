@@ -1,3 +1,4 @@
+import { TRAINING_COLUMNS, type TrainingPosture } from '../shared/trainingRoster';
 /**
  * 模块：formations（960x960 雪寒山河八兵种编队、步骑双坡度红线、木栅/冰河三渡口寻路与零 GC 空间哈希避让）
  * 依据：
@@ -105,6 +106,7 @@ export interface GatePoint {
 }
 
 export interface FormationParams {
+  trainingPosture?: TrainingPosture;
   count: number;
   centerX: number;
   centerZ: number;
@@ -1601,7 +1603,15 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       break;
   }
 
-  if (p.customCols != null && p.command !== 'WITHDRAW') {
+  if (p.trainingPosture) {
+    maxCols = TRAINING_COLUMNS[p.trainingPosture];
+    // Each vehicle has a nine-person crew. Use the personnel footprint for this mixed formation.
+    const mounted = isCavalryUnit(p.unitType);
+    baseColSpacing = mounted ? 1.75 : 1.25;
+    baseRowSpacing = mounted ? 2.0 : 1.35;
+    looseness = p.trainingPosture === 'defend' ? 0.98 : 1.05;
+    crescentCurve = 0;
+  } else if (p.customCols != null && p.command !== 'WITHDRAW') {
     maxCols = clamp(Math.round(p.customCols), 4, Math.min(p.count, 40));
     crescentCurve = 0;
   } else if (

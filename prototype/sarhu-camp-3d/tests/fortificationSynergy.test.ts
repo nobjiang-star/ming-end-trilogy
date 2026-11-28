@@ -3,7 +3,7 @@ import test from 'node:test';
 import { UNIT_TYPE_LIST, UNIT_TYPE_TO_INDEX } from '../src/engine/renderBuffer';
 import { SyncSimulationClient } from '../src/engine/simClient';
 import {
-  TACTICAL_FLAG,
+  getActivePalisadeArcs,
   TACTICAL_FLAGS,
   isMingUnit,
   sampleTerrainHeight,
@@ -11,14 +11,16 @@ import {
   type BattleEvent,
 } from '../src/shared/contracts';
 import {
+  findFortificationAt,
+  getFortificationWallElevation,
   getFortificationsForScenario,
   resolveWallCollision,
 } from '../src/shared/fortifications';
-import { computeTerrainSpeedFactor, invalidateTerrainCache } from '../src/sim/formations';
+import { computeTerrainSpeedFactor, invalidateTerrainCache, isBlockedByPalisade, steerAroundPalisade } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 
-test('ming_archer profile, 16-bit renderBuffer slot 7, and steady arcing fire in training & sarhu', () => {
+test('ming_archer profile, 16-bit renderBuffer slot 7, and a single ordered archer volley on the open range', () => {
   assert.equal(isMingUnit('ming_archer'), true);
   assert.equal(UNIT_TYPE_LIST[7], 'ming_archer');
   assert.equal(UNIT_TYPE_TO_INDEX.ming_archer, 7);
@@ -38,9 +40,10 @@ test('ming_archer profile, 16-bit renderBuffer slot 7, and steady arcing fire in
   assert.ok(trainArch, 'Expected train-arch ming_archer squad in training');
   assert.equal(trainArch!.unitType, 'ming_archer');
 
+  client.loadTrainingDrill('drill_fire_archer');
   client.setPaused(false);
   client.selectSquads(['train-arch'], false);
-  client.issueMove(-8, 4);
+  client.issueGroundFire(trainArch.centerX + 24, trainArch.centerZ);
 
   let archVolleys = 0;
   for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
@@ -53,58 +56,30 @@ test('ming_archer profile, 16-bit renderBuffer slot 7, and steady arcing fire in
       }
     }
   }
-  assert.ok(archVolleys >= 1, `Expected ming_archer to fire arrow_volley events, got ${archVolleys}`);
+  assert.equal(archVolleys, 1, 'One accepted ground order should fire one volley');
+  assert.equal(client.getMetaState().trainingDrillCleared, true);
 });
 
-test('GARRISON climbs ramps onto wall, grants ON_RAMPART / FORT_COVER / GATE_SYNERGY, and dismounts smoothly', () => {
+test('Training has open ground at the former gate, wall and all four palisade arcs', () => {
   const client = new SyncSimulationClient(0.5, 'training', 0.05);
-  const forts = getFortificationsForScenario('training');
-  assert.ok(forts.length >= 1);
-  const fort = forts[0];
-
-  client.setPaused(false);
+  assert.deepEqual(getFortificationsForScenario('training'), []);
+  assert.deepEqual(client.getMetaState().fortifications, []);
+  assert.deepEqual(getActivePalisadeArcs(), []);
+  const oldWalls = [-2.2, -0.8, 0.8, 2.2].map(a => ({
+    x: 52 + 28 * Math.cos(a), z: 28 * Math.sin(a),
+  }));
+  for (const { x, z } of [{ x: -44, z: 25 }, { x: -44, z: 16 }, ...oldWalls]) {
+    assert.equal(findFortificationAt('training', x, z), null);
+    assert.equal(getFortificationWallElevation('training', x, z), 0);
+    assert.deepEqual(resolveWallCollision('training', x, z, 0.8), { x, z, collided: false, hitGateFortId: null });
+    assert.equal(isBlockedByPalisade(x, z, 1.2), false);
+    assert.deepEqual(steerAroundPalisade(52, 0, x, z), { x, z });
+  }
   client.selectSquads(['train-arch'], false);
-  client.issueGarrison(fort.id);
-  client.selectSquads(['train-spear'], false);
-  client.issueCommand('GARRISON', fort.id);
-
-  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
-    client.tick(0.05, 1);
-  }
-
-  const stateMounted = client.getFullState();
-  const archSq = stateMounted.squads.find((s) => s.id === 'train-arch')!;
-  const spearSq = stateMounted.squads.find((s) => s.id === 'train-spear')!;
-  assert.equal(archSq.garrisonFortId, fort.id);
-  assert.ok((archSq.tacticalFlags & TACTICAL_FLAGS.ON_RAMPART) !== 0, 'Expected ON_RAMPART flag on mounted archers');
-  assert.ok((archSq.tacticalFlags & TACTICAL_FLAGS.FORT_COVER) !== 0, 'Expected FORT_COVER flag on mounted archers');
-  assert.ok((archSq.tacticalFlags & TACTICAL_FLAGS.GATE_SYNERGY) !== 0, 'Expected GATE_SYNERGY flag on garrison');
-  assert.ok((spearSq.tacticalFlags & TACTICAL_FLAGS.GATE_SYNERGY) !== 0, 'Expected GATE_SYNERGY flag on gate-guarding spears');
-
-  const wallSoldiers = stateMounted.soldiers.filter((s) => s.squadId === 'train-arch' && s.alive && s.onWall);
-  assert.ok(wallSoldiers.length >= 10, `Expected train-arch soldiers onWall, got ${wallSoldiers.length}`);
-  for (const s of wallSoldiers) {
-    assert.ok((s.wallElevation ?? 0) > 1.0, `Expected positive wallElevation, got ${s.wallElevation}`);
-    const groundY = sampleTerrainHeight(s.x, s.z);
-    assert.ok(s.y >= groundY + (s.wallElevation ?? 0) - 0.5);
-  }
-
-  assert.ok(stateMounted.fortifications && stateMounted.fortifications.length >= 1);
-  const fortRt = stateMounted.fortifications!.find((f) => f.id === fort.id)!;
-  assert.ok(fortRt.garrisonUnitCount >= wallSoldiers.length);
-
-  // Move away to dismount smoothly
-  client.selectSquads(['train-arch'], false);
-  client.issueMove(-20, 4);
-  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
-    client.tick(0.05, 1);
-  }
-  const stateDismounted = client.getFullState();
-  const archAfter = stateDismounted.squads.find((s) => s.id === 'train-arch')!;
-  assert.equal(archAfter.garrisonFortId, null);
-  assert.equal(archAfter.tacticalFlags & TACTICAL_FLAG.ON_RAMPART, 0);
-  const stillOnWall = stateDismounted.soldiers.filter((s) => s.squadId === 'train-arch' && s.alive && s.onWall);
-  assert.equal(stillOnWall.length, 0, 'Expected all archers to dismount wall after MOVE order');
+  client.issueGarrison('training_stockade');
+  const arch = client.getMetaState().squads.find(s => s.id === 'train-arch')!;
+  assert.equal(arch.garrisonFortId, null);
+  assert.equal(arch.tacticalFlags & (TACTICAL_FLAGS.ON_RAMPART | TACTICAL_FLAGS.FORT_COVER), 0);
 });
 
 test('Wall collision blocks cavalry/intact gates and allows breach when gate HP drops to 0', () => {
@@ -151,10 +126,10 @@ test('Wall collision blocks cavalry/intact gates and allows breach when gate HP 
 });
 
 test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample immunity & windstorm differentiation', () => {
-  setActiveScenario('training');
+  setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sim = new BattleSimulation(undefined, 0.5, 'training') as any;
-  const fort = getFortificationsForScenario('training')[0];
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu') as any;
+  const fort = getFortificationsForScenario('sarhu')[0];
   const gateSeg = fort.wallSegments.find((s) => s.isGate)!;
   const gx = (gateSeg.ax + gateSeg.bx) * 0.5;
   const gz = (gateSeg.az + gateSeg.bz) * 0.5;
@@ -163,7 +138,7 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
   const fortRt = sim.fortStateMap.get(fort.id);
   assert.equal(fortRt.gateBreached, false);
   fortRt.hp = 60;
-  const heavySq = sim.squadMap.get('train-jin-gate');
+  const heavySq = sim.squadMap.get('jin-heavy-1');
   assert.ok(heavySq);
   // Place a heavy melee soldier right outside the gate pushing into it
   const heavyS = heavySq.members[0];
@@ -172,7 +147,7 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
   heavyS.meleeCooldown = 0;
   sim.setPaused(false);
   for (let i = 0; i < 6; i++) {
-    const res = resolveWallCollision('training', gx + 0.1, gz, 0.22, sim.breachedFortIds, false);
+    const res = resolveWallCollision('sarhu', gx + 0.1, gz, 0.22, sim.breachedFortIds, false);
     if (res.hitGateFortId) {
       sim.damageFortGate(res.hitGateFortId, 32, heavyS.x, heavyS.z);
     }
@@ -182,8 +157,8 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
   assert.equal(fortRt.hp, 0);
 
   // 2. Cavalry trample immunity when defender is onWall
-  const archSq = sim.squadMap.get('train-arch');
-  const cavSq = sim.squadMap.get('train-jin-cav');
+  const archSq = sim.squadMap.get('ming-arch-1');
+  const cavSq = sim.squadMap.get('jin-cav-1');
   const wallDefender = archSq.members[0];
   const cavAttacker = cavSq.members[0];
   wallDefender.onWall = true;

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DirectionalLight, PerspectiveCamera, Vector3 } from 'three';
+import { RtsCameraController } from '../src/engine/cameraController';
 import { TypedEventBus } from '../src/engine/eventBus';
 import { FixedTimestepClock } from '../src/engine/fixedTimestep';
 import {
@@ -43,6 +45,7 @@ import {
 import { BattleSimulation } from '../src/sim/simulation';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 import {
+  TRAINING_WORLD,
   WORLD,
   isArtilleryUnit,
   isCavalryUnit,
@@ -167,6 +170,33 @@ test('SoldierRenderBuffer preserves all bit-packed combinations, floats, and cap
   assert.equal(buf.count, 130);
   assert.equal(buf.floats[129 * SOLDIER_FLOAT_STRIDE], 129 * 0.5);
   assert.equal(buf.squadIndices[129], 1);
+});
+
+test('Training overview frames all ten formations inside the field and clear of the western dais', () => {
+  const client = new SyncSimulationClient(1, 'training', 0.05);
+  client.loadTrainingDrill('basics');
+  const state = client.getFullState();
+  const ming = state.soldiers.filter(s => s.faction === 'ming');
+  assert.equal(new Set(ming.map(s => s.squadId)).size, 10);
+  assert.equal(ming.length, 1000);
+  const { playableHalfX, playableHalfZ, mingBaseCenter } = TRAINING_WORLD;
+  // The western shed reaches 6.4m behind the platform centre, the steps 6.2m in front.
+  assert.ok(mingBaseCenter.x - 6.4 > -playableHalfX);
+  for (const s of ming) {
+    assert.ok(s.x > mingBaseCenter.x + 6.2 + 2, `${s.squadId} overlaps the dais`);
+    assert.ok(Math.abs(s.x) < playableHalfX - 2 && Math.abs(s.z) < playableHalfZ - 2);
+  }
+  for (const aspect of [16 / 9, 16 / 10, 4 / 3]) {
+    const camera = new PerspectiveCamera(44, aspect, 0.6, 1450);
+    new RtsCameraController({ camera, sunLight: new DirectionalLight(), sunDir: new Vector3(1, 1, 0),
+      onDirty() {}, onPostResize() {} }).resetToScenario(getScenarioConfig('training'));
+    camera.updateMatrixWorld();
+    for (const s of ming) {
+      const ndc = new Vector3(s.x, s.y + 2, s.z).project(camera);
+      assert.ok(Math.abs(ndc.x) < 0.95 && Math.abs(ndc.y) < 0.95 && Math.abs(ndc.z) < 1,
+        `${s.squadId} outside default view at aspect ${aspect}`);
+    }
+  }
 });
 
 test('ScenarioRegistry provides consistent configs for sarhu and training scenarios', () => {
@@ -435,30 +465,21 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
   setActiveScenario('training');
   const trainSim = new BattleSimulation(undefined, 0.5, 'training');
   trainSim.setPaused(false);
-  // train-shield starts at (-20, 0), train-spear starts at (-26, 0)
+  // Swap two actual parade-ground slots along the same lane.
+  const opening = trainSim.getMetaStateWithoutSoldiers().squads;
+  const { centerX: ax, centerZ: az } = opening.find(s => s.id === 'train-shield')!;
+  const { centerX: bx, centerZ: bz } = opening.find(s => s.id === 'train-spear')!;
+  assert.ok(Math.hypot(ax - bx, az - bz) > 20);
   trainSim.selectSquads(['train-shield'], false);
-  trainSim.issueMove(-38, 0);
+  trainSim.issueMove(bx, bz);
   trainSim.selectSquads(['train-spear'], false);
-  trainSim.issueMove(-8, 0);
-
-  for (let i = 0; i < Math.ceil(22 / 0.05); i++) {
-    trainSim.stepOnly(0.05);
-  }
+  trainSim.issueMove(ax, az);
+  for (let i = 0; i < Math.ceil(35 / 0.05); i++) trainSim.stepOnly(0.05);
   const afterCross = trainSim.getMetaStateWithoutSoldiers();
-  const shieldCross = afterCross.squads.find((s) => s.id === 'train-shield')!;
-  const spearCross = afterCross.squads.find((s) => s.id === 'train-spear')!;
-  assert.ok(
-    spearCross.centerX > shieldCross.centerX + 12,
-    `Expected crossing squads to swap cleanly without deadlock: spear.x=${spearCross.centerX.toFixed(1)} vs shield.x=${shieldCross.centerX.toFixed(1)}`,
-  );
-  assert.ok(
-    Math.hypot(shieldCross.centerX - -38, shieldCross.centerZ) < 5.5,
-    `train-shield stalled before destination: (${shieldCross.centerX.toFixed(1)}, ${shieldCross.centerZ.toFixed(1)})`,
-  );
-  assert.ok(
-    Math.hypot(spearCross.centerX - -8, spearCross.centerZ) < 5.5,
-    `train-spear stalled before destination: (${spearCross.centerX.toFixed(1)}, ${spearCross.centerZ.toFixed(1)})`,
-  );
+  const shieldCross = afterCross.squads.find(s => s.id === 'train-shield')!;
+  const spearCross = afterCross.squads.find(s => s.id === 'train-spear')!;
+  assert.ok(Math.hypot(shieldCross.centerX - bx, shieldCross.centerZ - bz) < 5.5);
+  assert.ok(Math.hypot(spearCross.centerX - ax, spearCross.centerZ - az) < 5.5);
 
   // 2. Dynamic multi-squad spacing scales cleanly for 390-man grand7000 squads & keeps mixed-arms depth
   setActiveScenario('sarhu');
@@ -519,22 +540,21 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
   assert.equal(UNIT_PROFILES.laterjin_heavy_melee.armor, 34);
   assert.equal(UNIT_PROFILES.laterjin_archer.rangedRange, 38.0);
 
-  // Matchlock CHARGE automatically downgrades to ATTACK
-  setActiveScenario('training');
-  const docSim = new BattleSimulation(undefined, 0.5, 'training');
+  // Test combat doctrine on the campaign, where active enemies are present.
+  const docSim = new BattleSimulation(undefined, 0.5, 'sarhu');
   docSim.setPaused(false);
-  docSim.selectSquads(['train-fire'], false);
+  docSim.selectSquads(['ming-fire-1'], false);
+  docSim.issueAttackSquad('jin-arch-1', true);
   docSim.issueCommand('CHARGE');
-  const fireAfterCharge = docSim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-fire')!;
+  const fireAfterCharge = docSim.getMetaStateWithoutSoldiers().squads.find(s => s.id === 'ming-fire-1')!;
   assert.equal(fireAfterCharge.command, 'ATTACK', 'ming_matchlock CHARGE must downgrade to ATTACK');
 
-  // Later Jin foot archers consume quiver arrows when firing
-  docSim.selectSquads(['train-shield'], false);
-  docSim.issueMove(0, -5);
-  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
-    docSim.stepOnly(0.05);
-  }
-  const jinArchAfter = docSim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-jin-arch')!;
+  // Advance to bow range and verify that real volleys consume Later Jin arrows.
+  docSim.selectSquads(['ming-spear-1'], false);
+  docSim.issueAttackSquad('jin-arch-1');
+  const getArcher = () => docSim.getMetaStateWithoutSoldiers().squads.find(s => s.id === 'jin-arch-1')!;
+  for (let i = 0; i < 1800 && getArcher().quiverRatio >= 1; i++) docSim.stepOnly(0.1);
+  const jinArchAfter = getArcher();
   assert.ok(
     jinArchAfter.quiverRatio < 1.0,
     `Expected Later Jin foot archer quiverRatio to drop after volleys, got ${jinArchAfter.quiverRatio}`,

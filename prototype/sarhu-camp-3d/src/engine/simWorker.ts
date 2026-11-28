@@ -24,6 +24,8 @@ export type WorkerSimAction =
       preserveFormation?: boolean;
       attackMove?: boolean;
     }
+  | { kind: 'issueGroundFire'; x: number; z: number }
+  | { kind: 'setTrainingPosture'; posture: 'march' | 'defend' | 'attack' }
   | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
   | { kind: 'issueCommand'; cmd: SquadCommand; targetFortId?: string }
   | { kind: 'issueGarrison'; targetFortId?: string }
@@ -209,6 +211,12 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
           preserveFormation: a.preserveFormation,
           attackMove: a.attackMove,
         });
+        break;
+      case 'issueGroundFire':
+        sim.issueGroundFire(a.x, a.z);
+        break;
+      case 'setTrainingPosture':
+        sim.setTrainingPosture(a.posture);
         break;
       case 'issueMoveLine':
         sim.issueMoveLine(a.start, a.end);

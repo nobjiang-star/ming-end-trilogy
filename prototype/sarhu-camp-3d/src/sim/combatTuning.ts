@@ -11,6 +11,8 @@
  * 所有兵种分工、射界遮挡、前排掩护、分层轮放/齐射切换、涉渡防滞留均属【游戏改编】的战术化抽象。
  */
 
+import type { RangedFireMode, UnitType } from '../shared/contracts';
+
 /** 明军第五兵种：步弓（ming_archer，index 7）【游戏改编】 */
 export const MING_ARCHER_TUNING = {
   /** 【游戏平衡初值】，非史实测量值：单兵生命值（与 ADR-049 既有契约对齐） */
@@ -33,6 +35,8 @@ export const MING_ARCHER_TUNING = {
   ARMOR_PEN: 0.24,
   /** 【游戏平衡初值】，非史实测量值：持续曲射齐发间隔（秒） */
   FIRE_INTERVAL_SEC: 2.6,
+  /** 校场指定点齐射的游戏判定半径。 */
+  GROUND_VOLLEY_RADIUS_M: 3.6,
   /** 【游戏平衡初值】，非史实测量值：单兵随身箭囊箭数（真实扣减，禁止无限箭） */
   QUIVER_SIZE: 36,
   /** 【游戏平衡初值】，非史实测量值：曲射低士气震慑倍率（显著低于鸟铳） */
@@ -184,33 +188,33 @@ export const WAGON_ARTILLERY_TUNING = {
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹最小射程（m） */
   IRON_MIN_RANGE_M: 11.0,
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹单发基准伤害 */
-  IRON_DAMAGE: 56.0,
+  IRON_DAMAGE: 78.0,
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹破甲系数（专克巴牙喇重甲） */
   IRON_ARMOR_PEN: 0.72,
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹装填间隔（秒） */
   IRON_RELOAD_SEC: 5.4,
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹溅射半径（m） */
-  IRON_SPLASH_RADIUS_M: 4.8,
+  IRON_SPLASH_RADIUS_M: 5.6,
   /** 【游戏平衡初值】，非史实测量值：单发铁弹最多溅射命中敌兵数 */
   IRON_MAX_HITS: 5,
   /** 【游戏平衡初值】，非史实测量值：佛郎机铁弹命中士气震慑 */
-  IRON_MORALE_SHOCK: 13.5,
+  IRON_MORALE_SHOCK: 16.0,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹（SALVO_FIRE）有效射程（m） */
   CANISTER_RANGE_M: 36.0,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹最小射程（m） */
   CANISTER_MIN_RANGE_M: 9.0,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹单发基准伤害 */
-  CANISTER_DAMAGE: 36.0,
+  CANISTER_DAMAGE: 49.0,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹破甲系数 */
   CANISTER_ARMOR_PEN: 0.42,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹装填间隔（秒） */
   CANISTER_RELOAD_SEC: 4.4,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹大范围扫射半径（m） */
-  CANISTER_SPLASH_RADIUS_M: 6.5,
+  CANISTER_SPLASH_RADIUS_M: 7.4,
   /** 【游戏平衡初值】，非史实测量值：单发霰弹最多扫射命中敌兵数 */
   CANISTER_MAX_HITS: 8,
   /** 【游戏平衡初值】，非史实测量值：虎蹲霰弹命中士气震慑 */
-  CANISTER_MORALE_SHOCK: 15.0,
+  CANISTER_MORALE_SHOCK: 18.0,
   /** 【游戏平衡初值】，非史实测量值：对木寨门造成破坏的倍率 */
   GATE_DAMAGE_MUL: 2.8,
   /** 【游戏平衡初值】，非史实测量值：驻定车营为周边友军提供【重车掩体】的半径（m） */
@@ -218,6 +222,21 @@ export const WAGON_ARTILLERY_TUNING = {
   /** 【游戏平衡初值】，非史实测量值：无护翼（EXPOSED）炮车遭敌骑冲锋士气惩罚倍率 */
   EXPOSED_CAV_MORALE_MUL: 2.0,
 } as const;
+
+const groundFireRanges = {
+  bow: { min: MING_ARCHER_TUNING.RANGED_MIN_RANGE_M, max: MING_ARCHER_TUNING.RANGED_RANGE_M },
+  iron: { min: WAGON_ARTILLERY_TUNING.IRON_MIN_RANGE_M, max: WAGON_ARTILLERY_TUNING.IRON_RANGE_M },
+  canister: { min: WAGON_ARTILLERY_TUNING.CANISTER_MIN_RANGE_M, max: WAGON_ARTILLERY_TUNING.CANISTER_RANGE_M },
+} as const;
+
+/** 开阔校场点射，与准星共享；从队中心量取，含端点。 */
+export function getGroundFireRange(unitType: UnitType, fireMode?: RangedFireMode) {
+  if (unitType === 'ming_archer') return groundFireRanges.bow;
+  if (unitType === 'ming_wagon_artillery') {
+    return fireMode === 'SALVO_FIRE' ? groundFireRanges.canister : groundFireRanges.iron;
+  }
+  return null;
+}
 
 /** 主动阵型（line / dense / loose / special）真实战斗收益与代价【游戏改编】 */
 export const FORMATION_COMBAT_TUNING = {

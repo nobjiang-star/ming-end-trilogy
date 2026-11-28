@@ -7,6 +7,8 @@ export type TutorialAction =
   | 'select_squad'
   | 'move_order'
   | 'move_line'
+  | 'ground_fire'
+  | 'training_posture'
   | 'formation_shape'
   | 'tactical_cmd'
   | 'fire_mode_toggled'
@@ -80,178 +82,60 @@ export const TUTORIAL_DONE_STORAGE_KEY = 'sarhu_tutorial_done_v1';
 
 const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
   {
-    id: 'basics',
-    shortName: '一·六营',
-    tag: '幕一 · 点将拉阵与六营编成',
-    title: '点将列阵 · 认清六营职责',
-    bodyHtml:
-      '我军编设<strong>六营</strong>（按 <span class="tut-kbd">1–6</span> 或 <span class="tut-kbd">Ctrl+A</span> 全选，其中 <strong>6 号</strong>为<strong>车营·佛郎机炮车</strong>）。选中后<strong>右键校场空地</strong>或<strong>按住右键拖线</strong>，观察盾、枪、铳、弓、炮车、战骑自动分层列阵；点右上「<strong>兵种图谱</strong>」可随时对照完整克制表。',
-    tip: '本幕假想敌暂缓出击：先拖线拉出阵线，再按 W A S D / 滚轮 / Q·E 巡视炮车与木寨墙。',
-    counters: [
-      { tone: 'synergy', text: '阵序：圆牌(前) → 长枪(次) → 火铳(中) → 步弓(后) → 炮车(压阵) + 战骑(两翼)' },
-    ],
+    id: 'basics', shortName: '一·点兵', tag: '幕一 · 千总点兵', title: '点齐十阵，向东行军',
+    bodyHtml: '【玩法改编】十位把总各领百人。<strong>Ctrl+A</strong> 全选 → <strong>快速行军</strong> → 右键东侧空地，向东行进十米。暂停时按空格开操。',
+    tip: '', counters: [],
     tasks: [
-      {
-        id: 'sel',
-        label: '点选红旗牌或按 1–6 / Ctrl+A 选中演武六营',
-        actions: ['select_squad'],
-      },
-      {
-        id: 'mv',
-        label: '右键空地行军或按住右键拖线拉阵',
-        actions: ['move_order', 'move_line'],
-      },
+      { id: 'march', label: '下达快速行军阵势', actions: ['training_posture'] },
+      { id: 'mv', label: '右键地面向东行军', actions: ['move_order', 'move_line'] },
+      { id: 'ready', label: '十阵完成本幕行军', actions: ['drill_cleared'] },
     ],
-    highlights: ['.hud-squad-rail', '[data-action="select-all"]'],
-    bannersFocus: 'ming',
-    showPauseSeal: true,
+    highlights: ['[data-action="select-all"]', '[data-posture="march"]'], bannersFocus: 'ming', showPauseSeal: true,
   },
   {
-    id: 'drill_shield_spear',
-    shortName: '二·盾枪',
-    tag: '幕二 · 盾抗箭雨 · 枪拒铁骑',
-    title: '圆牌抗箭 · 长枪拒马',
-    bodyHtml:
-      '对面八旗弓步正在攒射、八旗旗骑即将正面突击！请选中<strong>圆牌刀盾</strong>切<strong>密阵</strong>(<span class="tut-kbd">Z</span>)顶在前沿吸收箭雨（减伤 72%），并令<strong>步营长枪</strong>按 <span class="tut-kbd">H</span> <strong>守阵拒骑</strong>迎撞敌骑！',
-    tip: '无盾长枪直接吃箭掉血极快，必须由圆牌刀盾护在前面；反之敌骑撞上 H 守阵长枪会触发 2.35× 拒马反伤与失衡硬直。',
-    counters: [
-      { tone: 'strong', text: '圆牌刀盾 ▸克▸ 八旗弓步（正面64%格挡减伤72%）' },
-      { tone: 'strong', text: '长枪 H守阵 ▸2.35×拒马▸ 八旗旗骑（反冲失衡）' },
-    ],
+    id: 'drill_shield_spear', shortName: '二·集结', tag: '幕二 · 牌枪集结', title: '三支牌枪阵在场中央站稳',
+    bodyHtml: '选中一至三把总，右键操场中央（0, 0），等各阵到位后再点击底栏<strong>防御</strong>，观察各阵收拢。',
+    tip: '待三阵到位站稳后进入下一幕。', counters: [],
     tasks: [
-      {
-        id: 'brace_form',
-        label: '切一次密阵(Z)或下达守阵拒骑(H)军令',
-        actions: ['formation_shape', 'tactical_cmd'],
-      },
-      {
-        id: 'clear_2',
-        label: '以盾吸箭、长枪拒骑击溃来犯假想敌',
-        actions: ['drill_cleared'],
-      },
-    ],
-    highlights: ['.hud-command-dock .formation-strip', '[data-cmd="HOLD_FORMATION"]'],
-    bannersFocus: 'none',
+      { id: 'defend', label: '为牌枪阵下达防御阵势', actions: ['training_posture'] },
+      { id: 'ready', label: '三阵在操场中央完成集结', actions: ['drill_cleared'] },
+    ], highlights: ['[data-posture="defend"]'], bannersFocus: 'ming',
   },
   {
-    id: 'drill_fire_archer',
-    shortName: '三·铳弓',
-    tag: '幕三 · 火铳破重甲 · 步弓登墙',
-    title: '清净射界破重甲 · 高抛登墙压敌弓',
-    bodyHtml:
-      '重甲「<strong>巴牙喇</strong>」抗普通箭矢极强，而我军鸟铳此刻被刀盾正挡出现「<strong>⛔射界受阻</strong>」！请将<strong>火绳鸟铳</strong>拉向侧翼清净射界（可按 <span class="tut-kbd">V</span> 切<strong>齐射爆发</strong>），再选<strong>步弓</strong>按 <span class="tut-kbd">G</span> 或右键南侧【演武木寨墙】登墙俯射！',
-    tip: '鸟铳 0.62 高破甲专克巴牙喇重步；步弓高抛曲射不受前排阻挡，登墙后射程 +28% 且获女墙掩护 -55% 远程伤。',
-    counters: [
-      { tone: 'strong', text: '火绳鸟铳 ▸0.62破甲克▸ 巴牙喇重步（需清净射界）' },
-      { tone: 'synergy', text: '步弓 G登墙 ▸越阵曲射 +28%射程▸ 压制八旗弓步' },
-      { tone: 'weak', text: '忌：拿步弓硬射重甲 / 鸟铳被密阵正挡平射' },
-    ],
+    id: 'drill_fire_archer', shortName: '三·弓射', tag: '幕三 · 弓阵点射', title: '让一轮箭落在你选的空地',
+    bodyHtml: '选中弓阵，点击<strong>指定地面</strong>，再<strong>左键点射程内的空地</strong>。看准落点，观察一轮箭雨。',
+    tip: '射程外可重新选点。按 Esc 退出瞄准。', counters: [],
     tasks: [
-      {
-        id: 'los_or_v',
-        label: '将鸟铳拉出侧翼解除「射界受阻」或按 V 切齐射',
-        actions: ['los_cleared', 'fire_mode_toggled', 'move_order', 'move_line'],
-      },
-      {
-        id: 'gar_arch',
-        label: '选中步弓按 G（或右键木寨墙）演练登墙俯射',
-        actions: ['garrison_order'],
-      },
-      {
-        id: 'clear_3',
-        label: '以鸟铳破甲与步弓曲射击溃巴牙喇与敌弓',
-        actions: ['drill_cleared'],
-      },
-    ],
-    highlights: ['[data-action="toggle-fire-mode"]', '[data-cmd="GARRISON"]'],
-    bannersFocus: 'none',
+      { id: 'fire', label: '向指定地面下达一轮弓射', actions: ['ground_fire'] },
+      { id: 'ready', label: '弓阵完成本轮射击', actions: ['drill_cleared'] },
+    ], highlights: ['[data-action="ground-fire"]'], bannersFocus: 'ming',
   },
   {
-    id: 'drill_cavalry',
-    shortName: '四·战骑',
-    tag: '幕四 · 边镇战骑绕翼切弓',
-    title: '避实击虚 · 锋矢绕翼冲垮敌弓',
-    bodyHtml:
-      '敌重步守住南线，北翼却露出一队孤立的<strong>八旗弓步</strong>。切忌拿无马铠战骑正面硬撞重步！请先选中<strong>骑营战骑</strong>，切<strong>锋矢阵</strong>(<span class="tut-kbd">Z</span>)，然后<strong>右键点击北侧敌弓</strong>或按 <span class="tut-kbd">C</span> 发起侧翼冲锋！',
-    tip: '骑营锋矢阵冲锋撞击伤 +35%、士气震慑 +40%，专打孤立无掩护的敌弓与敌后；正面步兵由我军长枪稳住即可。',
-    counters: [
-      { tone: 'strong', text: '战骑 锋矢+C冲锋 ▸克▸ 孤立八旗弓步' },
-      { tone: 'weak', text: '忌：战骑正面硬撞巴牙喇重步或守阵长枪' },
-    ],
+    id: 'drill_cavalry', shortName: '四·马队', tag: '幕四 · 马队归位', title: '单调一支马队往返',
+    bodyHtml: '记住八或九把总的起点，单选该马阵。以<strong>快速行军</strong>向东移动十米，再切<strong>攻击</strong>，右键返回原位。',
+    tip: '观察另一支马队的番号与阵势，它应留在原地待命。', counters: [],
     tasks: [
-      {
-        id: 'cav_charge',
-        label: '为战骑切锋矢阵(Z)并右键北侧敌弓 / 按 C 冲锋',
-        actions: ['formation_shape', 'attack_order', 'tactical_cmd'],
-      },
-      {
-        id: 'clear_4',
-        label: '配合长枪击溃敌弓与正面重步',
-        actions: ['drill_cleared'],
-      },
-    ],
-    highlights: ['[data-shape="special"]', '[data-cmd="CHARGE"]'],
-    bannersFocus: 'jin',
+      { id: 'posture', label: '为选中的马阵换阵', actions: ['training_posture'] },
+      { id: 'ready', label: '马阵向东行进并以攻击阵归位', actions: ['drill_cleared'] },
+    ], highlights: ['[data-posture="march"]', '[data-posture="attack"]'], bannersFocus: 'ming',
   },
   {
-    id: 'drill_wagon_artillery',
-    shortName: '五·炮车',
-    tag: '幕五 · 明军车营火炮与以车为城',
-    title: '车营佛郎机炮车 · 铁弹破甲与长枪护翼',
-    bodyHtml:
-      '明军<strong>车营·佛郎机炮车</strong>已部署到位！正面 <strong>64m 铁弹</strong>（0.72 破甲 + 4.8m 溅射）正对压近的巴牙喇重步，且驻阵可为 <strong>11.5m 内友军</strong>提供【<strong>重车掩体</strong>】。敌骑正从北翼绕袭炮车，请按 <span class="tut-kbd">V</span> 体验切换<strong>虎蹲霰弹</strong>(36m)，并用<strong>长枪按 H 拦住敌骑</strong>！',
-    tip: '车营重炮移速极慢且近战极弱，绝不可孤立无援！记住口诀：「炮轰重甲集群，枪护炮车两翼，V 切铁弹/霰弹」。',
-    counters: [
-      { tone: 'strong', text: '佛郎机炮车 ▸64m铁弹0.72破甲+溅射▸ 巴牙喇重步' },
-      { tone: 'synergy', text: '以车为城 ▸11.5m重车掩体▸ 庇护身旁鸟铳减矢抗冲' },
-      { tone: 'weak', text: '忌：无长枪护翼遭八旗旗骑绕后贴身' },
-    ],
+    id: 'drill_wagon_artillery', shortName: '五·炮击', tag: '幕五 · 车营点射', title: '驻车向露天靶地射击一轮',
+    bodyHtml: '选中十把总车营，保持驻车。点击<strong>指定地面</strong>，再<strong>左键点射程内的地面</strong>，观察一轮炮击的弹着。',
+    tip: '要再打一轮，重新指定落点。', counters: [],
     tasks: [
-      {
-        id: 'wagon_fire_v',
-        label: '炮车开火轰击敌重步，并按 V 体验切换铁弹/虎蹲霰弹',
-        actions: ['wagon_fired', 'fire_mode_toggled'],
-      },
-      {
-        id: 'protect_wagon',
-        label: '指挥长枪护翼按 H 守阵拦截北侧绕翼敌骑',
-        actions: ['tactical_cmd', 'attack_order'],
-      },
-      {
-        id: 'clear_5',
-        label: '轰散巴牙喇并守住车营击溃全部来敌',
-        actions: ['drill_cleared'],
-      },
-    ],
-    highlights: ['[data-action="toggle-fire-mode"]', '[data-cmd="HOLD_FORMATION"]'],
-    bannersFocus: 'none',
+      { id: 'fire', label: '向指定地面下达一轮炮击', actions: ['ground_fire'] },
+      { id: 'ready', label: '车营完成本轮射击', actions: ['drill_cleared'] },
+    ], highlights: ['[data-action="ground-fire"]'], bannersFocus: 'ming',
   },
   {
-    id: 'final_assault',
-    shortName: '六·破寨',
-    tag: '幕六 · 六营合操 · 破寨夺旗',
-    title: '六营协同 · 轰破木寨夺旗告捷',
-    bodyHtml:
-      '综合作战考核！率领<strong>演武六营</strong>推进：刀盾与长枪护翼抗骑，鸟铳与<strong>车营炮车</strong>轰击寨门（炮火对木寨门 2.8× 破门伤）与巴牙喇重步，步弓曲射/登墙压敌弓，战骑绕侧清场，最终进驻<strong>东侧敌军木寨</strong>旗台完成占领！',
-    tip: '左键悬停敌军旗牌会实时提示【克制 / 劣势】；完成占寨即可解锁「1619 萨尔浒·浑河」第一关。',
-    counters: [
-      { tone: 'strong', text: '全军协同：盾吸箭 · 枪护炮 · 铳炮破重甲 · 弓曲射 · 骑切翼' },
-    ],
+    id: 'final_assault', shortName: '六·会操', tag: '幕六 · 十阵会操', title: '率十阵赴东侧露天会操线',
+    bodyHtml: '按 <strong>Ctrl+A</strong> 全选十阵，依次切换<strong>快速行军、防御、攻击</strong>。保持攻击阵，右键东侧两面界旗之间的地面，下令会合。',
+    tip: '从舆图定位东侧界旗。各阵依次到位后，查看下方集结进度。', counters: [],
     tasks: [
-      {
-        id: 'atk_6',
-        label: '按 Ctrl+A 全选六营并下达进攻 / 炮轰破门指令',
-        actions: ['attack_order'],
-      },
-      {
-        id: 'cap_6',
-        label: '击溃五队守军并进驻东侧敌军木寨旗台（100%）',
-        actions: ['camp_captured'],
-      },
-    ],
-    highlights: ['[data-cmd="ATTACK"]', '[data-cmd="CHARGE"]'],
-    bannersFocus: 'jin',
-    showCaptureBar: true,
+      { id: 'posture', label: '向十阵下达阵势军令', actions: ['training_posture'] },
+      { id: 'muster', label: '十阵操演三阵势并在东侧会合', actions: ['camp_captured', 'drill_cleared'] },
+    ], highlights: ['[data-action="select-all"]', '[data-posture]'], bannersFocus: 'ming', showCaptureBar: true,
   },
 ];
 
@@ -281,7 +165,7 @@ const KEY_REF_GROUPS: readonly {
     title: '调兵与阵法',
     items: [
       ['右键地面 / 点舆图', '行军（Shift+右键设路标）'],
-      ['右键拖线 / L·Ctrl', '六营自动分层拉阵 / 锁阵'],
+      ['右键拖线 / L·Ctrl', '多阵分层拉阵 / 锁阵'],
       ['M+左键 / 右键敌阵', '推进接敌 / 集火冲锋'],
       ['Z · V · N', '轮换阵法 / 切弹种·齐射 / 停火'],
     ],
@@ -297,6 +181,15 @@ const KEY_REF_GROUPS: readonly {
   },
 ];
 
+const TRAINING_ORDER_KEYS: typeof KEY_REF_GROUPS = [
+  ...KEY_REF_GROUPS.slice(0, 2),
+  { title: '校场军令', items: [
+    ['Ctrl+A', '全选方阵'], ['底栏阵势按钮', '快速行军 / 防御 / 攻击'],
+    ['右键地面', '移往所指位置'], ['指定地面 → 左键', '弓阵或车营向该点射击一轮'],
+    ['Esc', '退出瞄准'], ['空格', '暂停或继续演练'],
+  ] },
+];
+
 export class TutorialController {
   private readonly root: HTMLElement;
   private readonly callbacks: TutorialCallbacks;
@@ -309,7 +202,6 @@ export class TutorialController {
   private savedStepIndex: number | null = null;
   private savedDoneTaskIds = new Set<string>();
   private savedTaskBadgeMap = new Map<string, string>();
-  private attackOrderedInSession = false;
   private meta: TutorialMeta = {
     paused: true,
     simSpeed: 2,
@@ -429,7 +321,6 @@ export class TutorialController {
     this.savedStepIndex = null;
     this.savedDoneTaskIds.clear();
     this.savedTaskBadgeMap.clear();
-    this.attackOrderedInSession = false;
   }
 
   public getSavedStepIndex(): number | null {
@@ -531,9 +422,6 @@ export class TutorialController {
   }
 
   public notifyAction(action: TutorialAction, meta?: Partial<TutorialMeta>): void {
-    if (action === 'attack_order') {
-      this.attackOrderedInSession = true;
-    }
     if (meta) {
       this.meta = {
         paused: meta.paused ?? this.meta.paused,
@@ -550,7 +438,7 @@ export class TutorialController {
     if (this.mode !== 'steps' || this.stepAdvancing) return;
 
     const step = TUTORIAL_STEPS[this.stepIndex];
-    if (!step) return;
+    if (!step || this.meta.scenario !== 'training' || this.meta.trainingDrillId !== step.id) return;
 
     let progressed = false;
     for (const task of step.tasks) {
@@ -630,7 +518,9 @@ export class TutorialController {
     if (this.mode !== 'steps') return;
     this.clearAutoAdvanceTimer();
     if (this.stepIndex >= TUTORIAL_STEPS.length - 1) {
-      this.enterCompletedMode();
+      if (TUTORIAL_STEPS[this.stepIndex].tasks.every(task => this.doneTaskIds.has(task.id))) {
+        this.enterCompletedMode();
+      }
     } else {
       this.enterStep(this.stepIndex + 1, true);
     }
@@ -667,9 +557,6 @@ export class TutorialController {
       this.taskBadgeMap.set(k, v);
     }
     const step = TUTORIAL_STEPS[this.stepIndex];
-    if (step.id === 'final_assault' && (this.attackOrderedInSession || this.meta.hasEngagedEnemy)) {
-      this.doneTaskIds.add('atk_6');
-    }
     this.callbacks.onStepEnter?.(step.id, this.stepIndex);
     this.applyHighlights(step.highlights, step.bannersFocus);
     this.render();
@@ -775,7 +662,7 @@ export class TutorialController {
       const statusBannerHtml = this.meta.trainingDrillFailed
         ? `<div class="tut-fail-banner">⚠ 本幕兵力耗尽失利：请对照克制提示调整阵型，点右上「<strong>重演本幕</strong>」再试！</div>`
         : this.meta.trainingDrillCleared && step.id !== 'final_assault'
-          ? `<div class="tut-clear-banner">✓ 本幕克制演练告捷！已完成战法验证。</div>`
+          ? `<div class="tut-clear-banner">✓ 本幕操演已达标。</div>`
           : '';
 
       const tasksHtml = step.tasks
@@ -793,7 +680,7 @@ export class TutorialController {
       const captureHtml = step.showCaptureBar
         ? `<div class="tut-capture-progress">
             <div class="tut-capture-head">
-              <span>东侧木寨占领进度</span>
+              <span>东侧界旗集结进度</span>
               <span class="tut-capture-pct">${capPct}%</span>
             </div>
             <div class="tut-capture-track">
@@ -818,24 +705,26 @@ export class TutorialController {
               <span class="seal-badge filled">${step.tag}</span>
               ${
                 showPauseSeal
-                  ? '<span class="seal-badge gold">演练暂缓 · 敌军未动</span>'
+                  ? '<span class="seal-badge gold">暂停 · 空格开操</span>'
                   : ''
               }
             </div>
             <div class="tutorial-head-actions">
               <button type="button" class="tut-link-btn" data-tut-action="replay-drill" title="重置本幕双方阵位重新演练">重演本幕</button>
-              <button type="button" class="tut-link-btn" data-tut-action="open-ref" title="查看兵种克制总表与键位">兵种图谱</button>
+              <button type="button" class="tut-link-btn" data-tut-action="open-ref" title="查看六幕操典与校场键位">校场操典</button>
               <button type="button" class="tut-link-btn" data-tut-action="enter-battle" title="直接开赴第一关萨尔浒">直赴实战</button>
               <button type="button" class="tut-link-btn" data-tut-action="close" title="隐藏引导 [F1]">隐藏</button>
             </div>
           </div>
 
-          <h3 class="tutorial-title">${step.title}</h3>
-          <div class="tut-counter-strip">${countersHtml}</div>
+          ${isFirst ? '' : `<h3 class="tutorial-title">${step.title}</h3>`}
+          ${countersHtml ? `<div class="tut-counter-strip">${countersHtml}</div>` : ''}
           <p class="tutorial-body">${step.bodyHtml}</p>
-          <div class="tutorial-tip">${step.tip}</div>
+          ${step.tip ? `<div class="tutorial-tip">${step.tip}</div>` : ''}
           ${statusBannerHtml}
-          <div class="tutorial-tasks">${tasksHtml}</div>
+          ${isFirst ? `<div aria-label="点兵进度">${step.tasks.map((task, index) =>
+            `<span class="seal-badge${this.doneTaskIds.has(task.id) ? ' gold' : ''}" title="${task.label}">${this.doneTaskIds.has(task.id) ? '✓' : '○'} ${['换阵', '行军', '到位'][index]}</span>`).join(' ')}</div>`
+            : `<div class="tutorial-tasks">${tasksHtml}</div>`}
           ${captureHtml}
 
           <div class="tutorial-footer">
@@ -848,7 +737,7 @@ export class TutorialController {
                   ? ''
                   : '<button type="button" class="hud-btn" data-tut-action="prev">上一幕</button>'
               }
-              <button type="button" class="hud-btn${allDone ? ' active' : ''}" data-tut-action="next">
+              <button type="button" class="hud-btn${allDone ? ' active' : ''}" data-tut-action="next" ${isLast && !allDone ? 'disabled' : ''}>
                 ${isLast ? '完成操演' : allDone ? '下一幕 ›' : '跳至下一幕'}
               </button>
             </div>
@@ -869,17 +758,17 @@ export class TutorialController {
           <div class="tutorial-head">
             <div class="tutorial-head-left">
               <span class="seal-badge gold">六幕演武毕</span>
-              <span class="seal-badge">已通晓兵种克制与车营协同</span>
+              <span class="seal-badge">东侧界旗已集结</span>
             </div>
             <div class="tutorial-head-actions">
               <button type="button" class="tut-link-btn" data-tut-action="close">隐藏</button>
             </div>
           </div>
 
-          <h3 class="tutorial-title">诸营皆通克制之法 · 可赴萨尔浒决战</h3>
+          <h3 class="tutorial-title">千总十阵会操完毕</h3>
           <ul class="tutorial-summary-list">
-            <li><strong>正面扛线</strong>：圆牌刀盾结密阵(Z)吸箭护后排；步营长枪按 <span class="tut-kbd">H</span> 2.35× 拒马护翼反骑。</li>
-            <li><strong>破甲压制</strong>：火绳鸟铳拉侧翼/高地破重甲（<span class="tut-kbd">V</span> 切齐射）；步弓越阵曲射或按 <span class="tut-kbd">G</span> 登墙；车营佛郎机炮车轰重步并以车为城。</li>
+            <li><strong>调阵</strong>　快速行军、防御、攻击可对单阵或全军下令。</li>
+            <li><strong>点射</strong>　选弓阵或车营，点击「指定地面」再左键点地，每令射击一轮。</li>
             <li><strong>随时查阅</strong>：在第一关实战中按 <span class="tut-kbd">F1</span> 可随时呼出「兵种克制与协同图谱」与键位速查。</li>
           </ul>
 
@@ -908,7 +797,12 @@ export class TutorialController {
           ? '返回结业'
           : '重开六幕教学';
 
-    const countersTableHtml = `
+    const countersTableHtml = isTraining ? `
+      <div class="tut-counter-table">
+        ${TUTORIAL_STEPS.map(step => `<div class="tut-counter-row">
+          <div class="tut-cr-name">${step.tag}</div><div class="tut-cr-rule">${step.bodyHtml}</div>
+        </div>`).join('')}
+      </div>` : `
       <div class="tut-counter-table">
         ${COUNTER_MATRIX_ROWS.map(
           (row) => `
@@ -929,7 +823,7 @@ export class TutorialController {
       </div>
     `;
 
-    const groupsHtml = KEY_REF_GROUPS.map(
+    const groupsHtml = (isTraining ? TRAINING_ORDER_KEYS : KEY_REF_GROUPS).map(
       (grp) => `
       <div class="tut-ref-group">
         <div class="tut-ref-group-title">${grp.title}</div>
@@ -964,7 +858,7 @@ export class TutorialController {
         <div class="tutorial-head">
           <div class="tutorial-head-left">
             <span class="seal-badge filled">兵种克制与操作图谱</span>
-            <span class="seal-badge">${isTraining ? '演武六营操典' : '萨尔浒战局不中断速查'}</span>
+            <span class="seal-badge">${isTraining ? '千总十阵操典' : '萨尔浒战局不中断速查'}</span>
           </div>
           <div class="tutorial-head-actions">
             <button type="button" class="tut-link-btn" data-tut-action="close">关闭</button>
@@ -972,7 +866,7 @@ export class TutorialController {
         </div>
 
         <div class="tut-ref-tabs" role="tablist">
-          <button type="button" class="tut-ref-tab${this.refTab === 'counters' ? ' active' : ''}" data-tut-action="switch-ref-tab" data-ref-tab="counters">兵种克制总表</button>
+          <button type="button" class="tut-ref-tab${this.refTab === 'counters' ? ' active' : ''}" data-tut-action="switch-ref-tab" data-ref-tab="counters">${isTraining ? '六幕操典' : '兵种克制总表'}</button>
           <button type="button" class="tut-ref-tab${this.refTab === 'keys' ? ' active' : ''}" data-tut-action="switch-ref-tab" data-ref-tab="keys">键位速查表</button>
         </div>
 

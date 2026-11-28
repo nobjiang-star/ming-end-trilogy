@@ -39,6 +39,7 @@ export interface RtsInputCallbacks {
   onSkipFinale: () => void;
   onResize: () => void;
   onRenderDirty: () => void;
+  onHoverWorld?: (x: number, z: number) => void;
   onHoverSquad: (sq: SquadSnapshot | null, hasMingSelected: boolean) => void;
   onHoverFort?: (fortId: string | null, canGarrison: boolean) => void;
   onFormationPreview: (
@@ -354,6 +355,7 @@ export class RtsInputController {
           hoveredFortId = this.pickFortMeshAt(ev.clientX, ev.clientY);
           const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
           if (pt) {
+            this.cb.onHoverWorld?.(pt.x, pt.z);
             hovered = hasMingSel
               ? (this.findSquadNear(pt.x, pt.z, 'laterjin') ?? this.findSquadNear(pt.x, pt.z))
               : this.findSquadNear(pt.x, pt.z);

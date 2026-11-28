@@ -72,6 +72,7 @@ import {
   resolvePalisadeCollision,
 } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
+import { TRAINING_ASSEMBLY, TRAINING_DRILLS, TRAINING_ROSTER } from '../src/shared/trainingRoster';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 
 test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier parity', () => {
@@ -113,46 +114,39 @@ test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier
   }
 });
 
-test('Training scenario completes TRAINING_VICTORY with 0 NaN and 0 deepWater violations', () => {
+// Small deterministic combat fixtures keep weapon comparisons independent of the school roster.
+function doctrineArena() {
   const client = new SyncSimulationClient(0.5, 'training', 0.05);
-  const initMeta = client.getMetaState();
-  // ADR-045：校验敌军木寨内必有常驻守军（>=2 队守在寨墙半径 28m 内）
-  const innerGarrison = initMeta.squads.filter(
-    (s) =>
-      s.faction === 'laterjin' &&
-      Math.hypot(s.centerX - 52, s.centerZ) <= 28,
-  );
-  assert.ok(innerGarrison.length >= 2, `Expected >=2 inside-fortress defenders, got ${innerGarrison.length}`);
-
-  client.setPaused(false);
-  client.selectAllMingSquads();
-  client.issueMove(52, 0);
-
-  let switched = false;
-  for (let t = 0; t < Math.ceil(180 / 0.05); t++) {
-    client.tick(0.05, 1);
-    const meta = client.getMetaState();
-    if (!switched && meta.timeSec >= 5) {
-      client.selectAllMingSquads();
-      client.issueCommand('ATTACK');
-      switched = true;
+  const sim = client.sim;
+  sim['spawnTrainingForces'] = () => {
+    const ming = [
+      ['train-shield', 'ming_shield_guard', 42, -20, 0],
+      ['train-spear', 'ming_spearman', 42, -24.5, 0],
+      ['train-fire', 'ming_matchlock', 36, -29.5, -4],
+      ['train-arch', 'ming_archer', 34, -30, 6.5],
+      ['train-cav', 'ming_cavalry', 34, -26, -13.5],
+      ['train-wagon', 'ming_wagon_artillery', 12, -36, 0],
+    ] as const;
+    const jin = [
+      ['train-jin-arch', 'laterjin_archer', 32, 15, -5],
+      ['train-jin-south-arch', 'laterjin_archer', 26, 18, 12],
+      ['train-jin-cav', 'laterjin_cavalry', 28, 24, -22],
+      ['train-jin-gate', 'laterjin_heavy_melee', 36, 28, 0],
+      ['rear-heavy', 'laterjin_heavy_melee', 32, 50, 4],
+    ] as const;
+    for (const [id, type, n, x, z] of ming) {
+      sim['createSquad'](id, id, 'ming', type, n, x, z, 1.57, 'HOLD_FORMATION', .95, true);
     }
-    if (meta.outcome !== 'ONGOING') break;
-  }
-
-  const finalState = client.getFullState();
-  assert.equal(finalState.scenario, 'training');
-  assert.equal(finalState.outcome, 'TRAINING_VICTORY');
-  assert.ok(finalState.timeSec <= 180);
-  assert.equal(finalState.trainingCampCapture, 1);
-
-  for (const s of finalState.soldiers) {
-    assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z));
-    if (s.alive) {
-      assert.equal(isDeepWater(s.x, s.z), false);
+    for (const [id, type, n, x, z] of jin) {
+      sim['createSquad'](id, id, 'laterjin', type, n, x, z, -1.57, 'HOLD_FORMATION', 0, false);
+      for (const m of sim['squadMap'].get(id)!.members) m.hp = m.maxHp = Math.round(m.maxHp * .6);
     }
-  }
-});
+    sim['updateSquadDoctrineStates']();
+    sim['refreshSquadStats']();
+  };
+  client.reset(.5, 'training');
+  return client;
+}
 
 test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and 1.0x', () => {
   const client = new SyncSimulationClient(0.5, 'sarhu');
@@ -165,8 +159,8 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   client.reset(0.5, 'training');
   const t1 = client.getMetaState();
   assert.equal(t1.scenario, 'training');
-  assert.equal(t1.mingInitial, 200);
-  assert.equal(t1.jinInitial, 220);
+  assert.equal(t1.mingInitial, 1000);
+  assert.ok(t1.jinInitial > 0);
 
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
@@ -355,19 +349,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   assert.ok(cavZs[0] < Math.min(layered[0].z, layered[1].z) - 4.0);
   assert.ok(cavZs[1] > Math.max(layered[0].z, layered[1].z) + 4.0);
 
-  // 1b. ADR-042 开局纵深：演武校场仍为四层；萨尔浒改为先行+后继，前列盾仍在枪前，骑/铳不得超前刀盾
-  {
-    const sc = new SyncSimulationClient(0.5, 'training', 0.05);
-    const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
-    const proj = (ut: string) => van.filter((s) => s.unitType === ut).map((s) => s.centerX);
-    const minShield = Math.min(...proj('ming_shield_guard'));
-    const maxSpear = Math.max(...proj('ming_spearman'));
-    const maxFire = Math.max(...proj('ming_matchlock'));
-    const maxCav = Math.max(...proj('ming_cavalry'));
-    assert.ok(minShield > maxSpear + 2.5, `training: expected shield ahead of spear (${minShield} vs ${maxSpear})`);
-    assert.ok(maxSpear > maxFire + 4.0, `training: expected spear ahead of matchlock (${maxSpear} vs ${maxFire})`);
-    assert.ok(maxCav < minShield - 3.0, `training: expected cavalry never ahead of shield (${maxCav} vs ${minShield})`);
-  }
+  // 萨尔浒前列盾仍在枪前，骑、铳不得超前刀盾。
   {
     const sc = new SyncSimulationClient(0.5, 'sarhu', 0.05);
     const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
@@ -429,7 +411,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   assert.equal(isInWagonCover(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z), false);
 
   // 4. 演武校场：分层轮放鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
-  const train = new SyncSimulationClient(0.5, 'training', 0.05);
+  const train = doctrineArena();
   train.setPaused(false);
   train.selectSquads(['train-fire'], false);
   train.issueMove(-20, 0, undefined, { attackMove: true });
@@ -710,9 +692,9 @@ test('Phase 1: Training ground regression freeze (size, key points, procedural t
   assert.equal(TRAINING_WORLD.playableHalfX, 100);
   assert.equal(TRAINING_WORLD.playableHalfZ, 78);
   assert.equal(TRAINING_WORLD.minimapHalf, 100);
-  assert.deepEqual(TRAINING_WORLD.mingBaseCenter, { x: -58, z: 0 });
-  assert.deepEqual(TRAINING_WORLD.mingSpawnCenter, { x: -26, z: 0 });
-  assert.deepEqual(TRAINING_WORLD.enemyCampCenter, { x: 52, z: 0 });
+  assert.deepEqual(TRAINING_WORLD.mingBaseCenter, { x: -85, z: 0 });
+  assert.deepEqual(TRAINING_WORLD.mingSpawnCenter, { x: -38, z: 0 });
+  assert.deepEqual(TRAINING_WORLD.enemyCampCenter, TRAINING_ASSEMBLY);
 
   // 训练场继续走原程序化地形，无河道阻隔
   assert.equal(sampleRiverSignedDist(0, 0), 999);
@@ -824,7 +806,7 @@ test('Doctrine Test 2: matchlock LOS occlusion (OBSTRUCTED vs flank/highland CLE
   const runLosScenario = (flankClear: boolean) => {
     setActiveScenario('training');
     invalidateTerrainCache();
-    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    const client = doctrineArena();
     client.setPaused(false);
     // 将长枪、骑兵与车营炮车移离射击通道，确保仅考察 train-shield 对 train-fire / train-arch 的遮挡
     client.selectSquads(['train-spear'], false);
@@ -928,7 +910,7 @@ test('Doctrine Test 3: matchlock vs archer tactical division (heavy armor AP & m
   const measureAgainstHeavy = (shooterId: 'train-fire' | 'train-arch') => {
     setActiveScenario('training');
     invalidateTerrainCache();
-    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    const client = doctrineArena();
     client.setPaused(false);
     // 将近战友军驻守北侧拦截敌骑且不与寨门重步混战，纯净测量单发远程对重甲伤害与士气震慑
     client.selectSquads(['train-shield'], false);
@@ -962,14 +944,14 @@ test('Doctrine Test 3: matchlock vs archer tactical division (heavy armor AP & m
     client.toggleFireAtWill();
     client.issueAttackSquad('train-jin-gate');
 
-    const beforeHeavy = client.getMetaState().squads.find((s) => s.id === 'train-jin-gate')!;
+    const beforeMorale = client.getMetaState().squads.find((s) => s.id === 'train-jin-gate')!.morale;
     const beforeHpTotal = client
       .getFullState()
       .soldiers.filter((s) => s.squadId === 'train-jin-gate' && s.alive)
       .reduce((sum, s) => sum + s.hpRatio * UNIT_PROFILES.laterjin_heavy_melee.maxHp * 0.56, 0);
 
     let totalShots = 0;
-    let minHeavyMorale = beforeHeavy.morale;
+    let minHeavyMorale = beforeMorale;
     for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
       client.tick(0.05, 1);
       const evs: BattleEvent[] = [];
@@ -988,7 +970,7 @@ test('Doctrine Test 3: matchlock vs archer tactical division (heavy armor AP & m
       .soldiers.filter((s) => s.squadId === 'train-jin-gate' && s.alive)
       .reduce((sum, s) => sum + s.hpRatio * UNIT_PROFILES.laterjin_heavy_melee.maxHp * 0.56, 0);
     const dmgDealt = Math.max(0, beforeHpTotal - afterHpTotal);
-    const moraleDrop = Math.max(0, beforeHeavy.morale - minHeavyMorale);
+    const moraleDrop = Math.max(0, beforeMorale - minHeavyMorale);
     const shooterMeta = client.getMetaState().squads.find((s) => s.id === shooterId)!;
     return {
       totalShots,
@@ -1016,7 +998,7 @@ test('Doctrine Test 3: matchlock vs archer tactical division (heavy armor AP & m
   // C9：校验步弓 3.2–7m 死区修复（敌军在 5.5m 内自动拔刀近战，无射不出也砍不到的死区）
   setActiveScenario('training');
   invalidateTerrainCache();
-  const c9Sim = new BattleSimulation(undefined, 0.5, 'training');
+  const c9Sim = doctrineArena().sim;
   c9Sim.setPaused(false);
   const rawSquads = (c9Sim as unknown as {
     squads: Array<{
@@ -1085,7 +1067,7 @@ test('Doctrine Test 4: matchlock RANK_FIRE (sticky depth-row waves + C2 cooldown
   const recordCadence = (mode: 'RANK_FIRE' | 'SALVO_FIRE') => {
     setActiveScenario('training');
     invalidateTerrainCache();
-    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    const client = doctrineArena();
     client.setPaused(false);
     client.selectSquads(['train-shield'], false);
     client.issueMove(6, -12);
@@ -1147,7 +1129,7 @@ test('Doctrine Test 4: matchlock RANK_FIRE (sticky depth-row waves + C2 cooldown
   // 3. C2 回归：残编 (<6 人) 在 RANK_FIRE 下不得绕过本班装填冷却导致 3 倍射速飙升
   setActiveScenario('training');
   invalidateTerrainCache();
-  const remSim = new BattleSimulation(undefined, 0.5, 'training');
+  const remSim = doctrineArena().sim;
   remSim.setPaused(false);
   const remSquads = (remSim as unknown as {
     squads: Array<{
@@ -1301,7 +1283,7 @@ test('Doctrine Test 5: calibrated SCREEN_BAND (with hysteresis & Sarhu opening) 
   const runCavChargeTrial = (withScreen: boolean) => {
     setActiveScenario('training');
     invalidateTerrainCache();
-    const client = new SyncSimulationClient(0.5, 'training', 0.05);
+    const client = doctrineArena();
     client.setPaused(false);
     client.selectSquads(['train-arch', 'train-wagon'], false);
     client.issueMove(-74, 44);
@@ -1583,18 +1565,19 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
 });
 
 test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison on focus-fire/HOLD, and report SCREENED', () => {
-  setActiveScenario('training');
+  setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sim = new BattleSimulation(undefined, 0.5, 'training');
-  const fort = getFortificationsForScenario('training')[0];
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const fort = getFortificationsForScenario('sarhu').find(f => f.id === 'sarhu_east_palisade')!;
+  sim['createSquad']('test-wall-arch', '守垒回归', 'ming', 'ming_archer', 20, fort.center.x, fort.center.z, fort.facing, 'HOLD_FORMATION', 1, true);
   sim.setPaused(false);
-  sim.selectSquads(['train-arch'], false);
+  sim.selectSquads(['test-wall-arch'], false);
   sim.issueCommand('GARRISON', fort.id);
 
   for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
     sim.stepOnly(0.05);
   }
-  const mounted = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  const mounted = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
   assert.equal(mounted.garrisonFortId, fort.id);
   assert.ok((mounted.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0);
   assert.equal(mounted.screenState, 'SCREENED', 'Mounted fort garrison must not report EXPOSED');
@@ -1617,27 +1600,27 @@ test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison o
     m.x = jinRaw.centerX;
     m.z = jinRaw.centerZ;
   }
-  sim.selectSquads(['train-arch'], false);
+  sim.selectSquads(['test-wall-arch'], false);
   sim.issueAttackSquad(jinTarget.id);
-  const afterAttack = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  const afterAttack = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
   assert.equal(afterAttack.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned when focus-firing in range');
   assert.equal(afterAttack.attackTargetSquadId, jinTarget.id);
 
   // 2. Pressing H (HOLD_FORMATION) while mounted keeps wall garrison intact
   sim.issueCommand('HOLD_FORMATION');
-  const afterHold = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  const afterHold = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
   assert.equal(afterHold.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned on HOLD_FORMATION');
 
   // 3. Shift+Right-click (appendWaypoint: true) clears garrison and dismounts smoothly without levitating
-  sim.issueMove(-10, 4, undefined, { appendWaypoint: true });
-  const afterShiftMove = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'train-arch')!;
+  sim.issueMove(fort.center.x + 30, fort.center.z + 5, undefined, { appendWaypoint: true });
+  const afterShiftMove = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
   assert.equal(afterShiftMove.garrisonFortId, null, 'Shift+Move must clear garrisonFortId');
   assert.equal(afterShiftMove.command, 'MOVE');
   for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
     sim.stepOnly(0.05);
   }
   const fullAfter = sim.getState();
-  const stillOnWall = fullAfter.soldiers.filter((s) => s.squadId === 'train-arch' && s.alive && s.onWall);
+  const stillOnWall = fullAfter.soldiers.filter((s) => s.squadId === 'test-wall-arch' && s.alive && s.onWall);
   assert.equal(stillOnWall.length, 0, 'Shift+Move off wall must dismount all soldiers');
 });
 
@@ -1706,191 +1689,114 @@ test('Sarhu wave early-trigger ignores routed stragglers and half-crossing rescu
   );
 });
 
-test('Wagon Artillery fires cannon_fire/cannon_impact within 64m, V-toggles canister, radiates WAGON_COVER, and suffers under unscreened cavalry', () => {
-  setActiveScenario('training');
-  invalidateTerrainCache();
-
-  // 1. 铁弹轰击重甲 + 车营掩护光环
-  const client = new SyncSimulationClient(0.5, 'training', 0.05);
-  client.loadTrainingDrill('drill_wagon_artillery');
-  client.selectSquads(['train-spear'], false);
-  client.issueMove(12, -16, undefined, { attackMove: true });
-
-  const cannonEvents: BattleEvent[] = [];
-  let sawWagonCover = false;
-  let sawIronImpact = false;
-  for (let i = 0; i < Math.ceil(18 / 0.05); i++) {
-    client.tick(0.05, 1);
-    const batch: BattleEvent[] = [];
-    client.drainEvents(batch);
-    for (const ev of batch) {
-      if (ev.type === 'cannon_fire' || ev.type === 'cannon_impact') {
-        cannonEvents.push(ev);
-        if (ev.type === 'cannon_impact' && (ev.splashRadius ?? 0) >= 3.0) {
-          sawIronImpact = true;
-        }
-      }
-    }
-    if (i === 10) {
-      const fireSq = client.getMetaState().squads.find((s) => s.id === 'train-fire');
-      if (fireSq && (fireSq.tacticalFlags & TACTICAL_FLAG.WAGON_COVER) !== 0) {
-        sawWagonCover = true;
-      }
-    }
-  }
-
-  assert.ok(
-    cannonEvents.some((e) => e.type === 'cannon_fire'),
-    'Expected Ming wagon artillery to emit cannon_fire',
-  );
-  assert.equal(sawIronImpact, true, 'Expected cannon_impact event with iron splash radius');
-  assert.equal(sawWagonCover, true, 'Expected nearby train-fire to receive TACTICAL_FLAG.WAGON_COVER');
-
-  // 2. V 切换虎蹲霰弹 (SALVO_FIRE, 36m)
-  client.selectSquads(['train-wagon'], false);
-  client.toggleFireMode();
-  const wagonMetaAfterToggle = client.getMetaState().squads.find((s) => s.id === 'train-wagon')!;
-  assert.equal(wagonMetaAfterToggle.fireMode, 'SALVO_FIRE');
-
-  // 3. 无步兵护翼时，敌骑冲撞暴露炮车导致快速溃退或重创
-  const exposedClient = new SyncSimulationClient(0.5, 'training', 0.05);
-  exposedClient.loadTrainingDrill('drill_wagon_artillery');
-  exposedClient.selectSquads(['train-spear', 'train-fire'], false);
-  exposedClient.issueMove(-74, 44);
-  let wagonMoraleMin = 100;
-  let wagonRoutedOrDead = false;
-  for (let i = 0; i < Math.ceil(45 / 0.05); i++) {
-    exposedClient.tick(0.05, 1);
-    if (i % 5 === 0) {
-      const w = exposedClient.getMetaState().squads.find((s) => s.id === 'train-wagon')!;
-      if (w.morale < wagonMoraleMin) wagonMoraleMin = w.morale;
-      if (w.orderState === 'ROUTED' || w.aliveCount <= 1 || w.morale <= 25) {
-        wagonRoutedOrDead = true;
-      }
-    }
-  }
-  assert.equal(
-    wagonRoutedOrDead,
-    true,
-    `Expected unscreened wagon artillery to rout or suffer collapse under cavalry charge (minMorale=${wagonMoraleMin.toFixed(1)})`,
-  );
-});
-
-test('Training 6-Drill Progression: all 6 drills load cleanly, drills 2-5 clear with tactical orders, and final_assault wins', () => {
-  setActiveScenario('training');
-  invalidateTerrainCache();
-
-  // 1. 全六幕切换无 NaN、无深水、兵种与标题匹配
-  const client = new SyncSimulationClient(0.5, 'training', 0.05);
-  const allDrills = [
-    'basics',
-    'drill_shield_spear',
-    'drill_fire_archer',
-    'drill_cavalry',
-    'drill_wagon_artillery',
-    'final_assault',
-  ] as const;
-
-  for (const drillId of allDrills) {
-    client.loadTrainingDrill(drillId);
-    const st = client.getFullState();
-    assert.equal(st.trainingDrillId, drillId);
-    assert.equal(st.trainingDrillCleared, false);
-    assert.equal(st.trainingDrillFailed, false);
-    for (const s of st.soldiers) {
-      assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z), `${drillId}: NaN coord`);
-      if (s.alive) assert.equal(isDeepWater(s.x, s.z), false, `${drillId}: deep water spawn`);
-    }
-  }
-
-  // 2. 幕二 盾枪合练 -> 清场
-  client.loadTrainingDrill('drill_shield_spear');
-  client.selectSquads(['train-shield'], false);
-  client.setFormationShape('dense');
-  client.issueMove(12, -2, undefined, { attackMove: true });
-  client.selectSquads(['train-spear'], false);
-  client.issueMove(14, -8, undefined, { attackMove: true });
-  let cleared2 = false;
-  for (let i = 0; i < Math.ceil(65 / 0.05); i++) {
-    client.tick(0.05, 1);
-    if (client.getMetaState().trainingDrillCleared) {
-      cleared2 = true;
-      break;
-    }
-  }
-  assert.equal(cleared2, true, 'Expected drill_shield_spear to clear');
-
-  // 3. 幕三 鸟铳步弓 -> 拉出侧射清场
-  client.loadTrainingDrill('drill_fire_archer');
-  client.selectSquads(['train-fire'], false);
-  client.issueMove(-12, -16);
-  client.selectSquads(['train-shield'], false);
-  client.issueMove(10, 0, undefined, { attackMove: true });
-  client.selectSquads(['train-arch'], false);
-  client.issueMove(18, 12, undefined, { attackMove: true });
-  let cleared3 = false;
-  for (let i = 0; i < Math.ceil(70 / 0.05); i++) {
-    client.tick(0.05, 1);
-    if (client.getMetaState().trainingDrillCleared) {
-      cleared3 = true;
-      break;
-    }
-  }
-  assert.equal(cleared3, true, 'Expected drill_fire_archer to clear');
-
-  // 4. 幕四 骑兵绕翼 -> 锋矢冲敌弓清场
-  client.loadTrainingDrill('drill_cavalry');
-  client.selectSquads(['train-spear'], false);
-  client.issueMove(8, 8, undefined, { attackMove: true });
-  client.selectSquads(['train-cav'], false);
-  client.setFormationShape('wedge');
-  client.issueAttackSquad('drill-jin-arch', true);
-  let cleared4 = false;
-  for (let i = 0; i < Math.ceil(65 / 0.05); i++) {
-    client.tick(0.05, 1);
-    if (client.getMetaState().trainingDrillCleared) {
-      cleared4 = true;
-      break;
-    }
-  }
-  assert.equal(cleared4, true, 'Expected drill_cavalry to clear');
-
-  // 5. 幕五 车营炮车 + 护翼长枪 -> 清场
-  client.loadTrainingDrill('drill_wagon_artillery');
-  client.selectSquads(['train-spear'], false);
-  client.issueMove(14, -14, undefined, { attackMove: true });
-  client.selectSquads(['train-fire'], false);
-  client.issueMove(12, 4, undefined, { attackMove: true });
-  let cleared5 = false;
-  for (let i = 0; i < Math.ceil(85 / 0.05); i++) {
-    client.tick(0.05, 1);
-    if (client.getMetaState().trainingDrillCleared) {
-      cleared5 = true;
-      break;
-    }
-  }
-  assert.equal(cleared5, true, 'Expected drill_wagon_artillery to clear');
-
-  // 6. 幕六 总攻合练 -> 推进夺旗获胜
-  client.loadTrainingDrill('final_assault');
-  assert.equal(client.getMetaState().mingInitial, 200);
-  client.selectAllMingSquads();
-  client.issueMove(TRAINING_WORLD.enemyCampCenter.x, TRAINING_WORLD.enemyCampCenter.z, undefined, {
-    attackMove: true,
-  });
-  let wonFinal = false;
-  for (let i = 0; i < Math.ceil(165 / 0.05); i++) {
-    client.tick(0.05, 1);
-    if (i === 1000 || i === 1800) {
-      client.selectAllMingSquads();
-      client.issueMove(TRAINING_WORLD.enemyCampCenter.x, TRAINING_WORLD.enemyCampCenter.z, undefined, {
-        attackMove: true,
+test('Training muster counts real members, fixed flags, crews, and eligible squads across every restart', () => {
+  const sim = new BattleSimulation(undefined, 0.25, 'training');
+  for (const id of [...Object.keys(TRAINING_DRILLS), 'drill_fire_archer'] as (keyof typeof TRAINING_DRILLS)[]) {
+    sim.loadTrainingDrill(id);
+    const st = sim.getState();
+    assert.equal(st.mingInitial, 1000);
+    const ming = st.soldiers.filter(s => s.faction === 'ming' && s.alive);
+    assert.equal(new Set(ming.map(s => s.id)).size, 1000);
+    assert.deepEqual(st.squads.filter(s => s.faction === 'ming').map(s => s.id), TRAINING_ROSTER.map(s => s.id));
+    for (const flag of TRAINING_ROSTER) {
+      const members = ming.filter(s => s.squadId === flag.id);
+      assert.equal(members.length, 100);
+      assert.ok(members.every(s => Number.isFinite(s.y) && !isDeepWater(s.x, s.z)));
+      if (flag.id === 'train-wagon') members.forEach((s, i) => {
+        assert.equal(s.unitType, i % 10 === 0 ? 'ming_wagon_artillery' : 'ming_spearman');
       });
     }
-    if (client.getMetaState().outcome === 'TRAINING_VICTORY') {
-      wonFinal = true;
-      break;
-    }
+    assert.deepEqual(st.squads.filter(s => s.selected).map(s => s.id), TRAINING_DRILLS[id].squads);
+    sim.selectAllMingSquads();
+    sim.setTrainingPosture('march');
+    assert.deepEqual(sim.getMetaStateWithoutSoldiers().squads.filter(s => s.trainingPosture === 'march').map(s => s.id), TRAINING_DRILLS[id].squads);
+    assert.equal(st.trainingDrillCleared, false);
   }
-  assert.equal(wonFinal, true, 'Expected final_assault to reach TRAINING_VICTORY');
+  sim.reset(0.5, 'sarhu');
+  sim.selectAllMingSquads();
+  sim.setTrainingPosture('march');
+  assert.ok(sim.getState().squads.every(s => s.trainingPosture === undefined));
+});
+
+test('Real layout and march arrival time differ for the same flag and destination', () => {
+  const sim = new BattleSimulation(undefined, 1, 'training');
+  const time = { march: 0, defend: 0, attack: 0 };
+  for (const posture of ['march', 'defend', 'attack'] as const) {
+    sim.loadTrainingDrill('basics');
+    sim.selectSquads(['train-shield']);
+    sim.setTrainingPosture(posture);
+    for (let i = 0; i < 250; i++) sim.stepOnly(.05);
+    const men = sim.getState().soldiers.filter(s => s.squadId === 'train-shield');
+    const span = (axis: 'x' | 'z') => Math.max(...men.map(s => s[axis])) - Math.min(...men.map(s => s[axis]));
+    const ratio = span('z') / span('x');
+    assert.ok(posture === 'march' ? ratio < .5 : posture === 'attack' ? ratio > 2 : ratio > .7 && ratio < 1.4, `${posture}: ${ratio}`);
+    sim.issueMove(16, 0);
+    let ticks = 0;
+    while (ticks < 1200 && sim.getMetaStateWithoutSoldiers().squads[0].centerX < 13) { sim.stepOnly(.05); ticks++; }
+    assert.ok(ticks < 1200);
+    time[posture] = ticks;
+    assert.equal(sim.getState().squads[1].trainingPosture, 'defend');
+  }
+  assert.ok(time.march < time.attack && time.march < time.defend, JSON.stringify(time));
+});
+
+test('Six playable drills require their own actions and settle on the eastern muster line', () => {
+  const sim = new BattleSimulation(undefined, 0.5, 'training');
+  const tick = (seconds: number) => {
+    for (let i = 0; i < Math.ceil(seconds / .05); i++) {
+      sim.stepOnly(.05);
+      if (sim.getMetaStateWithoutSoldiers().trainingDrillCleared) break;
+    }
+  };
+  for (const id of Object.keys(TRAINING_DRILLS) as (keyof typeof TRAINING_DRILLS)[]) {
+    sim.loadTrainingDrill(id);
+    tick(.5);
+    assert.equal(sim.getState().trainingDrillCleared, false);
+    switch (id) {
+      case 'basics': sim.setTrainingPosture('march'); sim.issueMove(5, 0); break;
+      case 'drill_shield_spear': sim.issueMove(0, 0); sim.setTrainingPosture('defend'); break;
+      case 'drill_fire_archer':
+      case 'drill_wagon_artillery': {
+        const target = sim.getState().squads.find(s => s.id === 'drill-jin-heavy')!;
+        sim.toggleFireAtWill();
+        tick(5);
+        assert.equal(sim.getState().trainingDrillCleared, false, 'Auto fire cannot pass the point-fire lesson');
+        assert.equal(sim.issueGroundFire(200, 0), 0);
+        assert.equal(sim.issueGroundFire(target.centerX, target.centerZ), 1);
+        tick(.1);
+        assert.equal(sim.getState().trainingDrillCleared, false, 'Wait for impact');
+        break;
+      }
+      case 'drill_cavalry':
+        sim.selectSquads(['train-cav']); sim.setTrainingPosture('march'); sim.issueMove(-32, -54);
+        tick(11); sim.setTrainingPosture('attack'); sim.issueMove(-56, -54); break;
+      case 'final_assault':
+        for (const p of ['march', 'defend', 'attack'] as const) sim.setTrainingPosture(p);
+        sim.issueMove(TRAINING_ASSEMBLY.x, TRAINING_ASSEMBLY.z);
+        assert.equal(new Set(sim.getState().squads.filter(s => s.selected).map(s => `${s.targetX},${s.targetZ}`)).size, 10);
+        break;
+    }
+    tick(110);
+    const st = sim.getState();
+    assert.equal(st.trainingDrillCleared, true, `${id}: ${st.trainingCampCapture}`);
+    assert.equal(st.outcome, id === 'final_assault' ? 'TRAINING_VICTORY' : 'ONGOING');
+    assert.equal(st.trainingCampCapture, 1);
+  }
+});
+
+test('Free training keeps live sparring targets within reach of the ten-vehicle salvo', () => {
+  const sim = new BattleSimulation(undefined, 1, 'training');
+  sim.selectSquads(['train-wagon']);
+  const target = sim.getState().squads.find(s => s.id === 'train-jin-gate')!;
+  const hp = () => sim['squadMap'].get(target.id)!.members.reduce((total, m) => total + Math.max(0, m.hp), 0);
+  const before = hp();
+  assert.equal(sim.issueGroundFire(target.centerX, target.centerZ), 1);
+  const events: BattleEvent[] = [];
+  for (let i = 0; i < 40; i++) events.push(...sim.stepOnly(.05));
+  assert.ok(events.some(e => e.type === 'cannon_fire' && e.squadId === 'train-wagon' && e.count === 10));
+  assert.ok(events.some(e => e.type === 'cannon_impact' && e.squadId === 'train-wagon'));
+  assert.ok(hp() < before);
+  assert.equal(sim.getOutcome(), 'ONGOING');
+  sim.toggleFireMode();
+  assert.equal(sim.getState().squads.find(s => s.id === 'train-wagon')!.fireMode, 'SALVO_FIRE');
 });

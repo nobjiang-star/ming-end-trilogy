@@ -32,6 +32,7 @@ import {
 } from './engine/simClient';
 import {
   WORLD,
+  TRAINING_WORLD,
   sampleTerrainHeight,
   type BattleEvent,
   type FormationShape,
@@ -50,6 +51,8 @@ import {
   selectBestFriendlyFortForGarrison,
   type FortificationRuntimeState,
 } from './shared/fortifications';
+import type { CannonImpactFeedback } from './sim/simulation';
+import { getGroundFireRange } from './sim/combatTuning';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
 import {
@@ -200,6 +203,7 @@ class SarhuBattleApp {
   private inspectedEnemySquadId: string | null = null;
   private readonly customControlGroups = new Map<number, string[]>();
   private attackMoveMode = false;
+  private groundFireMode = false;
   private lockFormationMode = false;
   private worldBannersHidden = false;
   private finaleCinematicTimer = 0;
@@ -403,6 +407,23 @@ class SarhuBattleApp {
         if (hadSel) {
           this.tutorial.notifyAction('formation_shape');
         }
+        this.refreshHudNow();
+      },
+      onTrainingPosture: (posture) => {
+        if (this.scenario !== 'training' || this.briefingOpen || !this.hasSelectedMingSquad()) return;
+        this.setAttackMoveMode(false);
+        this.simClient.setTrainingPosture(posture);
+        this.sound.playFormationSwitch(posture === 'defend' ? 'dense' : 'line');
+        this.tutorial.notifyAction('training_posture');
+        this.refreshHudNow();
+      },
+      onToggleGroundFire: () => {
+        if (this.scenario !== 'training' || this.briefingOpen) return;
+        const enable = !this.groundFireMode;
+        this.setAttackMoveMode(false);
+        this.groundFireMode = enable;
+        this.canvas.classList.toggle('cursor-ground-fire', enable);
+        if (enable) this.hud.showToast('左键点地齐射一轮，右键或 Esc 取消', 'info');
         this.refreshHudNow();
       },
       onToggleFireAtWill: () => {
@@ -616,7 +637,7 @@ class SarhuBattleApp {
       getRenderBuffer: () => this.simClient.getRenderBuffer(),
       isBriefingOpen: () => this.briefingOpen,
       isFinaleActive: () => this.finaleCinematicTimer > 0,
-      isAttackMoveMode: () => this.attackMoveMode,
+      isAttackMoveMode: () => this.attackMoveMode || this.groundFireMode,
       findSquadAt: (wx, wz, faction) => this.simClient.findSquadAt(wx, wz, faction),
       getFortHitTargets: () => this.fortVisuals.hitTargets,
       findFortAt: (wx, wz, extraRadius = 3.5) =>
@@ -632,6 +653,9 @@ class SarhuBattleApp {
       onResize: () => this.cameraCtrl.handleResize(this.renderer, this.tier, this.dprScale),
       onRenderDirty: () => {
         this.renderDirty = true;
+      },
+      onHoverWorld: (x, z) => {
+        if (this.groundFireMode) this.canvas.classList.toggle('ground-fire-unavailable', !this.groundFireSquadsAt(x, z).length);
       },
       onHoverSquad: (hovered, hasMingSel) => {
         this.hoveredSquadId = hovered ? hovered.id : null;
@@ -782,6 +806,10 @@ class SarhuBattleApp {
         this.refreshHudNow();
       },
       onAttackMoveOrder: (pt) => {
+        if (this.groundFireMode) {
+          this.orderGroundFire(pt.x, pt.z);
+          return;
+        }
         this.setAttackMoveMode(false);
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
@@ -1039,12 +1067,44 @@ class SarhuBattleApp {
   }
 
   private setAttackMoveMode(active: boolean): void {
+    this.groundFireMode = false;
+    this.canvas.classList.remove('cursor-ground-fire', 'ground-fire-unavailable');
     this.attackMoveMode = active;
     this.canvas.classList.toggle('cursor-attack-move', active);
     this.refreshHudNow();
   }
 
+  private groundFireSquadsAt(x: number, z: number): SquadSnapshot[] {
+    if (Math.abs(x) > TRAINING_WORLD.playableHalfX || Math.abs(z) > TRAINING_WORLD.playableHalfZ) return [];
+    return this.simClient.getMetaState().squads.filter(s => {
+      if (!s.selected || !s.isVanguardPlayer || !s.aliveCount || s.evacuated || s.orderState === 'ROUTED') return false;
+      const range = getGroundFireRange(s.unitType, s.fireMode);
+      if (!range || (s.unitType === 'ming_archer' && s.quiverRatio <= 0)) return false;
+      const distance = Math.hypot(x - s.centerX, z - s.centerZ);
+      return distance >= range.min && distance <= range.max;
+    });
+  }
+
+  private orderGroundFire(x: number, z: number): void {
+    const eligible = this.groundFireSquadsAt(x, z);
+    if (!eligible.length) {
+      this.sound.playCommandReject();
+      this.vfx.spawnCommandPulse(x, z, 'blocked');
+      this.hud.showToast('所选弓手或炮车无法射及此点，请重新指定地面', 'warn');
+      return;
+    }
+    this.simClient.issueGroundFire(x, z);
+    this.vfx.spawnCommandPulse(x, z, 'attack');
+    this.hud.showToast(`地面射击令已发给 ${eligible.length} 阵`, 'good');
+    this.tutorial.notifyAction('ground_fire');
+    this.setAttackMoveMode(false);
+  }
+
   private toggleAttackMoveMode(): void {
+    if (this.groundFireMode) {
+      this.setAttackMoveMode(false);
+      return;
+    }
     if (!this.hasSelectedMingSquad()) {
       this.sound.playCommandReject();
       this.hud.showToast('请先选中我军方阵再启用推进接敌', 'warn');
@@ -1076,6 +1136,10 @@ class SarhuBattleApp {
 
   private handleEscape(): void {
     this.hud.closeSettingsPopover();
+    if (this.groundFireMode) {
+      this.setAttackMoveMode(false);
+      return;
+    }
     if (this.hud.isConfirmOpen()) {
       this.hud.closeConfirmModal();
       return;
@@ -2041,6 +2105,14 @@ class SarhuBattleApp {
 
     if (!state.paused && events.length > 0) {
       for (const ev of events) {
+        if (state.scenario === 'training' && ev.type === 'cannon_impact') {
+          const impact = ev as CannonImpactFeedback;
+          if (impact.groundFire) {
+            this.hud.showToast(impact.hitCount
+              ? `炮击命中 ${impact.hitCount} 人，扣血 ${Math.round(impact.damageDealt)}`
+              : '炮弹已落在指定地面', impact.hitCount ? 'good' : 'info');
+          }
+        }
         if (
           ev.type === 'matchlock_volley' ||
           ev.type === 'cavalry_charge' ||
@@ -2107,6 +2179,7 @@ class SarhuBattleApp {
         hoveredFortId: this.hoverFortId,
         selectedFortId: this.selectedFortId,
         attackMoveMode: this.attackMoveMode,
+        groundFireMode: this.groundFireMode,
         lockFormationMode: this.lockFormationMode,
         worldBannersHidden: this.worldBannersHidden,
       },
@@ -2164,6 +2237,7 @@ class SarhuBattleApp {
         hoveredFortId: this.hoverFortId,
         selectedFortId: this.selectedFortId,
         attackMoveMode: this.attackMoveMode,
+        groundFireMode: this.groundFireMode,
         lockFormationMode: this.lockFormationMode,
         worldBannersHidden: this.worldBannersHidden,
       },

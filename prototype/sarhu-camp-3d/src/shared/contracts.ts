@@ -7,6 +7,7 @@
  *  - 严格区分【史实】/【推论】/【合理复原】/【玩法改编】；
  *  - 辽东边军使用「车营、步营、骑营」，严禁京师三大营、乌真超哈、清中后期发式与重装马铠，且不设重型西洋火炮。
  */
+import { TRAINING_ASSEMBLY, type TrainingPosture } from './trainingRoster';
 import {
   CAVALRY_MAX_SLOPE_DEG,
   CLIFF_ROCK_SLOPE,
@@ -213,6 +214,7 @@ export const TACTICAL_FLAG = {
 export const TACTICAL_FLAGS = TACTICAL_FLAG;
 
 export interface SquadSnapshot {
+  trainingPosture?: TrainingPosture;
   id: string;
   name: string;
   faction: Faction;
@@ -338,7 +340,7 @@ export interface BattleEvent {
 
 export interface SimulationState {
   scenario: ScenarioId;
-  trainingCampCapture: number; // 0..1 训练场东侧木寨占领进度
+  trainingCampCapture: number; // 0..1 训练场东侧会操集结进度
   trainingDrillId?: TrainingDrillId | null;
   trainingDrillCleared?: boolean;
   trainingDrillFailed?: boolean;
@@ -407,24 +409,18 @@ export function isOnVanguardApproach(x: number, z: number): boolean {
 }
 
 /**
- * 独立新手训练场「辽东演武校场 · 攻寨教学」（与萨尔浒大战场完全隔离）
+ * 独立新手训练场「辽东演武校场 · 千总会操」（与萨尔浒大战场完全隔离）
  */
 export const TRAINING_WORLD = {
   playableHalfX: 100,
   playableHalfZ: 78,
   minimapHalf: 100,
-  mingBaseCenter: { x: -58, z: 0 },
-  mingSpawnCenter: { x: -26, z: 0 },
-  enemyCampCenter: { x: 52, z: 0 },
+  mingBaseCenter: { x: -85, z: 0 },
+  mingSpawnCenter: { x: -38, z: 0 },
+  enemyCampCenter: TRAINING_ASSEMBLY,
   enemyCampRadius: 28,
   captureRadius: 24,
-  // 四面合围木寨壁（ADR-045）：宽阔西正门(±2.80, ~18.7m)、南北侧门(±1.57±0.18)与东后门(±0.22)
-  enemyCampPalisadeArcs: [
-    { startAngle: -2.80, endAngle: -1.75, radius: 28 },
-    { startAngle: -1.39, endAngle: -0.22, radius: 28 },
-    { startAngle: 0.22, endAngle: 1.39, radius: 28 },
-    { startAngle: 1.75, endAngle: 2.80, radius: 28 },
-  ],
+  enemyCampPalisadeArcs: [] as readonly { startAngle: number; endAngle: number; radius: number }[],
   drillRoad: [
     { x: -56, z: 0 },
     { x: -16, z: 0 },

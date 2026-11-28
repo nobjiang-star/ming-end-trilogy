@@ -137,8 +137,8 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
   },
   training: {
     id: 'training',
-    title: '辽东校场 · 新军演武',
-    squadRailTitle: '演武六营',
+    title: '辽东校场 · 千总会操',
+    squadRailTitle: '千总十阵',
     minimapHalfSpan: TRAINING_WORLD.minimapHalf,
     cameraBounds: { maxX: 92, maxZ: 70 },
     cameraLimits: {
@@ -153,17 +153,17 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       shadowDistMul: 0.85,
     },
     defaultCamera: {
-      x: TRAINING_WORLD.mingSpawnCenter.x + 2,
+      x: TRAINING_WORLD.mingSpawnCenter.x,
       z: 0,
-      dist: 72,
-      yaw: -1.32,
-      pitch: 0.56,
+      dist: 155,
+      yaw: -Math.PI / 2,
+      pitch: 0.82,
     },
     focusBookmarks: {
       vanguard: {
         x: TRAINING_WORLD.mingSpawnCenter.x,
         z: TRAINING_WORLD.mingSpawnCenter.z,
-        dist: 64,
+        dist: 155,
       },
       fords: {
         x: TRAINING_WORLD.enemyCampCenter.x,
@@ -188,15 +188,15 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       {
         id: 'train_army',
         label: '我军',
-        title: '定位演武六营方阵',
+        title: '定位千总十阵方阵',
         x: TRAINING_WORLD.mingSpawnCenter.x,
         z: TRAINING_WORLD.mingSpawnCenter.z,
-        dist: 64,
+        dist: 155,
       },
       {
         id: 'train_camp',
-        label: '敌寨',
-        title: '定位东侧敌军木寨',
+        label: '界旗',
+        title: '定位东侧露天会操界旗',
         x: TRAINING_WORLD.enemyCampCenter.x,
         z: TRAINING_WORLD.enemyCampCenter.z,
         dist: 66,

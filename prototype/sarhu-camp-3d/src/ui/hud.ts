@@ -41,6 +41,8 @@ export interface HudCallbacks {
   onToggleFireAtWill: () => void;
   onToggleFireMode: () => void;
   onToggleAttackMoveMode: () => void;
+  onToggleGroundFire: () => void;
+  onTrainingPosture: (posture: 'march' | 'defend' | 'attack') => void;
   onToggleLockFormation: () => void;
   onToggleWorldBanners: () => void;
   onTogglePause: () => void;
@@ -75,6 +77,7 @@ export interface HudPerfInfo {
   hoveredFortId?: string | null;
   selectedFortId?: string | null;
   attackMoveMode?: boolean;
+  groundFireMode?: boolean;
   lockFormationMode?: boolean;
   worldBannersHidden?: boolean;
 }
@@ -138,7 +141,7 @@ type HudSimulationState = Omit<SimulationState, 'soldiers'>;
 
 function getStageLabel(state: HudSimulationState): string {
   if (state.scenario === 'training') {
-    return '辽东校场·攻寨';
+    return '千总校场·会操';
   }
   if (state.battleStage === 4 && state.nightTorchIntensity > 0.15) {
     return '爆发点三(下)·明兵举火';
@@ -517,6 +520,10 @@ export class HudController {
 
       <nav class="hud-command-dock" aria-label="战术指令与阵法栏">
         <div class="formation-strip">
+          <button type="button" class="shape-btn" data-posture="march" title="收拢队列，加快行军">快速行军</button>
+          <button type="button" class="shape-btn" data-posture="defend" title="收紧方阵，原地守阵">防御</button>
+          <button type="button" class="shape-btn" data-posture="attack" title="展开攻击阵形">攻击</button>
+          <button type="button" class="shape-btn" data-action="ground-fire" title="选中弓手或炮车，左键点地射击一轮。Esc 取消">指定地面</button>
           <button type="button" class="shape-btn active" data-shape="line" title="一字横阵：明军标准作战正阵，利火绳鸟铳展开射界与长枪正面列阵 [Z 轮换]">横阵(Z)</button>
           <button type="button" class="shape-btn" data-shape="dense" title="密阵（厚阵）：收紧列距，长枪拒马+35%、圆牌叠盾抗箭并强化前排掩护；但移速降，无盾长枪与火铳易遭箭雨且火铳装填略慢">密阵</button>
           <button type="button" class="shape-btn" data-shape="loose" title="散阵（疏队）：疏散队形大幅减轻八旗箭雨(-32%)且移速+12%；但抗冲击与长枪拒马大减，忌正面迎撞骑兵或巴牙喇">散阵</button>
@@ -634,12 +641,12 @@ export class HudController {
                 <span class="seal-badge ink">新手训练营</span>
                 <span class="seal-badge filled" data-el="training-rec-badge">首次推荐</span>
               </div>
-              <h3 class="mode-card-title">辽东演武校场 · 六幕克制与车营教学</h3>
-              <div class="mode-card-meta">演武六营（122 人/车，含车营佛郎机炮车）vs 假想敌 · 约 3–5 分钟</div>
+              <h3 class="mode-card-title">千总演武校场 · 十阵会操</h3>
+              <div class="mode-card-meta">千总领十阵 · 每阵一位把总，编额百人【玩法改编】</div>
               <ul class="briefing-points mode-card-points">
-                <li><strong>分幕克制实战</strong>：盾抗箭、枪拒骑、鸟铳破重甲、步弓越阵登墙、战骑绕翼、<strong>车营炮车</strong>轰阵护翼。</li>
+                <li><strong>分幕克制实战</strong>：点齐十阵，切换快速行军、防御、攻击，带队到东侧界旗会操。</li>
                 <li><strong>明军车营·佛郎机炮车</strong>：64m 铁弹破甲溅射、V 键切 36m 虎蹲霰弹，驻阵庇护 11.5m 内步兵。</li>
-                <li><strong>即时克制提示</strong>：悬停敌军旗牌显克制/劣势，F1 随时查看兵种克制总表并可直赴萨尔浒。</li>
+                <li><strong>编制出处</strong>：《练兵实纪》载千总、把总等职，各部辖额有别。校场取十阵百人，方便点兵与换阵。</li>
               </ul>
               <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">进入新手训练营</button>
             </section>
@@ -886,7 +893,7 @@ export class HudController {
       ctx.fillStyle = 'rgba(157, 43, 34, 0.85)';
       ctx.fillRect(baseP.x - 5, baseP.y - 6, 10, 12);
 
-      // 东侧敌军木寨木栅与占领圈
+      // 东侧会操界旗木栅与占领圈
       const campP = worldToMinimapPx(
         TRAINING_WORLD.enemyCampCenter.x,
         TRAINING_WORLD.enemyCampCenter.z,
@@ -900,13 +907,6 @@ export class HudController {
       ctx.fill();
       ctx.strokeStyle = '#5a3f28';
       ctx.lineWidth = 2.2;
-      for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
-        const rPx = (arc.radius / span) * size;
-        ctx.beginPath();
-        ctx.arc(campP.x, campP.y, rPx, arc.startAngle, arc.endAngle);
-        ctx.stroke();
-      }
-
       // 南北靶架小标
       ctx.fillStyle = 'rgba(130, 96, 52, 0.75)';
       for (const sz of [-32, 32]) {
@@ -918,7 +918,7 @@ export class HudController {
       ctx.fillStyle = 'rgba(44, 34, 24, 0.92)';
       ctx.fillText('点将台', Math.max(4, baseP.x - 15), baseP.y - 11);
       ctx.fillText('演武驰道', size * 0.42, size * 0.46);
-      ctx.fillText('敌军木寨', Math.min(size - 44, campP.x - 20), campP.y - capR - 6);
+      ctx.fillText('会操旗', Math.min(size - 44, campP.x - 20), campP.y - capR - 6);
       ctx.restore();
       return base;
     }
@@ -1087,6 +1087,10 @@ export class HudController {
       });
     });
 
+    for (const posture of ['march', 'defend', 'attack'] as const) {
+      this.q(`[data-posture="${posture}"]`).addEventListener('click', () => this.callbacks.onTrainingPosture(posture));
+    }
+    this.q('[data-action="ground-fire"]').addEventListener('click', () => this.callbacks.onToggleGroundFire());
     this.elFireModeBtn.addEventListener('click', () => {
       this.callbacks.onToggleFireMode();
     });
@@ -1288,19 +1292,22 @@ export class HudController {
     const cfg = getScenarioConfig(scenario);
     const isTraining = scenario === 'training';
     this.root.dataset.scenario = scenario;
+    this.q('.control-hint-bar').textContent = isTraining
+      ? '1–0 点阵 · Ctrl+A 全选 · 右键行军 · 弓炮选「指定地面」后左键点射 · Esc 取消'
+      : '左键点兵/框选 · 右键营垒/G登墙守垒 · 右键空地行军/拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停';
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
 
     this.elTopbarTitle.textContent = cfg.title;
     this.elTopbarBadge.textContent = isTraining ? '新手训练场' : '玩法改编';
     this.elMingLabel.textContent = isTraining ? '我军' : '先锋';
     this.elHalfItem.classList.toggle('hidden', isTraining);
-    this.elJinLabel.textContent = isTraining ? '守军' : '八旗';
+    this.elJinLabel.textContent = isTraining ? '靶队' : '八旗';
 
     this.elFocusVanguardBtn.textContent = isTraining ? '我军F' : '先锋F';
     this.elFocusVanguardBtn.title = isTraining ? '定位西侧我军方阵 [F]' : '定位东半岛先锋 [F]';
-    this.elFocusFordsBtn.textContent = isTraining ? '敌寨' : '河口';
+    this.elFocusFordsBtn.textContent = isTraining ? '会操旗' : '河口';
     this.elFocusFordsBtn.title = isTraining
-      ? '定位东侧敌军木寨 [Alt+G]'
+      ? '定位东侧会操界旗 [Alt+G]'
       : '定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]';
     this.elFocusCampBtn.classList.toggle('hidden', isTraining);
     this.elEnterBattleBtn.classList.toggle('hidden', !cfg.showEnterBattleBtn);
@@ -1314,7 +1321,7 @@ export class HudController {
     this.renderMinimapLandmarks(cfg.minimapLandmarks);
     this.elLegendMingLabel.textContent = isTraining ? '我军' : '先锋';
     this.elLegendAlly.classList.toggle('hidden', isTraining);
-    this.elLegendJinLabel.textContent = isTraining ? '守军' : '八旗';
+    this.elLegendJinLabel.textContent = isTraining ? '靶队' : '八旗';
     this.elLegendPathLabel.textContent = isTraining ? '驰道' : '浅滩/退路';
 
     const withdrawSub = this.cmdButtons.WITHDRAW.querySelector('.cmd-subkey');
@@ -1407,7 +1414,7 @@ export class HudController {
     const selSig = selectedSquads
       .map(
         (s) =>
-          `${s.id}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.fireMode ?? ''}:${s.losState ?? ''}:${s.screenState ?? ''}:${s.orderState}:${s.aliveCount}:${s.tacticalFlags}:${Math.round(s.fatigue * 20)}:${Math.round(s.quiverRatio * 20)}:${Math.round(s.volleyReady * 20)}:${s.attackTargetSquadId ?? ''}`,
+          `${s.id}:${s.trainingPosture ?? ''}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.fireMode ?? ''}:${s.losState ?? ''}:${s.screenState ?? ''}:${s.orderState}:${s.aliveCount}:${s.tacticalFlags}:${Math.round(s.fatigue * 20)}:${Math.round(s.quiverRatio * 20)}:${Math.round(s.volleyReady * 20)}:${s.attackTargetSquadId ?? ''}`,
       )
       .join('|');
     const objSig = state.objectives
@@ -1648,7 +1655,7 @@ export class HudController {
         const lore = UNIT_LORE_LABELS[sq.unitType] ?? { shortName: '步营弓手' };
         el.innerHTML = `
           <div class="wb-top">
-            <span class="wb-name"><span class="wb-dot"></span>${lore.shortName}</span>
+            <span class="wb-name"><span class="wb-dot"></span>${state.scenario === 'training' && role === 'ming' ? sq.name.replace('把总 · ', ' · ') : lore.shortName}</span>
             <span class="wb-count"></span>
           </div>
           <div class="wb-bars">
@@ -2028,7 +2035,7 @@ export class HudController {
   private updateSquadRail(playerSquads: SquadSnapshot[], scenario: ScenarioId = 'sarhu'): void {
     this.elRailTitle.textContent =
       scenario === 'training'
-        ? `演武 ${playerSquads.length} 营`
+        ? `千总 · ${playerSquads.length} 阵`
         : `先锋 ${playerSquads.length} 营`;
     playerSquads.forEach((sq, idx) => {
       let btn = this.squadCardEls.get(sq.id);
@@ -2075,14 +2082,16 @@ export class HudController {
       const pillEl = btn.querySelector('.order-pill') as HTMLElement;
 
       // 保持自然序号 1..N，并在 tooltip 标明第 10 营对应快捷键 0
-      nameEl.textContent = `${idx + 1}. ${lore.shortName}`;
+      nameEl.textContent = scenario === 'training' ? sq.name.replace('把总 · ', ' · ') : `${idx + 1}. ${lore.shortName}`;
       btn.title =
         idx < 9
           ? `${sq.name} · 快捷键 ${idx + 1}（双击定焦）· 双击卡片全选同类`
           : idx === 9
             ? `${sq.name} · 快捷键 0（双击定焦）· 双击卡片全选同类`
             : `${sq.name} · 点击选中聚焦 · 可按 Ctrl+0–9 自定义编组`;
-      countEl.textContent = sq.evacuated ? '已避出' : `${sq.aliveCount}/${sq.initialCount}`;
+      const postureLabel = sq.trainingPosture === 'march' ? '行军' : sq.trainingPosture === 'attack' ? '攻击' : '防御';
+      const strength = `${sq.aliveCount}/${sq.initialCount}`;
+      countEl.textContent = sq.evacuated ? '已避出' : scenario === 'training' ? `${strength} · ${postureLabel}` : strength;
       fordEl.classList.toggle('hidden', !sq.inFord || wiped);
 
       const isRangedMing =
@@ -2484,6 +2493,16 @@ export class HudController {
       this.shapeButtons.special.textContent = '圆/锋矢';
     }
 
+    if (scenario === 'training') {
+      for (const posture of ['march', 'defend', 'attack'] as const) {
+        const btn = this.q<HTMLButtonElement>(`[data-posture="${posture}"]`);
+        btn.disabled = !hasSelection;
+        btn.setAttribute('aria-pressed', String(hasSelection && selectedMing.every(s => s.trainingPosture === posture)));
+      }
+      const fire = this.q<HTMLButtonElement>('[data-action="ground-fire"]');
+      fire.disabled = !selectedMing.some(s => s.unitType === 'ming_archer' || s.unitType === 'ming_wagon_artillery');
+      fire.setAttribute('aria-pressed', String(Boolean(perfInfo?.groundFireMode)));
+    }
     this.elAttackMoveBtn.disabled = !hasSelection;
     this.elAttackMoveBtn.classList.toggle('active', Boolean(perfInfo?.attackMoveMode));
     this.elLockFormationBtn.disabled = !hasSelection;
@@ -2796,7 +2815,7 @@ export class HudController {
           : '丙等·浴血苦斗';
 
     const metricLabels = isTrainingOutcome
-      ? ['演武用时', '演武余部', '击破守军']
+      ? ['演武用时', '演武余部', '击破靶队']
       : ['先锋鏖战时长', '北岸先锋余部', '累计歼灭八旗'];
 
     const actionsHtml = isTrainingOutcome
