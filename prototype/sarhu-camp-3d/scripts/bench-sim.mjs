@@ -21,7 +21,7 @@ function runBench(scaleRatio: number, steps: number) {
   invalidateTerrainCache();
 
   // Engage forward forces so melee + ranged + spatial grid run naturally
-  const simV1 = new BattleSimulation(undefined, scaleRatio, 'sarhu');
+  const simV1 = new BattleSimulation(undefined, scaleRatio, 'sarhu', 'mass-benchmark');
   simV1.setPaused(false);
   simV1.selectAllMingSquads();
   simV1.issueCommand('ATTACK');
@@ -34,7 +34,7 @@ function runBench(scaleRatio: number, steps: number) {
   }
   const v1Ms = performance.now() - t0;
 
-  const simV2 = new BattleSimulation(undefined, scaleRatio, 'sarhu');
+  const simV2 = new BattleSimulation(undefined, scaleRatio, 'sarhu', 'mass-benchmark');
   simV2.setPaused(false);
   simV2.selectAllMingSquads();
   simV2.issueCommand('ATTACK');

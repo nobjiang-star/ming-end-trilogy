@@ -1,3 +1,4 @@
+import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 import * as THREE from 'three';
 import { inspectionButton, inspectionSlots, showSelectedModels } from './unitModelInspection';
 import { FIELD_GUIDE } from '../shared/trainingRoster';
@@ -127,13 +128,6 @@ const SHAPE_LABEL: Record<FormationShape, string> = {
   special: '圆/锋矢',
 };
 
-const STAGE_BADGES: Record<number, string> = {
-  2: '爆发点一·先行军推进',
-  3: '爆发点二·吉林崖惊变',
-  4: '爆发点三(上)·狂风破营',
-  5: '爆发点四·河口合围',
-};
-
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   const mm = Math.floor(s / 60);
@@ -147,13 +141,7 @@ function getStageLabel(state: HudSimulationState): string {
   if (state.scenario === 'training') {
     return '千总校场·会操';
   }
-  if (state.battleStage === 4 && state.nightTorchIntensity > 0.15) {
-    return '爆发点三(下)·明兵举火';
-  }
-  if (state.battleStage === 2 && state.openingAmbushTriggered) {
-    return '爆发点一·先行军遇袭';
-  }
-  return STAGE_BADGES[state.battleStage] ?? '爆发点一·先行军推进';
+  return state.campaignAct === 3 ? '第三幕·烽火惊变' : state.campaignAct === 2 ? '第二幕·先锋抢关' : '第一幕·强渡浑河';
 }
 
 function unitEmblemSvg(unitType: UnitType): string {
@@ -489,10 +477,10 @@ export class HudController {
               <span class="corner-ornament br"></span>
               <div class="settings-section-label">同屏兵力与画质档位</div>
               <div class="tier-group" title="按设备性能实时切换画质与兵力规模">
-                <button type="button" class="tier-btn" data-tier="smooth">流畅600</button>
-                <button type="button" class="tier-btn active" data-tier="standard">千人1200</button>
-                <button type="button" class="tier-btn" data-tier="ultra">大战2400</button>
-                <button type="button" class="tier-btn" data-tier="grand7000">大战7000</button>
+                <button type="button" class="tier-btn" data-tier="smooth">流畅</button>
+                <button type="button" class="tier-btn active" data-tier="standard">标准</button>
+                <button type="button" class="tier-btn" data-tier="ultra">精细</button>
+                <button type="button" class="tier-btn" data-tier="grand7000">广域</button>
               </div>
               <div class="settings-section-label">战局与视听选项</div>
               <div class="settings-actions-grid">
@@ -667,7 +655,7 @@ export class HudController {
                 <span class="seal-badge">【玩法改编】可破围 / 可西渡</span>
               </div>
               <h3 class="mode-card-title">第一关 · 先锋渡浑河</h3>
-              <div class="mode-card-meta">东半岛先锋十一营（千人 1200 档 / 1.0×=1000 人）vs 后金八旗精骑主导四波次合围</div>
+              <div class="mode-card-meta">河西先遣二百人待令。夺渡口接后队，抢东坡候烽报。</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>明军五兵种协同</strong>：圆牌刀盾遮矢、长枪 2.35× 拒马、火绳鸟铳分层轮放/齐射、<strong>步营弓手</strong>高抛越阵曲射、游骑护翼。</li>
                 <li><strong>抢占两关</strong>：率先锋进入渡口堡和东坡要隘的占领圈。换旗后留兵守关，留意后金援军反扑。</li>
@@ -700,6 +688,11 @@ export class HudController {
     this.elStartOpposition.addEventListener('click', () => this.callbacks.onStartOpposition());
     this.elGuideMark = this.q('[data-el="guide-mark"]');
     this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
+    this.elObjectivesBar.addEventListener('click', event => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-point]');
+      const point = LEVEL1_CAPTURE_POINTS.find(cp => cp.id === button?.dataset.point);
+      if (point) this.callbacks.onMinimapLandmark(point.x, point.z, 72);
+    });
     this.elObjective = this.q('[data-el="objective"]');
     this.elMingLabel = this.q('[data-el="ming-label"]');
     this.elMingStat = this.q('[data-el="ming-stat"]');
@@ -1511,7 +1504,7 @@ export class HudController {
       this.elPlayerLocale.textContent = '玩家所在：辽东演武校场';
       this.elPlayerLocale.classList.add('training');
     } else {
-      this.elPlayerLocale.textContent = '玩家所在：苏子河口—东半岛进军轴';
+      this.elPlayerLocale.textContent = state.campaignAct === 1 ? '军令：从河西浅滩渡河，右键①渡口堡' : state.campaignAct === 2 ? '军令：后队到岸，右键②东坡要隘' : '军令：守住要隘，或鸣金西撤';
       this.elPlayerLocale.classList.remove('training');
     }
     // S5：存在已避出兵力时清晰拆分「在场 · 已撤 / 初始」，避免撤出被误读为阵亡
@@ -1556,13 +1549,14 @@ export class HudController {
 
   private updateObjectivesBar(state: HudSimulationState): void {
     this.elObjectivesBar.innerHTML = state.objectives
-      .map((obj) => {
+      .map((obj, index) => {
+        const point = state.scenario === 'sarhu' ? LEVEL1_CAPTURE_POINTS[index] : undefined;
         const mark = obj.status === 'done' ? '✓' : obj.status === 'failed' ? '✕' : '○';
-        return `<div class="obj-pill ${obj.status}" title="${obj.detail}">
+        return `<${point ? `button type="button" data-point="${point.id}"` : 'div'} class="obj-pill ${obj.status}" title="${obj.detail}${point ? '（点击定位）' : ''}">
           <span class="obj-pill-mark">${mark}</span>
           <span class="obj-pill-title">${obj.title}</span>
           <span class="obj-pill-progress">${obj.progressText}</span>
-        </div>`;
+        </${point ? 'button' : 'div'}>`;
       })
       .join('');
   }

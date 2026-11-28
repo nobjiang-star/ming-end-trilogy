@@ -59,7 +59,7 @@ export const LEVEL1_CAPTURE_POINTS: readonly Level1CapturePointDef[] = [
     shortLabel: '① 渡口堡',
     x: -130,
     z: -24,
-    radius: 44,
+    radius: 25,
     captureDurationSec: 8,
   },
   {
@@ -69,7 +69,7 @@ export const LEVEL1_CAPTURE_POINTS: readonly Level1CapturePointDef[] = [
     shortLabel: '② 东坡要隘',
     x: 36,
     z: 56,
-    radius: 46,
+    radius: 26,
     captureDurationSec: 10,
   },
 ];
@@ -104,7 +104,7 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
         speaker: '先锋千总（你）',
         roleTitle: '西路前锋营千总',
         historicalTag: '【玩法改编】',
-        text: '末将领命！刀牌、长枪在前护住火绳鸟铳与步弓，火速抢占苏子河口渡口堡，掩护半渡弟兄登岸站稳脚跟！',
+        text: '末将领命！刀牌、长枪护住步弓，先过浅滩，取下东岸渡口堡。鸟铳与游骑在河西候令！',
         cameraPose: { x: -110, z: -12, dist: 152, yaw: -0.78, pitch: 0.64 },
       },
     ],
@@ -121,7 +121,7 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
         speaker: '前哨塘报',
         roleTitle: '西路斥候',
         historicalTag: '【玩法改编】',
-        text: '禀千总！苏子河口渡口桥头已稳，半渡友军正加速归建！然杜大帅已率中军沿北岸直趋吉林崖，东坡高地惊现八旗游骑旗号，正欲反扑截断我军腰腹！',
+        text: '禀千总！苏子河口渡口桥头已稳，鸟铳与游骑已到西岸，等候渡河军令！然杜大帅已率中军沿北岸直趋吉林崖，东坡关外现了弓哨，谷道尚在敌前！',
         cameraPose: { x: 24, z: 48, dist: 145, yaw: -0.82, pitch: 0.58 },
       },
       {

@@ -64,13 +64,13 @@ test('ADR-054: Moving Ming vanguard into Suzi Ford Redoubt captures cp_suzi_ford
   sim.setPaused(false);
 
   const ford = LEVEL1_CAPTURE_POINTS[0];
-  sim.selectSquads(['ming-cav-1', 'ming-cav-2', 'ming-arch-1'], false);
+  sim.selectSquads(['ming-shield-1', 'ming-spear-1', 'ming-arch-1'], false);
   sim.issueMove(ford.x, ford.z);
 
   let sawAct2Event = false;
   let captured = false;
 
-  for (let i = 0; i < 1000; i++) {
+  for (let i = 0; i < 3000; i++) {
     const state = sim.step(0.05);
     if (state.events.some((e) => e.type === 'story_cutscene' && e.cutsceneId === 'act2_seize_pass')) {
       sawAct2Event = true;
@@ -82,7 +82,7 @@ test('ADR-054: Moving Ming vanguard into Suzi Ford Redoubt captures cp_suzi_ford
     }
   }
 
-  assert.equal(captured, true, 'Ming vanguard should capture cp_suzi_ford within 50s');
+  assert.equal(captured, true, 'Ming vanguard should capture cp_suzi_ford within 150s');
   assert.equal(sawAct2Event, true, 'Capturing cp_suzi_ford should emit act2_seize_pass story_cutscene event');
   assert.ok((sim.getState().campaignAct ?? 1) >= 2);
 });
@@ -90,5 +90,23 @@ test('ADR-054: Moving Ming vanguard into Suzi Ford Redoubt captures cp_suzi_ford
 test('All campaign endings retain the historical outcome, including a local breakthrough or withdrawal', () => {
   for (const outcome of ['TACTICAL_BREAKTHROUGH', 'EVACUATED_PARTIAL', 'OVERRUN'] as const) {
     assert.ok(OUTCOME_COPY[outcome].historicalNote.includes('1619 年西路军历史总败局不变'), outcome);
+  }
+});
+
+test('All campaign tiers wait on the west bank until orders arrive, regardless of the battle clock', () => {
+  for (const scale of [.25, .5, 1, 3]) {
+    const sim = new BattleSimulation(undefined, scale, 'sarhu');
+    sim['timeSec'] = 1500;
+    const before = sim.getState();
+    for (let i = 0; i < 100; i++) sim.stepOnly(.05);
+    const state = sim.getState();
+    assert.equal(state.soldiers.length, 220);
+    assert.equal(state.campaignAct, 1);
+    assert.equal(state.waveIndex, 1);
+    assert.deepEqual(state.capturePoints, before.capturePoints);
+    assert.ok(state.squads.every(s => s.command === 'HOLD_FORMATION'));
+    assert.ok(state.squads.filter(s => s.isVanguardPlayer).every(s => s.centerX < -198));
+    assert.equal(state.jinKills, 0);
+    assert.equal(state.reports.length, 1);
   }
 });

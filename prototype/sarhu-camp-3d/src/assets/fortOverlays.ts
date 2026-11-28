@@ -14,7 +14,7 @@ const gold = new THREE.Color(0xeabf54);
 export function buildFortOverlays(parts: { id: string; geometry: THREE.BufferGeometry }[], points: readonly Level1CapturePointDef[]) {
   const entries = parts.map(p => ({ ...p, ring: false }));
   for (const cp of points) {
-    const geometry = new THREE.RingGeometry(cp.radius - 0.9, cp.radius, 192);
+    const geometry = new THREE.RingGeometry(cp.radius - 0.38, cp.radius, 192);
     geometry.rotateX(-Math.PI / 2);
     geometry.translate(cp.x, 0, cp.z);
     const pos = geometry.getAttribute('position');
@@ -65,7 +65,7 @@ export function buildFortOverlays(parts: { id: string; geometry: THREE.BufferGeo
       if (entry.ring) {
         const cp = captures.find(s => s.fortId === entry.id);
         const color = cp?.contested ? orange : cp?.owner === 'ming' ? ming : cp?.owner === 'laterjin' ? jin : neutral;
-        colors[i].set(color.r, color.g, color.b, cp?.contested ? 0.45 + 0.5*pulse : 0.73);
+        colors[i].set(color.r, color.g, color.b, cp?.contested ? 0.45 + 0.5*pulse : cp?.progress ? 0.55 : 0.34);
         progress[i] = cp && cp.progress > 0 && cp.progress < 1 ? cp.progress : -1;
       } else {
         const hot = entry.id === hover;

@@ -470,7 +470,9 @@ function buildRiverRibbonStrip(
 
   for (let i = 0; i < steps; i++) {
     const b = i * 2;
-    indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    // Both ribbons advance with the right bank on the same side. Wind the
+    // surface upward so the tactical camera sees water rather than the riverbed.
+    indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -531,7 +533,7 @@ function buildHunSuziRiverAndIceFloes(
   waterBump.needsUpdate = true;
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x46595f,
+    color: 0x64858a,
     bumpMap: waterBump,
     bumpScale: 0.14,
     roughness: 0.44,

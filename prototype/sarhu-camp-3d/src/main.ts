@@ -97,7 +97,8 @@ function detectInitialTier(): PerformanceTier {
   return cores <= 2 ? 'smooth' : 'standard';
 }
 
-function tierToScaleRatio(tier: PerformanceTier): number {
+function tierToScaleRatio(tier: PerformanceTier, scenario: ScenarioId): number {
+  if (scenario === 'sarhu') return 0.5;
   if (tier === 'smooth') return 0.25;
   if (tier === 'standard') return 0.5;
   if (tier === 'grand7000') return 3.0;
@@ -364,7 +365,7 @@ class SarhuBattleApp {
     this.sound = new BattleSoundEngine();
 
     // 4. 仿真客户端（默认离主线程 Web Worker + Transferable SoA；QA 参数切换 Sync 模式）
-    const initScale = tierToScaleRatio(this.tier);
+    const initScale = tierToScaleRatio(this.tier, this.scenario);
     this.simClient = this.createSimulationClient(preferSyncMode, initScale, this.scenario);
     this.selectDefaultFrontSquads();
 
@@ -1213,7 +1214,7 @@ class SarhuBattleApp {
 
   private requestSetTier(tier: PerformanceTier): void {
     const st = this.simClient.getMetaState();
-    const scaleChanged = Math.abs(this.simClient.getScaleRatio() - tierToScaleRatio(tier)) > 0.01;
+    const scaleChanged = Math.abs(this.simClient.getScaleRatio() - tierToScaleRatio(tier, this.scenario)) > 0.01;
     if (scaleChanged && st.timeSec > 5 && st.outcome === 'ONGOING') {
       const label =
         tier === 'smooth'
@@ -1641,7 +1642,7 @@ class SarhuBattleApp {
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
 
-    this.simClient.reset(tierToScaleRatio(this.tier), nextScenario);
+    this.simClient.reset(tierToScaleRatio(this.tier, nextScenario), nextScenario);
     if (prevScenario !== nextScenario) {
       this.env.dispose();
       this.fortVisuals.dispose();
@@ -1893,7 +1894,7 @@ class SarhuBattleApp {
     this.simSpeed = 1;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
-    syncClient.reset(tierToScaleRatio(this.tier), 'sarhu');
+    syncClient.reset(tierToScaleRatio(this.tier, this.scenario), 'sarhu');
     this.selectDefaultFrontSquads();
     this.hud.resetVisualCaches();
     this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
@@ -1937,7 +1938,7 @@ class SarhuBattleApp {
     this.simSpeed = 1;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
-    syncClient.reset(tierToScaleRatio(this.tier), 'sarhu');
+    syncClient.reset(tierToScaleRatio(this.tier, this.scenario), 'sarhu');
     this.selectDefaultFrontSquads();
     this.syncObjectiveBaseline(syncClient.getMetaState());
     syncClient.setPaused(false);
@@ -1975,7 +1976,7 @@ class SarhuBattleApp {
 
   public setTier(tier: PerformanceTier, resetIfScaleChanged = true): void {
     const prevScale = this.simClient.getScaleRatio();
-    const nextScale = tierToScaleRatio(tier);
+    const nextScale = tierToScaleRatio(tier, this.scenario);
     this.applyTierGraphics(tier);
     this.events.emit('tier:changed', { tier });
 
@@ -2050,7 +2051,7 @@ class SarhuBattleApp {
     this.simSpeed = DEFAULT_SIM_SPEED;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
-    this.simClient.reset(tierToScaleRatio(this.tier), this.scenario);
+    this.simClient.reset(tierToScaleRatio(this.tier, this.scenario), this.scenario);
     this.selectDefaultFrontSquads();
     const st = this.simClient.getMetaState();
     this.syncObjectiveBaseline(st);

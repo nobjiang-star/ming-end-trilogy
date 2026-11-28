@@ -161,6 +161,25 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
   } else if (!broadBrim) {
     piece(head, 'nape', loft(5, [-.11, .091, .049], [.067, .114, .074]), 'umber', 0, 0, -.066);
   }
+  if (!isCavalry || ming) {
+    // Padded collar frames the face; split shoulder cape and front fastening
+    // break up the previously cylindrical torso silhouette.
+    piece(torso, 'collar', loft(7, [.423,.158,.12], [.48,.115,.088]), cloth);
+    const seam = piece(torso,'cross-lapel',limb(.28,.023,.021), 'ochre', .102,.42,.128);
+    seam.rotation.z = -.44;
+    piece(head, 'nose-bridge', loft(4,[-.038,.026,.025,.113],[.036,.024,.016,.10]), 'skin');
+    if (ming && !broadBrim) {
+      piece(head, 'helmet-tassel', loft(5,[.19,.022,.022],[.237,.036,.029,-.012],
+        [.303,.01,.012,-.058]), 'red');
+    }
+    if (heavy) {
+      for (const side of [-1,1]) {
+        const mantle = piece(torso,'shoulder-guard',loft(6,[-.13,.094,.113],[.02,.078,.10]),
+          'steel',side*.228,.399);
+        mantle.rotation.z = side*.25;
+      }
+    }
+  }
   const arm = (side: number) => {
     const shoulder = joint(torso, 'shoulder', side * (heavy ? .232 : .208), .416);
     const upper = joint(shoulder, 'upper-arm'), fore = joint(upper, 'forearm', 0, -.253);

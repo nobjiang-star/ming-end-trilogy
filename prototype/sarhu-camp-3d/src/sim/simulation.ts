@@ -371,6 +371,7 @@ export class BattleSimulation {
   private totalExpectedJin = 0;
   private jinKills = 0;
   private waveIndex = 1;
+  private beaconTime = 0;
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
   private capturePoints: CapturePointState[] = [];
@@ -435,6 +436,7 @@ export class BattleSimulation {
     dispatches?: DispatchReport[],
     scaleRatio = 1.0,
     scenario: ScenarioId = 'sarhu',
+    private readonly deployment: 'campaign' | 'mass-benchmark' = 'campaign',
   ) {
     const source = dispatches && dispatches.length > 0 ? dispatches : DISPATCH_TIMELINE;
     this.dispatchSource = [...source].sort((a, b) => a.timeSec - b.timeSec);
@@ -487,6 +489,7 @@ export class BattleSimulation {
     this.totalExpectedJin = 0;
     this.jinKills = 0;
     this.waveIndex = 1;
+    this.beaconTime = 0;
     this.battleStage = 2;
     this.jilinReinforcementTriggered = false;
     this.campaignAct = 1;
@@ -542,6 +545,19 @@ export class BattleSimulation {
       this.spawnTrainingForces();
       this.wave1InitialJin = this.jinInitial;
       this.totalExpectedJin = this.jinInitial;
+    } else if (this.deployment === 'campaign') {
+      this.activeDispatches = [{ id: 'ford-orders', timeSec: 0, tag: '渡口军令', theater: 'player',
+        title: '【玩法改编】重车留在河西，先遣三队候令',
+        body: '选中先遣队，右键浅滩对岸的渡口占领圈。立足东岸后接应鸟铳与游骑，再转向东坡关门。' }];
+      this.objectiveText = '渡河军令：率先遣三队从河西经浅滩抢占①渡口堡';
+      const reinforcementScale = .25;
+      this.ai.reset(reinforcementScale);
+      this.spawnCrossingEchelon(false);
+      this.wave1InitialJin = this.jinInitial;
+      this.totalExpectedJin = REINFORCEMENT_WAVES.reduce((total, wave) =>
+        total + Math.max(12, Math.round(wave.spec.count * reinforcementScale)), this.jinInitial);
+      this.updateSquadDoctrineStates();
+      this.refreshSquadStats();
     } else {
       this.activeDispatches = this.dispatchSource;
       this.spawnInitialForces();
@@ -1402,6 +1418,7 @@ export class BattleSimulation {
 
     for (let i = 0; i < this.capturePoints.length; i++) {
       const cp = this.capturePoints[i];
+      if (this.deployment === 'campaign' && i === 1 && this.campaignAct < 2) continue;
       const def = LEVEL1_CAPTURE_POINTS[i];
       const rSq = cp.radius * cp.radius;
       let mingCount = 0;
@@ -1421,7 +1438,9 @@ export class BattleSimulation {
 
       cp.contested = mingCount > 0 && jinCount > 0;
       const dur = def ? def.captureDurationSec : 8;
-      if (mingCount > 0 && jinCount === 0) {
+      // A flag changes hands when a section has arrived, not the first straggler.
+      const minOccupants = this.deployment === 'campaign' ? 8 : 1;
+      if (mingCount >= minOccupants && jinCount === 0) {
         cp.progress = Math.min(1, cp.progress + dt / dur);
         if (cp.progress >= 1) {
           cp.owner = 'ming';
@@ -1439,8 +1458,12 @@ export class BattleSimulation {
     );
     if (
       !this.triggeredCutscenes.has('act2_seize_pass') &&
-      (fordCaptured || (this.openingAmbushTriggered && this.jinKills >= 25))
+      (fordCaptured || (this.deployment === 'mass-benchmark' && this.openingAmbushTriggered && this.jinKills >= 25))
     ) {
+      if (this.deployment === 'campaign') {
+        this.obj1Done = true;
+        this.spawnCrossingEchelon(true);
+      }
       this.triggeredCutscenes.add('act2_seize_pass');
       this.campaignAct = Math.max(this.campaignAct, 2);
       this.frameEvents.push({
@@ -1455,8 +1478,12 @@ export class BattleSimulation {
 
     if (
       !this.triggeredCutscenes.has('act3_jilin_beacon') &&
-      (this.jilinReinforcementTriggered || this.waveIndex >= 2)
+      (this.deployment === 'campaign' ? this.campaignAct === 2 && this.capturePoints[1]?.owner === 'ming' : this.jilinReinforcementTriggered || this.waveIndex >= 2)
     ) {
+      if (this.deployment === 'campaign') {
+        this.obj2Done = this.jilinReinforcementTriggered = true;
+        this.beaconTime = this.timeSec;
+      }
       this.triggeredCutscenes.add('act3_jilin_beacon');
       this.campaignAct = Math.max(this.campaignAct, 3);
       this.frameEvents.push({
@@ -1474,6 +1501,21 @@ export class BattleSimulation {
     this.updateLevel1CapturePoints(safeDt);
     this.timeSec += safeDt;
     this.simTick++;
+
+    if (this.deployment === 'campaign') {
+      const sinceBeacon = this.timeSec - this.beaconTime;
+      this.battleStage = this.campaignAct + 1;
+      if (this.campaignAct === 3) {
+        this.forceWave3 = sinceBeacon >= 80;
+        this.forceWave4 = sinceBeacon >= 155;
+        this.nightTorchIntensity = smoothStep(60, 155, sinceBeacon);
+      }
+      this.objectiveText = this.campaignAct === 1 ? '渡河军令：率先遣队经浅滩前往①渡口堡，占稳桥头'
+        : this.campaignAct === 2 ? '东坡军令：后队已抵西岸。调兵抢占②东坡要隘'
+        : '吉林崖烽报：固守要隘击退援军，或按 R 掩护残部西撤';
+      this.advanceField(safeDt);
+      return;
+    }
 
     // 评估目标 1（破敌前哨）与动态触发第 2 波援军
     const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
@@ -1632,6 +1674,10 @@ export class BattleSimulation {
     this.nightTorchIntensity = smoothStep(1140, 1260, this.timeSec);
 
     this.evaluateOpeningAmbush();
+    this.advanceField(safeDt);
+  }
+
+  private advanceField(safeDt: number): void {
     this.processDispatches();
     if (this.simTick === 1 || this.simTick % DOCTRINE_GEOMETRY_TUNING.EVAL_INTERVAL_TICKS === 0) {
       this.updateSquadDoctrineStates();
@@ -1825,6 +1871,15 @@ export class BattleSimulation {
         ? '已达成'
         : `${clkStr}/19:00 · ${Math.min(this.jinKills, obj2KillTarget)}/${obj2KillTarget}`;
 
+      if (this.deployment === 'campaign') {
+        o1.title = '渡河立足';
+        o1.detail = '先遣队从河西浅滩渡河，进入渡口堡圈内';
+        o1.progressText = this.obj1Done ? '桥头已定' : `渡口 ${fordPct}%`;
+        o2.title = '夺东坡关';
+        o2.detail = '接应鸟铳与游骑，东进占关';
+        o2.status = this.obj2Done ? 'done' : 'active';
+        o2.progressText = this.obj2Done ? '关口已夺' : this.obj1Done ? `东坡 ${passPct}%` : '待渡河';
+      }
       o3.title = '破围或西渡';
       o3.detail = '击溃全部八旗主力 或 按R撤出≥30%先锋';
       o3.status =
@@ -1841,6 +1896,7 @@ export class BattleSimulation {
             : `西渡${Math.round(evacRatio * 100)}%`
           : `余敌${jinAlive} · 撤${Math.round(evacRatio * 100)}%`;
 
+      if (this.deployment === 'campaign' && this.campaignAct < 3 && this.outcome === 'ONGOING') o3.progressText = '待烽报';
       const doneCount =
         (o1.status === 'done' ? 1 : 0) +
         (o2.status === 'done' ? 1 : 0) +
@@ -2025,6 +2081,25 @@ export class BattleSimulation {
    * 前排四营（盾1/2、枪1/2）在台地接触位；后排七营（枪3、铳1/2、弓1/2、骑1/2）沿交汇浅滩→台地进军轴后置。
    * 1.0x 严格合计 1,000 人、0.5x 严格合计 501 人；拉阵下令走统一五层自动分层。
    */
+  private spawnCrossingEchelon(reserve: boolean): void {
+    const ford = WORLD.suziConfluenceFord;
+    const muster = (id: string, name: string, unit: UnitType, count: number, dx: number, dz: number) =>
+      this.createSquad(id, name, 'ming', unit, count, ford.x + dx, ford.z + dz,
+        1.55, 'HOLD_FORMATION', 0, true);
+    if (reserve) {
+      muster('ming-fire-1', '后队·鸟铳', 'ming_matchlock', 80, -43, 8);
+      muster('ming-cav-1', '后队·游骑', 'ming_cavalry', 40, -61, 19);
+      return;
+    }
+    muster('ming-shield-1', '先遣·刀牌', 'ming_shield_guard', 80, -46, -5);
+    muster('ming-spear-1', '先遣·长枪', 'ming_spearman', 80, -65, 0);
+    muster('ming-arch-1', '先遣·步弓', 'ming_archer', 40, -81, 7);
+    const lookout: JinSquadSpawnSpec = { ...INITIAL_JIN_SQUADS[0], count: 20,
+      name: '东坡守望哨', spawnX: 64, spawnZ: 72, activationDelaySec: Infinity };
+    this.spawnJinSquad(lookout);
+    this.ai.registerSquad(lookout, 0);
+  }
+
   private spawnInitialForces(): void {
     const face = SARHU_OPENING.facing;
     const frontShieldT = SARHU_OPENING.frontShieldT;
@@ -2989,6 +3064,7 @@ export class BattleSimulation {
       this.forceWave3,
       this.forceWave4,
       this.capturePoints,
+      this.deployment === 'campaign',
     );
     this.waveIndex = result.waveIndex;
 

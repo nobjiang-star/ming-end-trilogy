@@ -106,7 +106,7 @@ test('Wall collision blocks cavalry/intact gates and allows breach when gate HP 
   assert.ok(Math.abs(cavForest - 0.72) < 0.02, `Expected -28% forest cavalry speed (0.72), got ${cavForest}`);
 
   // Verify tactical flags exported cleanly on Sarhu terrain features
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   const st = sim.getMetaStateWithoutSoldiers();
   assert.ok(st.fortifications && st.fortifications.length >= 4);
   assert.equal(TACTICAL_FLAGS.HIGH_GROUND, 1 << 2);
@@ -128,7 +128,7 @@ test('Wall collision blocks cavalry/intact gates and allows breach when gate HP 
 test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample immunity & windstorm differentiation', () => {
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu') as any;
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark') as any;
   const fort = getFortificationsForScenario('sarhu')[0];
   const gateSeg = fort.wallSegments.find((s) => s.isGate)!;
   const gx = (gateSeg.ax + gateSeg.bx) * 0.5;
@@ -173,7 +173,7 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
   // 3. Watchtower +38% range vs earth_palisade +28% range
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sarhuSim = new BattleSimulation(undefined, 0.5, 'sarhu') as any;
+  const sarhuSim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark') as any;
   const arch1 = sarhuSim.squadMap.get('ming-arch-1');
   arch1.onWallCount = 10;
   arch1.garrisonFortId = 'sarhu_north_watchtower';
@@ -206,7 +206,7 @@ test('Gate breach by Later Jin heavy melee, watchtower +38% range, wall trample 
 });
 
 test('Sarhu grand7000 opening spawns clear all forts and ming-arch-1 climbs suzi_ford_redoubt cleanly within 15s', () => {
-  const client = new SyncSimulationClient(3.0, 'sarhu', 0.05);
+  const client = new SyncSimulationClient(3.0, 'sarhu', 0.05, 'mass-benchmark');
   const forts = getFortificationsForScenario('sarhu');
   const redoubt = forts.find((f) => f.id === 'suzi_ford_redoubt')!;
   assert.ok(redoubt, 'Expected suzi_ford_redoubt');

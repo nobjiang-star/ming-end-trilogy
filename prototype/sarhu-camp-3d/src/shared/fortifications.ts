@@ -346,82 +346,38 @@ function buildSarhuNorthWatchtower(): FortificationDef {
   };
 }
 
+function buildFieldWall(center: Vec2, facing: number, id: string, height: number,
+  corners: readonly [number, number][], slotsPerRow: readonly number[], gate: number) {
+  const wallSegments: WallSegment[] = [];
+  const rampartSlots: RampartSlot[] = [];
+  for (let i = 0; i < corners.length - 1; i++) {
+    const [ax,az] = corners[i];
+    const [bx,bz] = corners[i+1];
+    wallSegments.push(makeSegment(center,facing,id,ax,az,bx,bz,2.3,height,i === gate));
+    addLineRampartSlots(rampartSlots,center,facing,id,ax,az,bx,bz,slotsPerRow[i],height,1.3,2.85);
+  }
+  return { wallSegments, rampartSlots };
+}
+
 function buildSuziFordRedoubt(): FortificationDef {
   const id = 'suzi_ford_redoubt';
   const center: Vec2 = { x: -130, z: -24 };
-  const facing = 1.55; // 主正面朝东（+X），圆弧马蹄形兼顾西侧苏子河浅滩与北侧浑河谷地
-  const wallHeight = 2.6;
-
-  // 加宽马蹄形 5 段野战护滩土垒（半径 12.2m；西南侧留出敞口双马道方便明军登墙）
-  const r = 12.2;
-  const arcAngles = [-2.25, -1.35, -0.45, 0.45, 1.35, 2.25];
-  const wallSegments: WallSegment[] = [];
-  for (let i = 0; i < arcAngles.length - 1; i++) {
-    const a0 = arcAngles[i];
-    const a1 = arcAngles[i + 1];
-    // 局部坐标：a=0 为 +Z（东面），a=+π/2 为 -X（南面），a=-π/2 为 +X（北面）
-    const ax = -Math.sin(a0) * r;
-    const az = Math.cos(a0) * r;
-    const bx = -Math.sin(a1) * r;
-    const bz = Math.cos(a1) * r;
-    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.3, wallHeight, i === 2));
-  }
-
-  // 后侧双马道（位于马蹄敞口内翼，兼顾南北两翼来援步营快速登城）
-  const rampPoints: Vec2[] = [
-    localToWorld(center, facing, -5.8, -7.4),
-    localToWorld(center, facing, 5.8, -7.4),
-  ];
-
-  // 52 个弧形双排女墙战位（外圈 28 + 内圈 24，面向东/北/西南全向扼守河口）
-  const rampartSlots: RampartSlot[] = [];
-  for (let i = 0; i < 28; i++) {
-    const a = -2.14 + (i / 27) * 4.28;
-    const nx = -Math.sin(a);
-    const nz = Math.cos(a);
-    const rr = r - 1.55;
-    const wPos = localToWorld(center, facing, nx * rr, nz * rr);
-    const worldOutFacing = Math.atan2(
-      nx * Math.cos(facing) + nz * Math.sin(facing),
-      -nx * Math.sin(facing) + nz * Math.cos(facing),
-    );
-    rampartSlots.push({
-      x: wPos.x,
-      z: wPos.z,
-      yOffset: wallHeight,
-      facing: worldOutFacing,
-      fortId: id,
-      coverCos: 0.72,
-    });
-  }
-  for (let i = 0; i < 24; i++) {
-    const a = -2.02 + (i / 23) * 4.04;
-    const nx = -Math.sin(a);
-    const nz = Math.cos(a);
-    const rr = r - 3.35;
-    const wPos = localToWorld(center, facing, nx * rr, nz * rr);
-    const worldOutFacing = Math.atan2(
-      nx * Math.cos(facing) + nz * Math.sin(facing),
-      -nx * Math.sin(facing) + nz * Math.cos(facing),
-    );
-    rampartSlots.push({
-      x: wPos.x,
-      z: wPos.z,
-      yOffset: wallHeight,
-      facing: worldOutFacing,
-      fortId: id,
-      coverCos: 0.56,
-    });
-  }
+  // The gate looks upstream toward the landing. One long bank and a short return
+  // leave room behind the jetty for squads to disembark and form up.
+  const facing = -1.13;
+  const wallHeight = 1.65;
+  const { wallSegments, rampartSlots } = buildFieldWall(center, facing, id, wallHeight,
+    [[-16,-4], [-11,5], [-3,7], [2,7], [13,4], [16,-3]], [5,5,3,8,5], 2);
+  const rampPoints = [-9,8].map(x => localToWorld(center, facing, x,-10));
 
   return {
     id,
-    name: '苏子河口护滩垒',
+    name: '苏子河口渡口堡',
     scenario: 'sarhu',
     faction: 'ming',
     kind: 'earthwork_redoubt',
     center,
-    radius: 15,
+    radius: 18,
     wallHeight,
     facing,
     maxHp: 1700,
@@ -435,77 +391,21 @@ function buildSuziFordRedoubt(): FortificationDef {
 function buildEastSlopeRedoubt(): FortificationDef {
   const id = 'east_slope_redoubt';
   const center: Vec2 = { x: 36, z: 56 };
-  const facing = 1.85; // 面向东北东，扼守东坡走廊南侧翼
-  const wallHeight = 2.8;
-
-  // 折弧型前哨土垒（4 段前弧围护，后侧敞口设双马道）
-  const r = 12.6;
-  const arcAngles = [-1.95, -0.98, 0.0, 0.98, 1.95];
-  const wallSegments: WallSegment[] = [];
-  for (let i = 0; i < arcAngles.length - 1; i++) {
-    const a0 = arcAngles[i];
-    const a1 = arcAngles[i + 1];
-    const ax = -Math.sin(a0) * r;
-    const az = Math.cos(a0) * r;
-    const bx = -Math.sin(a1) * r;
-    const bz = Math.cos(a1) * r;
-    wallSegments.push(makeSegment(center, facing, id, ax, az, bx, bz, 2.4, wallHeight, i === 1));
-  }
-
-  const rampPoints: Vec2[] = [
-    localToWorld(center, facing, -4.0, -8.8),
-    localToWorld(center, facing, 4.0, -8.8),
-  ];
-
-  // 50 个前哨战位（外圈 27 + 内圈 23）
-  const rampartSlots: RampartSlot[] = [];
-  for (let i = 0; i < 27; i++) {
-    const a = -1.82 + (i / 26) * 3.64;
-    const nx = -Math.sin(a);
-    const nz = Math.cos(a);
-    const rr = r - 1.65;
-    const wPos = localToWorld(center, facing, nx * rr, nz * rr);
-    const worldOutFacing = Math.atan2(
-      nx * Math.cos(facing) + nz * Math.sin(facing),
-      -nx * Math.sin(facing) + nz * Math.cos(facing),
-    );
-    rampartSlots.push({
-      x: wPos.x,
-      z: wPos.z,
-      yOffset: wallHeight,
-      facing: worldOutFacing,
-      fortId: id,
-      coverCos: 0.72,
-    });
-  }
-  for (let i = 0; i < 23; i++) {
-    const a = -1.7 + (i / 22) * 3.4;
-    const nx = -Math.sin(a);
-    const nz = Math.cos(a);
-    const rr = r - 3.45;
-    const wPos = localToWorld(center, facing, nx * rr, nz * rr);
-    const worldOutFacing = Math.atan2(
-      nx * Math.cos(facing) + nz * Math.sin(facing),
-      -nx * Math.sin(facing) + nz * Math.cos(facing),
-    );
-    rampartSlots.push({
-      x: wPos.x,
-      z: wPos.z,
-      yOffset: wallHeight,
-      facing: worldOutFacing,
-      fortId: id,
-      coverCos: 0.56,
-    });
-  }
+  const facing = 1.85;
+  const wallHeight = 2.1;
+  // A cross-ridge barrier with an offset gate and a longer uphill wing.
+  const { wallSegments, rampartSlots } = buildFieldWall(center, facing, id, wallHeight,
+    [[-19,-2], [-12,2], [-7,3], [-2,3], [9,5], [20,1]], [5,3,3,7,7], 2);
+  const rampPoints = [-10,8].map(x => localToWorld(center, facing, x,-5));
 
   return {
     id,
-    name: '东坡烽燧垒',
+    name: '东坡要隘关口',
     scenario: 'sarhu',
     faction: 'ming',
     kind: 'earthwork_redoubt',
     center,
-    radius: 16,
+    radius: 21,
     wallHeight,
     facing,
     maxHp: 1650,

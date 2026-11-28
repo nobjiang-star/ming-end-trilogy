@@ -60,7 +60,7 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
   sarhu: {
     id: 'sarhu',
     title: '1619 萨尔浒·浑河',
-    squadRailTitle: '先锋十一营',
+    squadRailTitle: '渡河先锋',
     minimapHalfSpan: WORLD.half,
     cameraBounds: { maxX: 432, maxZ: 342 },
     cameraLimits: {
@@ -75,14 +75,14 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       shadowDistMul: 1.15,
     },
     defaultCamera: {
-      x: -44,
-      z: 10,
-      dist: 162,
+      x: -215,
+      z: 25,
+      dist: 86,
       yaw: -0.78,
       pitch: 0.64,
     },
     focusBookmarks: {
-      vanguard: { x: WORLD.vanguardCenter.x, z: WORLD.vanguardCenter.z, dist: 128 },
+      vanguard: { x: -215, z: 25, dist: 86 },
       fords: { x: WORLD.suziConfluenceFord.x, z: WORLD.suziConfluenceFord.z, dist: 136 },
       camp: { x: WORLD.campCenter.x, z: WORLD.campCenter.z, dist: 120 },
     },

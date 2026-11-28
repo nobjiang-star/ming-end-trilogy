@@ -79,7 +79,7 @@ test('BattleSimulation.stepOnly + packRenderBuffer match full getState() soldier
   setActiveScenario('sarhu');
   invalidateTerrainCache();
 
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   sim.setPaused(false);
   sim.selectAllMingSquads();
   sim.issueCommand('ATTACK');
@@ -148,13 +148,13 @@ function doctrineArena() {
   return client;
 }
 
-test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and 1.0x', () => {
+test('Repeated scenario switching preserves exact Sarhu force counts across graphics tiers', () => {
   const client = new SyncSimulationClient(0.5, 'sarhu');
   const s1 = client.getMetaState();
   assert.equal(s1.scenario, 'sarhu');
-  assert.equal(s1.mingInitial, 501);
-  assert.equal(s1.halfCrossingInitial, 120);
-  assert.equal(s1.jinInitial, 420);
+  assert.equal(s1.mingInitial, 200);
+  assert.equal(s1.halfCrossingInitial, 0);
+  assert.equal(s1.jinInitial, 20);
 
   client.reset(0.5, 'training');
   const t1 = client.getMetaState();
@@ -165,15 +165,15 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
   assert.equal(s2.scenario, 'sarhu');
-  assert.equal(s2.mingInitial, 501);
-  assert.equal(s2.halfCrossingInitial, 120);
-  assert.equal(s2.jinInitial, 420);
+  assert.equal(s2.mingInitial, 200);
+  assert.equal(s2.halfCrossingInitial, 0);
+  assert.equal(s2.jinInitial, 20);
 
   client.reset(1.0, 'sarhu');
   const sUltra = client.getMetaState();
-  assert.equal(sUltra.mingInitial, 1000);
-  assert.equal(sUltra.halfCrossingInitial, 240);
-  assert.equal(sUltra.jinInitial, 840);
+  assert.equal(sUltra.mingInitial, 200);
+  assert.equal(sUltra.halfCrossingInitial, 0);
+  assert.equal(sUltra.jinInitial, 20);
 
   // ADR-044 方案 A：四波次总编制 1,840 @ 1.0x（骑兵占 52.2% >= 50%）且全生成点不落深水
   const allJinSpecs = [...INITIAL_JIN_SQUADS, ...REINFORCEMENT_WAVES.map((w) => w.spec)];
@@ -265,7 +265,7 @@ test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist 
   assert.ok(observedRichMeleeEvent, 'Expected melee_clash events to carry V2.2 unitType & facing metadata');
   assert.ok(observedTypedDownEvent, 'Expected soldier_down events to carry V2.2 unitType metadata');
 
-  const sarhuClient = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  const sarhuClient = new SyncSimulationClient(0.5, 'sarhu', 0.05, 'mass-benchmark');
   sarhuClient.setPaused(false);
   sarhuClient.selectAllMingSquads();
   sarhuClient.issueCommand('HOLD_FORMATION');
@@ -351,7 +351,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
 
   // 萨尔浒前列盾仍在枪前，骑、铳不得超前刀盾。
   {
-    const sc = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+    const sc = new SyncSimulationClient(0.5, 'sarhu', 0.05, 'mass-benchmark');
     const van = sc.getMetaState().squads.filter((s) => s.faction === 'ming' && s.isVanguardPlayer);
     const frontIds = new Set(['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2']);
     const rearIds = new Set([
@@ -441,7 +441,7 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   assert.ok(Number.isFinite(spearSq.fatigue) && spearSq.fatigue >= 0 && spearSq.fatigue <= 1);
 
   // 5. 萨尔浒半渡友军归建验证（护送或静待 ming-half-north 跨过交汇浅滩登岸东半岛）
-  const sarhu = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  const sarhu = new SyncSimulationClient(0.5, 'sarhu', 0.05, 'mass-benchmark');
   sarhu.setPaused(false);
   for (let i = 0; i < Math.ceil(45 / 0.05); i++) {
     sarhu.tick(0.05, 1);
@@ -468,7 +468,7 @@ test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spa
 
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const client = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  const client = new SyncSimulationClient(0.5, 'sarhu', 0.05, 'mass-benchmark');
   const meta0 = client.getMetaState();
 
   const expected = [
@@ -1265,7 +1265,7 @@ test('Doctrine Test 5: calibrated SCREEN_BAND (with hysteresis & Sarhu opening) 
   // 萨尔浒默认开局不动：所有 4 支明军远程营（ming-fire-1/2, ming-arch-1/2）必须稳定判 SCREENED、无 EXPOSED_ALERT
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const openingClient = new SyncSimulationClient(0.5, 'sarhu', 0.05);
+  const openingClient = new SyncSimulationClient(0.5, 'sarhu', 0.05, 'mass-benchmark');
   openingClient.setPaused(false);
   for (let i = 0; i < 20; i++) openingClient.tick(0.05, 1);
   const openingMeta = openingClient.getMetaState();
@@ -1359,7 +1359,7 @@ test('S1 Regression: evacuation settlement triggers EVACUATED_PARTIAL when >=30%
   invalidateTerrainCache();
 
   const setupEvacScenario = (remainingAllWithdrawing: boolean) => {
-    const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+    const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
     sim.setPaused(false);
     const internals = sim as unknown as {
       evacuatedSoldiers: number;
@@ -1420,7 +1420,7 @@ test('S2 Regression: stalled Later Jin squad in Suzi ford triggers breakout and 
   setActiveScenario('sarhu');
   invalidateTerrainCache();
 
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   sim.setPaused(false);
   const internals = sim as unknown as {
     squads: Array<{
@@ -1567,7 +1567,7 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
 test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison on focus-fire/HOLD, and report SCREENED', () => {
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   const fort = getFortificationsForScenario('sarhu').find(f => f.id === 'sarhu_east_palisade')!;
   sim['createSquad']('test-wall-arch', '守垒回归', 'ming', 'ming_archer', 20, fort.center.x, fort.center.z, fort.facing, 'HOLD_FORMATION', 1, true);
   sim.setPaused(false);
@@ -1627,7 +1627,7 @@ test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison o
 test('Sarhu wave early-trigger ignores routed stragglers and half-crossing rescue updates halfCrossingInitial', () => {
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   sim.setPaused(false);
 
   const internals = sim as unknown as {

@@ -77,6 +77,8 @@ for (const [squadId, pointId] of [['jin-heavy-3', 'cp_east_pass'], ['jin-cav-3',
     const cp = sim['capturePoints'].find(p => p.id === pointId)!;
     cp.owner = 'ming';
     cp.progress = 1;
+    sim['campaignAct'] = 3;
+    sim['beaconTime'] = 10000; // Keep later waves out of this isolated recapture fixture.
     sim['jilinReinforcementTriggered'] = true;
     sim['forceWave3'] = squadId === 'jin-cav-3';
     sim['updateAI'](.05);
@@ -86,10 +88,10 @@ for (const [squadId, pointId] of [['jin-heavy-3', 'cp_east_pass'], ['jin-cav-3',
     }
     const observer = sim['squadMap'].get('ming-shield-1')!;
     for (const soldier of observer.members) {
-      soldier.x += 250 - observer.centerX;
+      soldier.x += -305 - observer.centerX;
       soldier.z -= observer.centerZ;
     }
-    observer.centerX = observer.targetX = 250;
+    observer.centerX = observer.targetX = -305;
     observer.centerZ = observer.targetZ = 0;
     assert.ok(Math.hypot(detachment.centerX - cp.x, detachment.centerZ - cp.z) > 200);
     sim.setPaused(false);

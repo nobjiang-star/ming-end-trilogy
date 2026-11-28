@@ -406,7 +406,7 @@ test('ADR-047: SyncSimulationClient runs 20Hz fixedDt with double-buffered inter
 
 test('grand7000 spawns 3000 Ming + 3000 Jin + 1000 ambient/allies = 7000 units with valid terrain & 20Hz stepping', () => {
   setActiveScenario('sarhu');
-  const sim = new BattleSimulation(undefined, 3.0, 'sarhu');
+  const sim = new BattleSimulation(undefined, 3.0, 'sarhu', 'mass-benchmark');
   const initState = sim.getState();
 
   assert.equal(initState.mingInitial, 3000);
@@ -526,7 +526,7 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
   }
 
   // 3. Large 390-man enemy squad targeting via findSquadAt hits reliably across the full body
-  const grandSim = new BattleSimulation(undefined, 3.0, 'sarhu');
+  const grandSim = new BattleSimulation(undefined, 3.0, 'sarhu', 'mass-benchmark');
   const grandMeta = grandSim.getMetaStateWithoutSoldiers();
   const bigJin = grandMeta.squads.find((s) => s.faction === 'laterjin' && s.aliveCount >= 300)!;
   assert.ok(bigJin, 'Expected a >=300 soldier Later Jin squad in grand7000');
@@ -541,7 +541,7 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
   assert.equal(UNIT_PROFILES.laterjin_archer.rangedRange, 38.0);
 
   // Test combat doctrine on the campaign, where active enemies are present.
-  const docSim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const docSim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   docSim.setPaused(false);
   docSim.selectSquads(['ming-fire-1'], false);
   docSim.issueAttackSquad('jin-arch-1', true);
@@ -718,9 +718,9 @@ test('Doctrine Test 1: ming_archer (index 7) renderBuffer round-trip and 5-layer
   }
 
   // 3. 萨尔浒十一营混编下达推进指令 10 秒：保留 11 营（1.0x=1000, 0.5x=501）、无卡死、无 NaN、无落深水
-  const fullSim = new BattleSimulation(undefined, 1.0, 'sarhu');
+  const fullSim = new BattleSimulation(undefined, 1.0, 'sarhu', 'mass-benchmark');
   assert.equal(fullSim.getMetaStateWithoutSoldiers().mingInitial, 1000);
-  const sarhuSim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sarhuSim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   assert.equal(sarhuSim.getMetaStateWithoutSoldiers().mingInitial, 501);
   sarhuSim.setPaused(false);
   sarhuSim.selectAllMingSquads();

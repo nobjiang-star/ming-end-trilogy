@@ -37,13 +37,18 @@ async function campaign(page, width, height) {
   await page.keyboard.press('Space');
   await page.keyboard.press('Escape');
   await page.locator('.cutscene-overlay').waitFor({state:'detached'});
-  await page.evaluate(() => {
-    const app = window.__SARHU_DEMO__;
-    app.setSimSpeed(4);
-    app.setCamera(-130,-24,70,-0.63,0.72);
-  });
-  await page.keyboard.press('Control+a');
-  await page.mouse.click(width / 2, height / 2, {button:'right'});
+  const initial = await page.evaluate(() => window.__SARHU_DEMO__.getState());
+  assert.equal(initial.mingInitial, 200);
+  assert.equal(initial.jinInitial, 20);
+  assert.ok(initial.capturePoints.every(point => point.progress === 0));
+  await page.evaluate(() => window.__SARHU_DEMO__.setSimSpeed(4));
+  const marchToPoint = async id => {
+    await page.keyboard.press('Control+a');
+    await page.locator(`button[data-point="${id}"]`).click();
+    await page.waitForTimeout(1800); // let the player-facing camera pan settle
+    await page.mouse.click(width / 2, height / 2, {button:'right'});
+  };
+  await marchToPoint('cp_suzi_ford');
   await title.filter({hasText:'先锋抢关'}).waitFor({timeout:90000});
   const ford = await page.evaluate(() => window.__SARHU_DEMO__.getState().capturePoints.find(p => p.id === 'cp_suzi_ford'));
   assert.equal(ford.progress, 1);
@@ -58,6 +63,7 @@ async function campaign(page, width, height) {
     fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
     await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `ford-${width}x${height}.png`)});
   }
+  await marchToPoint('cp_east_pass');
   await title.filter({hasText:'烽火惊变'}).waitFor({timeout:240000});
   await page.keyboard.press('Escape');
   await checkContext(page);

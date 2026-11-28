@@ -2461,7 +2461,7 @@ if (vInstParams2.y > 0.05) {
     }
 
     const wantLod0 =
-      (!doCull || distSq < this.lod0DistSq) && this.lodStats.lod0 < this.maxLod0;
+      (!doCull || distSq < (this.scenario === 'sarhu' ? 130 * 130 : this.lod0DistSq)) && this.lodStats.lod0 < this.maxLod0;
     const wantLod1 =
       !wantLod0 &&
       doCull &&

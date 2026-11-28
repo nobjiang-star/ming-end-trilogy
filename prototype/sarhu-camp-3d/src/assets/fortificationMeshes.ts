@@ -473,6 +473,21 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
           basis.midZ,
           basis.yaw,
         );
+        if (fort.kind === 'earthwork_redoubt') {
+          // Two pitched planes share a ridge. Exposed rafter ends give the gate
+          // depth at the normal camera distance without another material batch.
+          const pitch = .46;
+          for (const side of [-1,1]) {
+            const x = basis.midX + side * basis.outX * 1.02;
+            const z = basis.midZ + side * basis.outZ * 1.02;
+            addBoxPart(roofGeos,basis.len+2.2,.14,2.38,x,midY+seg.height+2.18,z,basis.yaw,side*pitch);
+            for (let i=0;i<7;i++) {
+              const along = (i/6-.5)*(basis.len+1.7);
+              addBoxPart(plankGeos,.12,.14,2.6,x+basis.dirX*along,midY+seg.height+2.02,
+                z+basis.dirZ*along,basis.yaw,side*pitch);
+            }
+          }
+        } else {
         addBoxPart(
           roofGeos,
           basis.len + 3.8,
@@ -495,6 +510,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
           basis.yaw,
         );
 
+        }
         // 门前女墙垛口
         const merlonCount = Math.max(3, Math.floor(basis.len / 1.8));
         for (let m = 0; m < merlonCount; m++) {
@@ -578,6 +594,16 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
       const cwX = basis.midX - basis.outX * catwalkOffset;
       const cwZ = basis.midZ - basis.outZ * catwalkOffset;
       const cwY = midY + fort.wallHeight;
+      if (fort.kind === 'earthwork_redoubt') {
+        const boards = Math.ceil(basis.len / .63);
+        const width = basis.len / boards;
+        for (let i = 0; i < boards; i++) {
+          const t = width * (i + .5) - basis.len / 2;
+          const y = THREE.MathUtils.lerp(ya, yb, (i + .5) / boards) + fort.wallHeight;
+          addBoxPart(plankGeos, width - .035, .16, catwalkW + .12 * Math.sin(i * 2.3),
+            cwX + basis.dirX * t, y - .08, cwZ + basis.dirZ * t, basis.yaw);
+        }
+      } else {
       addBoxPart(
         plankGeos,
         basis.len + 1.4,
@@ -588,6 +614,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
         cwZ,
         basis.yaw,
       );
+      }
       // 栈道纵梁与地脚立柱
       const postCount = Math.max(2, Math.floor(basis.len / 4.2) + 1);
       for (let p = 0; p < postCount; p++) {
@@ -603,7 +630,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
       const sillX = basis.midX + basis.outX * 0.36;
       const sillZ = basis.midZ + basis.outZ * 0.36;
       addBoxPart(parapetGeos, basis.len + 1.25, 0.48, 0.56, sillX, cwY + 0.22, sillZ, basis.yaw);
-      const merlonN = Math.max(2, Math.floor(basis.len / 2.2));
+      const merlonN = fort.kind === 'earthwork_redoubt' ? 0 : Math.max(2, Math.floor(basis.len / 2.2));
       for (let m = 0; m < merlonN; m++) {
         const t = (m + 0.5) / merlonN - 0.5;
         const mx = sillX + basis.dirX * (t * (basis.len - 0.5));
@@ -642,7 +669,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
       }
 
       // D) 外缘削尖木栅桩（非 watchtower 段沿墙脚外斜插；watchtower 则在台基腰线插护桩）
-      const stakeStep = fort.kind === 'watchtower' ? 1.15 : 0.72;
+      const stakeStep = fort.id === 'east_slope_redoubt' ? 2.3 : fort.kind === 'watchtower' ? 1.15 : 0.72;
       const stakeCount = Math.max(4, Math.floor(basis.len / stakeStep));
       const stakeOutDist = seg.thickness * 0.66;
       for (let k = 0; k <= stakeCount; k++) {
@@ -761,7 +788,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
     if (fort.id === 'suzi_ford_redoubt') {
       const cosF = Math.cos(fort.facing);
       const sinF = Math.sin(fort.facing);
-      for (const lx of [-10.3, 10.3]) {
+      for (const lx of [-10.3]) {
         const lz = -1.65;
         const wx = fort.center.x + lx * cosF + lz * sinF;
         const wz = fort.center.z - lx * sinF + lz * cosF;
@@ -977,7 +1004,7 @@ export function createFortificationVisuals(scenario: ScenarioId, textures = getA
   }
 
   if (roofGeos.length > 0) {
-    for (const g of roofGeos) applyVertexColor(g, [0.085, 0.072, 0.062]);
+    for (const g of roofGeos) applyVertexColor(g, [0.31, 0.25, 0.18]);
     for (const g of ironGeos) applyVertexColor(g, [0.055, 0.061, 0.072]);
     roofGeos.push(...ironGeos);
     const mergedRoof = mergeGeometries(roofGeos, false);

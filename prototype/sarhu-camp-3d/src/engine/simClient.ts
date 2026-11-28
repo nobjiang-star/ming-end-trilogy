@@ -148,13 +148,14 @@ export class SyncSimulationClient implements ISimulationClient {
   private metaState: Omit<SimulationState, 'soldiers'>;
   private lastSimMs = 0;
 
-  constructor(scaleRatio = 0.5, scenario: ScenarioId = 'sarhu', fixedDt = 0.05) {
+  constructor(scaleRatio = 0.5, scenario: ScenarioId = 'sarhu', fixedDt = 0.05,
+    deployment: 'campaign' | 'mass-benchmark' = 'campaign') {
     const initCap = scaleRatio >= 2.5 ? 8192 : 2600;
     this.prevRenderBuffer = createSoldierRenderBuffer(initCap);
     this.renderBuffer = createSoldierRenderBuffer(initCap);
     setActiveScenario(scenario);
     invalidateTerrainCache();
-    this.sim = new BattleSimulation(undefined, scaleRatio, scenario);
+    this.sim = new BattleSimulation(undefined, scaleRatio, scenario, deployment);
     this.clock = new FixedTimestepClock(fixedDt, 0.1, 4);
     this.sim.packRenderBuffer(this.renderBuffer);
     copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);

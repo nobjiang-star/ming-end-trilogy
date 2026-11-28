@@ -489,11 +489,14 @@ export class LaterJinAIController {
     forceWave3 = false,
     forceWave4 = false,
     capturePoints: readonly CapturePointState[] = [],
+    storySchedule = false,
   ): AiUpdateResult {
     const newSpawns: JinSquadSpawnSpec[] = [];
 
     for (const wave of REINFORCEMENT_WAVES) {
-      const fired =
+      const fired = storySchedule
+        ? (wave.waveIndex === 2 ? jilinTriggered : wave.waveIndex === 3 ? forceWave3 : forceWave4)
+        :
         wave.waveIndex === 2
           ? (wave.triggerOnJilin ? jilinTriggered : timeSec >= wave.triggerTimeSec) ||
             forceWave3 ||
