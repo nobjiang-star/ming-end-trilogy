@@ -349,6 +349,7 @@ export class BattleSimulation {
   private scenario: ScenarioId = 'sarhu';
   private guideIndex = 0;
   private guideEnd = 0;
+  private trainingEnemyArrivalSec: number | null = null;
   private trainingCampCapture = 0;
   private trainingOrdered = false;
   private trainingDrillId: TrainingDrillId | null = null;
@@ -465,6 +466,7 @@ export class BattleSimulation {
     this.trainingCampCapture = 0;
     this.trainingOrdered = false;
     this.trainingDrillId = drill;
+    this.trainingEnemyArrivalSec = null;
     [this.guideIndex, this.guideEnd] = fieldGuideRange(drill);
     this.trainingDrillCleared = false;
     this.trainingDrillFailed = false;
@@ -1652,7 +1654,7 @@ export class BattleSimulation {
         o2.progressText = `${this.guideIndex}/${this.guideEnd}`;
         o2.status = this.guideIndex === this.guideEnd ? 'done' : 'active';
         o3.title = '对练敌军';
-        o3.progressText = `${jinAlive} / ${this.jinInitial}`;
+        o3.progressText = this.trainingEnemyArrivalSec === null ? '练完五步后入场' : `${jinAlive} / ${this.jinInitial}`;
       }
       if (this.outcome === 'TRAINING_VICTORY') {
         battleRating = mingAlive / Math.max(1, this.mingInitial) >= 0.65 ? '甲' : '乙';
@@ -1854,32 +1856,26 @@ export class BattleSimulation {
       this.createSquad(flag.id, flag.name, 'ming', flag.unitType, TRAINING_STRENGTH,
         flag.x, flag.z, Math.PI / 2, 'HOLD_FORMATION', 1, true);
     }
-    const target = (id: string, name: string, type: UnitType, count: number, x: number, z: number) =>
-      this.createSquad(id, name, 'laterjin', type, count, x, z, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
-    // Twenty real hundred-member flags. The three forward flags participate in the opening duel.
-    for (let column = 0; column < 4; column++) {
-      for (let lane = 0; lane < 5; lane++) {
-        const index = column * 5 + lane;
-        let x = 21 + column * 19;
-        let z = (lane - 2) * 28;
-        let id = `train-jin-line-${index}`;
-        let type: UnitType = column === 3 ? 'laterjin_cavalry' : column === 2 ? 'laterjin_archer' : 'laterjin_heavy_melee';
-        if (this.trainingDrillId) {
-          // Keep the practice lanes clear of the observing formation during numbered lessons.
-          if (this.trainingDrillId === 'final_assault') x = [-86, -69, 77, 92][column];
-          if (index === 0 && this.trainingDrillId === 'drill_fire_archer') { id = 'drill-jin-heavy'; x = 12; z = -51; }
-          if (index === 2 && this.trainingDrillId === 'drill_wagon_artillery') { id = 'drill-jin-heavy'; x = 4; z = 12; }
-        } else {
-          if (index === 1) { id = 'train-jin-cav'; type = 'laterjin_cavalry'; x = 24; z = -22; }
-          if (index === 2) { id = 'train-jin-gate'; x = 4; z = 0; }
-          if (index === 3) { id = 'train-jin-arch'; type = 'laterjin_archer'; x = 15; z = -5; }
-        }
-        target(id, `假想敌 · 第${index + 1}阵`, type, TRAINING_STRENGTH, x, z);
-      }
-    }
     this.selectAllMingSquads();
     this.updateSquadDoctrineStates();
     this.refreshSquadStats();
+  }
+
+  private deployTrainingOpposition(): void {
+    this.trainingEnemyArrivalSec = this.timeSec;
+    for (let column = 0; column < 4; column++) {
+      for (let lane = 0; lane < 5; lane++) {
+        const index = column * 5 + lane;
+        const cavalryPatrol = index === 1;
+        const type: UnitType = cavalryPatrol || column === 3 ? 'laterjin_cavalry'
+          : column === 2 || index === 3 ? 'laterjin_archer' : 'laterjin_heavy_melee';
+        this.createSquad(cavalryPatrol ? 'train-jin-cav' : `train-jin-line-${index}`,
+          `假想敌 · 第${index + 1}阵`, 'laterjin', type, TRAINING_STRENGTH,
+          47 + column * 14, (lane - 2) * 28, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
+      }
+    }
+    this.wave1InitialJin = this.totalExpectedJin = this.jinInitial;
+    this.objectiveText = '五步操练完成。敌军二十阵已从东侧入场，准备迎战。';
   }
 
   /**
@@ -2448,7 +2444,8 @@ export class BattleSimulation {
 
   private updateTrainingAI(): void {
     // In the marksmanship lessons the sparring formations hold their marked ground.
-    if (this.trainingDrillId) return;
+    if (this.trainingDrillId || this.jinInitial === 0) return;
+    const sparringSec = this.timeSec - (this.trainingEnemyArrivalSec ?? 0);
     let mingCrossedMid = false;
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i];
@@ -2513,7 +2510,7 @@ export class BattleSimulation {
           tgt.orderState === 'WAVERING' ||
           tgt.orderState === 'ROUTED' ||
           sq.meleeRatio >= 0.25 ||
-          this.timeSec >= 32;
+          sparringSec >= 32;
 
         if (shouldSaberCharge) {
           sq.aiMode = 'SABER_CHARGE';
@@ -2525,7 +2522,7 @@ export class BattleSimulation {
           sq.targetX = tgt.centerX;
           sq.targetZ = tgt.centerZ;
           sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, -1.65);
-        } else if (mingCrossedMid || this.timeSec >= 8 || underAttack || dist <= 32) {
+        } else if (mingCrossedMid || sparringSec >= 8 || underAttack || dist <= 32) {
           // 训练场巡哨轻骑先行左倾绕射，体现游射机动感后再伺机拔刀冲阵
           const rx = sq.centerX - tgt.centerX;
           const rz = sq.centerZ - tgt.centerZ;
@@ -6321,7 +6318,7 @@ export class BattleSimulation {
   private advanceFieldGuide(): void {
     this.guideIndex++;
     if (this.guideIndex < this.guideEnd) this.objectiveText = FIELD_GUIDE[this.guideIndex].text;
-    else this.objectiveText = '引导演练完成，迎战对阵各营。';
+
   }
 
   private evaluateTrainingOutcome(): void {
@@ -6342,6 +6339,11 @@ export class BattleSimulation {
           !squad.members.some(m => m.alive && m.wagonReforming)) this.advanceFieldGuide();
     }
     if (!this.trainingDrillId) {
+      if (this.guideIndex < this.guideEnd) return;
+      if (this.trainingEnemyArrivalSec === null) {
+        this.deployTrainingOpposition();
+        return;
+      }
       if (this.squads.every(s => s.faction !== 'laterjin' || !s.aliveCount || s.orderState === 'ROUTED')) {
         this.outcome = 'TRAINING_VICTORY';
         this.objectiveText = '对练获胜，敌军各阵已退。';

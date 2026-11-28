@@ -48,7 +48,7 @@ export interface HudCallbacks {
   onToggleWorldBanners: () => void;
   onTogglePause: () => void;
   onCycleSimSpeed: () => void;
-  onStartTraining: () => void;
+  onStartTraining: (freePractice?: boolean) => void;
   onStartCampaign: () => void;
   onResumeCurrentMode: () => void;
   onOpenModeSelect: () => void;
@@ -651,7 +651,8 @@ export class HudController {
                 <li><strong>明军车营·佛郎机炮车</strong>：64m 铁弹破甲溅射、V 键切 36m 虎蹲霰弹，驻阵庇护 11.5m 内步兵。</li>
                 <li><strong>编制出处</strong>：《练兵实纪》载千总、把总等职，各部辖额有别。校场取十阵百人，方便点兵与换阵。</li>
               </ul>
-              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">进入新手训练营</button>
+              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">六幕专项教学</button>
+              <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="free-practice">自由演练 · 五步后迎敌</button>
             </section>
 
             <section class="mode-card campaign" data-mode-card="sarhu">
@@ -1134,6 +1135,9 @@ export class HudController {
     });
     this.elStartTrainingBtn.addEventListener('click', () => {
       this.callbacks.onStartTraining();
+    });
+    this.q('[data-action="free-practice"]').addEventListener('click', () => {
+      this.callbacks.onStartTraining(true);
     });
     this.elStartCampaignBtn.addEventListener('click', () => {
       this.callbacks.onStartCampaign();

@@ -160,7 +160,7 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   const t1 = client.getMetaState();
   assert.equal(t1.scenario, 'training');
   assert.equal(t1.mingInitial, 1000);
-  assert.equal(t1.jinInitial, 2 * t1.mingInitial);
+  assert.equal(t1.jinInitial, 0);
 
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
@@ -195,7 +195,7 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
 });
 
 test('Later Jin cavalry performs mobile left-arc archery with upperYawRad twist and switches to saber under ADR-033 speed cap', () => {
-  const trainClient = new SyncSimulationClient(0.5, 'training', 0.05);
+  const trainClient = doctrineArena();
   trainClient.setPaused(false);
   trainClient.selectAllMingSquads();
   trainClient.issueCommand('HOLD_FORMATION');
@@ -1695,7 +1695,7 @@ test('Training muster counts real members, fixed flags, crews, and eligible squa
     sim.loadTrainingDrill(id);
     const st = sim.getState();
     assert.equal(st.mingInitial, 1000);
-    assert.equal(st.jinInitial, 2000);
+    assert.equal(st.jinInitial, 0);
     const ming = st.soldiers.filter(s => s.faction === 'ming' && s.alive);
     assert.equal(new Set(ming.map(s => s.id)).size, 1000);
     assert.deepEqual(st.squads.filter(s => s.faction === 'ming').map(s => s.id), TRAINING_ROSTER.map(s => s.id));
@@ -1788,19 +1788,29 @@ test('Six playable drills require their own actions and settle on the eastern mu
   }
 });
 
-test('Free training keeps live sparring targets within reach of the ten-vehicle salvo', () => {
+test('Free practice deploys twenty eastern flags exactly once after the final shell lands', () => {
   const sim = new BattleSimulation(undefined, 1, 'training');
-  sim.selectSquads(['train-wagon']);
-  const target = sim.getState().squads.find(s => s.id === 'train-jin-gate')!;
-  const hp = () => sim['squadMap'].get(target.id)!.members.reduce((total, m) => total + Math.max(0, m.hp), 0);
-  const before = hp();
-  assert.equal(sim.issueGroundFire(target.centerX, target.centerZ), 1);
-  const events: BattleEvent[] = [];
-  for (let i = 0; i < 40; i++) events.push(...sim.stepOnly(.05));
-  assert.ok(events.some(e => e.type === 'cannon_fire' && e.squadId === 'train-wagon' && e.count === 10));
-  assert.ok(events.some(e => e.type === 'cannon_impact' && e.squadId === 'train-wagon'));
-  assert.ok(hp() < before);
-  assert.equal(sim.getOutcome(), 'ONGOING');
-  sim.toggleFireMode();
-  assert.equal(sim.getState().squads.find(s => s.id === 'train-wagon')!.fireMode, 'SALVO_FIRE');
+  const tick = (seconds: number) => { for (let i = 0; i < seconds * 20; i++) sim.stepOnly(.05); };
+  const peaceful = () => {
+    const state = sim.getState();
+    assert.equal(state.outcome, 'ONGOING');
+    assert.equal(state.jinInitial, 0);
+    assert.ok(state.soldiers.every(s => s.faction === 'ming'));
+  };
+  tick(35);
+  peaceful();
+  for (const [id, x, z] of [['train-cav', -34, -39], ['train-arch', -9, -49]] as const) {
+    sim.selectSquads([id]); sim.issueMove(x, z); tick(25); peaceful();
+  }
+  assert.equal(sim.issueGroundFire(12, -51), 1); tick(5); peaceful();
+  sim.selectSquads(['train-wagon']); sim.issueMove(-39, 6); tick(35); peaceful();
+  assert.equal(sim.getState().fieldGuideIndex, 4);
+  assert.equal(sim.issueGroundFire(-10, 19), 1); tick(10); peaceful();
+  assert.equal(sim.issueGroundFire(-10, 12), 1); tick(.1); peaceful();
+  for (let i = 0; i < 400 && !sim.getMetaStateWithoutSoldiers().jinInitial; i++) sim.stepOnly(.05);
+  const deployed = sim.getState();
+  assert.equal(deployed.soldiers.filter(s => s.faction === 'laterjin').length, 2000);
+  assert.ok(deployed.squads.filter(s => s.faction === 'laterjin').every(s => s.centerX >= 46));
+  tick(3); assert.equal(sim.getState().jinInitial, 2000);
+  sim.reset(1, 'training'); peaceful();
 });

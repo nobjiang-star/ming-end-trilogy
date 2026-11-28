@@ -456,8 +456,8 @@ class SarhuBattleApp {
         this.sound.unlock();
         this.cycleSimSpeed(1);
       },
-      onStartTraining: () => {
-        this.startBattle('tutorial');
+      onStartTraining: (freePractice = false) => {
+        this.startBattle(freePractice ? 'free' : 'tutorial');
       },
       onStartCampaign: () => {
         this.startBattle('direct');
@@ -1677,8 +1677,8 @@ class SarhuBattleApp {
     this.refreshHudNow();
   }
 
-  private startBattle(mode: 'auto' | 'tutorial' | 'direct' = 'direct'): void {
-    const enterTraining = mode === 'tutorial';
+  private startBattle(mode: 'auto' | 'free' | 'tutorial' | 'direct' = 'direct'): void {
+    const enterTraining = mode === 'tutorial' || mode === 'free';
     if (!enterTraining && !this.tutorial.hasCompletedBefore()) {
       this.tutorial.markCompletedBefore();
       this.hud.setBriefingTutorialState(true);
@@ -1688,7 +1688,7 @@ class SarhuBattleApp {
     this.sound.startAmbience();
     if (enterTraining) {
       this.switchScenario('training', {
-        startTutorial: true,
+        startTutorial: mode === 'tutorial',
         showBriefing: false,
       });
       return;
