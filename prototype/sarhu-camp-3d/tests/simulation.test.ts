@@ -1811,12 +1811,12 @@ test('Free practice teaches posture changes and waits for an explicit muster ord
   peaceful();
   sim.startTrainingOpposition(); sim.startTrainingOpposition();
   const deployed = sim.getState();
-  assert.equal(deployed.squads.filter(s => s.faction === 'laterjin').length, 15);
-  assert.equal(deployed.jinInitial, deployed.mingInitial * 1.5);
+  assert.equal(deployed.squads.filter(s => s.faction === 'laterjin').length, 10);
+  assert.equal(deployed.jinInitial, deployed.mingInitial);
   assert.ok(deployed.squads.filter(s => s.faction === 'laterjin').every(s => s.centerX >= 46));
   sim.reset(1, 'training'); peaceful();
   sim.startTrainingOpposition();
-  assert.equal(sim.getState().jinInitial, 1500);
+  assert.equal(sim.getState().jinInitial, 1000);
   sim.loadTrainingDrill('basics'); sim.startTrainingOpposition();
   assert.equal(sim.getState().jinInitial, 0);
 });

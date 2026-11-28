@@ -1901,19 +1901,21 @@ export class BattleSimulation {
     if (this.scenario !== 'training' || this.trainingDrillId || this.outcome !== 'ONGOING' ||
         this.trainingEnemyArrivalSec !== null) return;
     this.trainingEnemyArrivalSec = this.timeSec;
-    for (let column = 0; column < 3; column++) {
-      for (let lane = 0; lane < 5; lane++) {
-        const index = column * 5 + lane;
-        const cavalryPatrol = index === 1;
-        const type: UnitType = cavalryPatrol || column === 2 ? 'laterjin_cavalry'
-          : column === 1 || index === 3 ? 'laterjin_archer' : 'laterjin_heavy_melee';
-        this.createSquad(cavalryPatrol ? 'train-jin-cav' : `train-jin-line-${index}`,
+    // Ten hundred-strong flags, retaining the previous 2:4:4 melee/bow/cavalry mix.
+    const ranks: UnitType[][] = [
+      ['laterjin_heavy_melee', 'laterjin_cavalry', 'laterjin_heavy_melee', 'laterjin_archer', 'laterjin_cavalry'],
+      ['laterjin_cavalry', 'laterjin_archer', 'laterjin_archer', 'laterjin_archer', 'laterjin_cavalry'],
+    ];
+    for (const [column, rank] of ranks.entries()) {
+      for (const [lane, type] of rank.entries()) {
+        const index = column * rank.length + lane;
+        this.createSquad(index === 1 ? 'train-jin-cav' : `train-jin-line-${index}`,
           `假想敌 · 第${index + 1}阵`, 'laterjin', type, TRAINING_STRENGTH,
           47 + column * 19, (lane - 2) * 28, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
       }
     }
     this.wave1InitialJin = this.totalExpectedJin = this.jinInitial;
-    this.objectiveText = '敌军十五阵已从东侧入场。';
+    this.objectiveText = '敌军十阵已从东侧入场。';
   }
 
   /**
