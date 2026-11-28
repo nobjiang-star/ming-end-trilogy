@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FIELD_GUIDE } from '../shared/trainingRoster';
 import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
   CLIFF_ROCK_SLOPE,
@@ -334,6 +335,7 @@ export class HudController {
   private readonly elTopbarTitle: HTMLElement;
   private readonly elTopbarBadge: HTMLElement;
   private readonly elStage: HTMLElement;
+  private readonly elGuideMark: HTMLElement;
   private readonly elObjectivesBar: HTMLElement;
   private readonly elObjective: HTMLElement;
   private readonly elMingLabel: HTMLElement;
@@ -497,6 +499,7 @@ export class HudController {
         </div>
       </header>
 
+      <div class="field-guide-mark hidden" data-el="guide-mark" aria-hidden="true"><span></span></div>
       <div class="hud-objectives-bar" data-el="objectives-bar"></div>
       <div class="hud-toast hidden" data-el="toast"></div>
 
@@ -686,6 +689,7 @@ export class HudController {
     this.elTopbarTitle = this.q('[data-el="topbar-title"]');
     this.elTopbarBadge = this.q('[data-el="topbar-badge"]');
     this.elStage = this.q('[data-el="stage"]');
+    this.elGuideMark = this.q('[data-el="guide-mark"]');
     this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
     this.elObjective = this.q('[data-el="objective"]');
     this.elMingLabel = this.q('[data-el="ming-label"]');
@@ -1409,6 +1413,16 @@ export class HudController {
   ): void {
     // 3D 世界编队旗牌每帧无节流投影刷新，避免转镜掉帧脱节
     this.updateWorldBanners(state, camera, perfInfo);
+    const guide = state.fieldGuideIndex === undefined ? undefined : FIELD_GUIDE[state.fieldGuideIndex];
+    if (guide) {
+      this.tmpProj.set(guide.x, sampleTerrainHeight(guide.x, guide.z) + 0.05, guide.z).project(camera);
+      this.elGuideMark.style.left = `${50 + this.tmpProj.x * 50}%`;
+      this.elGuideMark.style.top = `${50 - this.tmpProj.y * 50}%`;
+      this.elGuideMark.classList.toggle('hidden', Math.abs(this.tmpProj.z) > 1);
+      this.elGuideMark.classList.toggle('fire', guide.kind === 'fire');
+      const label = this.elGuideMark.firstElementChild!;
+      if (label.textContent !== guide.label) label.textContent = guide.label;
+    } else this.elGuideMark.classList.add('hidden');
 
     const selectedSquads = state.squads.filter((s) => s.selected);
     const selSig = selectedSquads
@@ -2742,6 +2756,15 @@ export class HudController {
       }
     }
 
+    const guide = state.fieldGuideIndex === undefined ? undefined : FIELD_GUIDE[state.fieldGuideIndex];
+    if (guide) {
+      const p = worldToMinimapPx(guide.x, guide.z, size, mapHalf);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      ctx.strokeStyle = guide.kind === 'fire' ? '#ff764c' : '#ffdc5e';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
     const corners: [number, number][] = [
       [-1, 1],
       [1, 1],
@@ -2796,7 +2819,9 @@ export class HudController {
       return;
     }
 
-    const copy = OUTCOME_COPY[displayOutcome];
+    const copy = displayOutcome === 'TRAINING_VICTORY' && !state.trainingDrillId
+      ? { ...OUTCOME_COPY.TRAINING_VICTORY, badge: '校场对练', title: '对练告捷', body: '敌军各阵已退，校场对练结束。' }
+      : OUTCOME_COPY[displayOutcome];
     const isTrainingOutcome =
       displayOutcome === 'TRAINING_VICTORY' || state.scenario === 'training';
     const isTrainingVictory = displayOutcome === 'TRAINING_VICTORY';
@@ -2806,7 +2831,7 @@ export class HudController {
     const sealChar = isTrainingVictory ? '克' : state.battleRating;
     const ratingText = isTrainingVictory
       ? state.battleRating === '甲'
-        ? '甲等·破寨凌厉'
+        ? '甲等·整军有方'
         : '乙等·稳扎稳打'
       : state.battleRating === '甲'
         ? '甲等·胆略绝伦'

@@ -3409,3 +3409,14 @@ body {
 [data-scenario="training"] .shape-btn[aria-pressed="true"] { background: #694326; color: #fff4d8; }
 #scene-canvas.cursor-ground-fire { cursor: crosshair; }
 #scene-canvas.cursor-ground-fire.ground-fire-unavailable { cursor: not-allowed; }
+
+.field-guide-mark {
+  position: absolute; z-index: 8; transform: translate(-50%, -50%); pointer-events: none;
+  width: 36px; height: 20px; border: 3px solid #ffdc5e; border-radius: 50%;
+  background: #ecc14736; box-shadow: 0 0 0 2px #443019;
+}
+.field-guide-mark.fire { border-color: #ff764c; background: #ee593136; }
+.field-guide-mark span {
+  position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%);
+  white-space: nowrap; padding: 2px 6px; background: #352d22ee; color: #fff5d5; font-size: 13px;
+}

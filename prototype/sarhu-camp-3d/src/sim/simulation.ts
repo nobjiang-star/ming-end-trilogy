@@ -132,7 +132,7 @@ import {
   type SeparationBody,
   type SquadMoveTarget,
 } from './formations';
-import { TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
+import { FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
@@ -211,7 +211,6 @@ interface InternalSquad {
   trainingPosture?: TrainingPosture;
   practicedPostures?: Set<TrainingPosture>;
   marchedOut?: boolean;
-  groundPracticeLanded?: boolean;
   formationShape: FormationShape;
   customCols: number | null;
   attackTargetSquadId: string | null;
@@ -348,6 +347,8 @@ export class BattleSimulation {
   private readonly separationGrid = new SpatialSeparationGrid();
 
   private scenario: ScenarioId = 'sarhu';
+  private guideIndex = 0;
+  private guideEnd = 0;
   private trainingCampCapture = 0;
   private trainingOrdered = false;
   private trainingDrillId: TrainingDrillId | null = null;
@@ -464,6 +465,7 @@ export class BattleSimulation {
     this.trainingCampCapture = 0;
     this.trainingOrdered = false;
     this.trainingDrillId = drill;
+    [this.guideIndex, this.guideEnd] = fieldGuideRange(drill);
     this.trainingDrillCleared = false;
     this.trainingDrillFailed = false;
     this.evacuatedSoldiers = 0;
@@ -524,6 +526,7 @@ export class BattleSimulation {
       }
       this.totalExpectedJin = this.wave1InitialJin + extraJin;
     }
+    if (this.scenario === 'training' && this.guideIndex < this.guideEnd) this.objectiveText = FIELD_GUIDE[this.guideIndex].text;
     this.processDispatches();
   }
 
@@ -532,7 +535,7 @@ export class BattleSimulation {
    */
   public loadTrainingDrill(drillId: TrainingDrillId): void {
     this.resetBattle(undefined, 'training', drillId);
-    this.objectiveText = TRAINING_DRILLS[drillId].text;
+    if (!this.guideEnd) this.objectiveText = TRAINING_DRILLS[drillId].text;
     this.selectSquads(TRAINING_DRILLS[drillId].squads);
   }
 
@@ -1524,19 +1527,24 @@ export class BattleSimulation {
     if (this.simTick === 1 || this.simTick % DOCTRINE_GEOMETRY_TUNING.EVAL_INTERVAL_TICKS === 0) {
       this.updateSquadDoctrineStates();
     }
+    const musterOnly = this.trainingDrillId === 'final_assault';
     this.updateTrainingAI();
     this.updateSquadNavigationAndEvac(safeDt);
     for (const impact of this.pendingImpacts) {
       if (impact.targetSquadId === null && impact.remainingSec <= safeDt) {
         const shooter = this.squadMap.get(impact.attackerSquadId);
-        if (shooter?.trainingPosture) shooter.groundPracticeLanded = true;
+        const step = this.guideIndex < this.guideEnd ? FIELD_GUIDE[this.guideIndex] : undefined;
+        if (step?.kind === 'fire' && shooter?.id === step.squad && impact.targetX !== undefined && impact.targetZ !== undefined &&
+            hypot(impact.targetX - step.x, impact.targetZ - step.z) <= 4) this.advanceFieldGuide();
       }
     }
     this.updatePendingImpacts(safeDt);
     this.updateSoldiersMovement(safeDt);
-    this.updateRangedCombat(safeDt);
-    this.updateMeleeCombat(safeDt);
-    this.updateMoraleAndOrder(safeDt);
+    if (!musterOnly) {
+      this.updateRangedCombat(safeDt);
+      this.updateMeleeCombat(safeDt);
+      this.updateMoraleAndOrder(safeDt);
+    }
     this.refreshSquadStats();
     this.evaluateTrainingOutcome();
   }
@@ -1632,13 +1640,20 @@ export class BattleSimulation {
       o1.status = 'done';
       o1.progressText = `${mingAlive} / ${this.mingInitial}`;
       o2.title = '本幕军令';
-      o2.detail = TRAINING_DRILLS[this.trainingDrillId ?? 'final_assault'].text;
+      o2.detail = this.guideEnd ? this.objectiveText : TRAINING_DRILLS[this.trainingDrillId ?? 'final_assault'].text;
       o2.status = this.trainingDrillCleared ? 'done' : 'active';
       o2.progressText = this.trainingOrdered ? '已传令' : '待传令';
       o3.title = '会操考核';
       o3.detail = this.objectiveText;
       o3.status = this.trainingDrillCleared ? 'done' : 'active';
       o3.progressText = `${Math.round(this.trainingCampCapture * 100)}%`;
+      if (!this.trainingDrillId) {
+        o2.title = '校场引导';
+        o2.progressText = `${this.guideIndex}/${this.guideEnd}`;
+        o2.status = this.guideIndex === this.guideEnd ? 'done' : 'active';
+        o3.title = '对练敌军';
+        o3.progressText = `${jinAlive} / ${this.jinInitial}`;
+      }
       if (this.outcome === 'TRAINING_VICTORY') {
         battleRating = mingAlive / Math.max(1, this.mingInitial) >= 0.65 ? '甲' : '乙';
       }
@@ -1706,6 +1721,7 @@ export class BattleSimulation {
 
     return {
       scenario: this.scenario,
+      fieldGuideIndex: this.scenario === 'training' && this.guideIndex < this.guideEnd ? this.guideIndex : undefined,
       trainingCampCapture: this.trainingCampCapture,
       trainingDrillId: this.trainingDrillId,
       trainingDrillCleared: this.trainingDrillCleared,
@@ -1840,17 +1856,26 @@ export class BattleSimulation {
     }
     const target = (id: string, name: string, type: UnitType, count: number, x: number, z: number) =>
       this.createSquad(id, name, 'laterjin', type, count, x, z, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
-    if (this.trainingDrillId === 'drill_fire_archer') {
-      target('drill-jin-heavy', '北侧步兵靶阵', 'laterjin_heavy_melee', 36, 10, -54);
-      target('drill-jin-heavy-2', '南侧步兵靶阵', 'laterjin_heavy_melee', 36, 10, 54);
-    } else if (this.trainingDrillId === 'drill_wagon_artillery') {
-      target('drill-jin-heavy', '车营重甲靶阵', 'laterjin_heavy_melee', 60, -5, 0);
-    } else if (!this.trainingDrillId || this.trainingDrillId === 'final_assault') {
-      // Free sparring has a nearby opponent for each arm. The final muster leaves its flag lanes open.
-      const final = this.trainingDrillId === 'final_assault';
-      target('train-jin-arch', '假想敌 · 弓步阵', 'laterjin_archer', 32, final ? 84 : 15, final ? -65 : -5);
-      target('train-jin-gate', '假想敌 · 重步靶阵', 'laterjin_heavy_melee', 48, final ? 84 : 4, final ? 65 : 0);
-      if (!final) target('train-jin-cav', '假想敌 · 巡场马队', 'laterjin_cavalry', 28, 24, -22);
+    // Twenty real hundred-member flags. The three forward flags participate in the opening duel.
+    for (let column = 0; column < 4; column++) {
+      for (let lane = 0; lane < 5; lane++) {
+        const index = column * 5 + lane;
+        let x = 21 + column * 19;
+        let z = (lane - 2) * 28;
+        let id = `train-jin-line-${index}`;
+        let type: UnitType = column === 3 ? 'laterjin_cavalry' : column === 2 ? 'laterjin_archer' : 'laterjin_heavy_melee';
+        if (this.trainingDrillId) {
+          // Keep the practice lanes clear of the observing formation during numbered lessons.
+          if (this.trainingDrillId === 'final_assault') x = [-86, -69, 77, 92][column];
+          if (index === 0 && this.trainingDrillId === 'drill_fire_archer') { id = 'drill-jin-heavy'; x = 12; z = -51; }
+          if (index === 2 && this.trainingDrillId === 'drill_wagon_artillery') { id = 'drill-jin-heavy'; x = 4; z = 12; }
+        } else {
+          if (index === 1) { id = 'train-jin-cav'; type = 'laterjin_cavalry'; x = 24; z = -22; }
+          if (index === 2) { id = 'train-jin-gate'; x = 4; z = 0; }
+          if (index === 3) { id = 'train-jin-arch'; type = 'laterjin_archer'; x = 15; z = -5; }
+        }
+        target(id, `假想敌 · 第${index + 1}阵`, type, TRAINING_STRENGTH, x, z);
+      }
     }
     this.selectAllMingSquads();
     this.updateSquadDoctrineStates();
@@ -2444,6 +2469,14 @@ export class BattleSimulation {
       const dist = hypot(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ);
       const underAttack = sq.aliveCount < sq.initialCount || sq.timeSinceDamage < 4.0;
 
+      if (sq.id.startsWith('train-jin-line-') && (this.guideIndex >= this.guideEnd || mingCrossedMid || underAttack)) {
+        sq.command = 'ATTACK';
+        sq.aiTargetSquadId = tgt.id;
+        sq.targetX = tgt.centerX;
+        sq.targetZ = tgt.centerZ;
+        sq.facing = safeAtan2(tgt.centerX - sq.centerX, tgt.centerZ - sq.centerZ, sq.facing);
+        continue;
+      }
       if (sq.id === 'train-jin-arch' || sq.id === 'train-jin-south-arch') {
         const homeX = sq.id === 'train-jin-south-arch' ? 18 : 15;
         const homeZ = sq.id === 'train-jin-south-arch' ? 12 : -5;
@@ -2976,7 +3009,7 @@ export class BattleSimulation {
             }
           }
         } else if (sq.command === 'MOVE') {
-          if (sq.attackMove) {
+          if (sq.attackMove && this.trainingDrillId !== 'final_assault') {
             const detectRange =
               sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer'
                 ? isOnJilinCliff(sq.centerX, sq.centerZ)
@@ -3521,7 +3554,7 @@ export class BattleSimulation {
       const prevZ = s.z;
 
       const isTierA = isTraining || sq.nearestEnemyDist <= tierARadius || sq.meleeRatio > 0;
-      const engageRadius = isTierA ? this.computeEngageRadius(sq, s.unitType) : 0;
+      const engageRadius = isTierA && this.trainingDrillId !== 'final_assault' ? this.computeEngageRadius(sq, s.unitType) : 0;
       let nearbyEnemy: InternalSoldier | null = null;
       let nearbyDist = Infinity;
       if (engageRadius > 0) {
@@ -6285,6 +6318,12 @@ export class BattleSimulation {
     return false;
   }
 
+  private advanceFieldGuide(): void {
+    this.guideIndex++;
+    if (this.guideIndex < this.guideEnd) this.objectiveText = FIELD_GUIDE[this.guideIndex].text;
+    else this.objectiveText = '引导演练完成，迎战对阵各营。';
+  }
+
   private evaluateTrainingOutcome(): void {
     if (this.trainingDrillCleared) return;
     const drill = this.trainingDrillId ?? 'final_assault';
@@ -6293,6 +6332,20 @@ export class BattleSimulation {
     if (active.every(sq => sq.evacuated || !sq.aliveCount)) {
       this.trainingDrillFailed = true;
       this.outcome = 'OVERRUN';
+      return;
+    }
+    if (this.guideIndex < this.guideEnd) {
+      const step = FIELD_GUIDE[this.guideIndex];
+      const squad = this.squadMap.get(step.squad)!;
+      if (squad.aliveCount && step.kind === 'move' && squad.command === 'HOLD_FORMATION' &&
+          hypot(squad.centerX - step.x, squad.centerZ - step.z) < 5 &&
+          !squad.members.some(m => m.alive && m.wagonReforming)) this.advanceFieldGuide();
+    }
+    if (!this.trainingDrillId) {
+      if (this.squads.every(s => s.faction !== 'laterjin' || !s.aliveCount || s.orderState === 'ROUTED')) {
+        this.outcome = 'TRAINING_VICTORY';
+        this.objectiveText = '对练获胜，敌军各阵已退。';
+      }
       return;
     }
     let completed = 0;
@@ -6310,15 +6363,13 @@ export class BattleSimulation {
               hypot(sq.centerX, sq.centerZ - home.z) < 7) completed++;
           break;
         case 'drill_fire_archer':
-        case 'drill_wagon_artillery': {
-          required = 1;
-          if (sq.groundPracticeLanded) completed++;
+        case 'drill_wagon_artillery':
+        case 'drill_cavalry': {
+          const [first] = fieldGuideRange(drill);
+          required = this.guideEnd - first;
+          completed = this.guideIndex - first;
           break;
         }
-        case 'drill_cavalry':
-          required = 1;
-          if (sq.marchedOut && sq.trainingPosture === 'attack' && formed && hypot(sq.centerX - home.x, sq.centerZ - home.z) < 7) completed++;
-          break;
         case 'final_assault': {
           const lineX = TRAINING_ASSEMBLY.x + home.x - TRAINING_WORLD.mingSpawnCenter.x;
           if (sq.practicedPostures?.size === 3 && sq.trainingPosture === 'attack' && formed &&

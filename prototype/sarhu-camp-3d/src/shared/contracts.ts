@@ -340,6 +340,7 @@ export interface BattleEvent {
 
 export interface SimulationState {
   scenario: ScenarioId;
+  fieldGuideIndex?: number; // Current marked objective, omitted after completion.
   trainingCampCapture: number; // 0..1 训练场东侧会操集结进度
   trainingDrillId?: TrainingDrillId | null;
   trainingDrillCleared?: boolean;

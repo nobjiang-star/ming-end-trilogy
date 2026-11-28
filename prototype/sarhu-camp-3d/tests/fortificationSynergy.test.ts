@@ -57,7 +57,7 @@ test('ming_archer profile, 16-bit renderBuffer slot 7, and a single ordered arch
     }
   }
   assert.equal(archVolleys, 1, 'One accepted ground order should fire one volley');
-  assert.equal(client.getMetaState().trainingDrillCleared, true);
+  assert.equal(client.getMetaState().trainingDrillCleared, false, 'A shot before reaching the archer flag cannot complete the lesson');
 });
 
 test('Training has open ground at the former gate, wall and all four palisade arcs', () => {

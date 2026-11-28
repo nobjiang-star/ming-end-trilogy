@@ -18,14 +18,33 @@ export const TRAINING_ROSTER = [
   { id: 'train-wagon', name: '十把总 · 车营炮队', unitType: 'ming_wagon_artillery', x: -56, z: 0 },
 ] as const satisfies readonly { id: string; name: string; unitType: UnitType; x: number; z: number }[];
 
+// Coordinates are game-world metres. Both ground-fire points work with the short-range fire mode.
+export const FIELD_GUIDE = [
+  { squad: 'train-cav', kind: 'move', x: -34, z: -39, label: '骑兵集合旗', text: '按 8 选八把总骑兵，右键移到骑兵集合旗。' },
+  { squad: 'train-arch', kind: 'move', x: -9, z: -49, label: '弓阵旗', text: '按 4 选四把总弓手，右键移到弓阵旗。' },
+  { squad: 'train-arch', kind: 'fire', x: 12, z: -51, label: '箭靶', text: '按 4 选弓手，点「指定地面」，再左键点箭靶中心。' },
+  { squad: 'train-wagon', kind: 'move', x: -39, z: 6, label: '炮位旗', text: '按 0 选十把总车营，右键移到炮位旗，等炮车停稳。' },
+  { squad: 'train-wagon', kind: 'fire', x: -10, z: 12, label: '炮靶', text: '按 0 选炮队，点「指定地面」，再左键点炮靶中心。' },
+] as const;
+
+export function fieldGuideRange(drill: TrainingDrillId | null): readonly [number, number] {
+  switch (drill) {
+    case null: return [0, 5];
+    case 'drill_cavalry': return [0, 1];
+    case 'drill_fire_archer': return [1, 3];
+    case 'drill_wagon_artillery': return [3, 5];
+    default: return [0, 0];
+  }
+}
+
 export const TRAINING_ASSEMBLY = { x: 48, z: 0 } as const;
 const all = TRAINING_ROSTER.map(s => s.id);
 export const TRAINING_DRILLS = {
   basics: { squads: all, text: '幕一 · 点齐十阵，切快速行军，向东移动至少十米。' },
   drill_shield_spear: { squads: ['train-shield', 'train-spear', 'train-spear-2'], text: '幕二 · 三支牌枪阵移至操场中央（0, 0），结防御阵站稳。' },
-  drill_fire_archer: { squads: ['train-arch', 'train-arch-2'], text: '幕三 · 选弓阵，在射程内指定一处露天地面，完成一轮点射。' },
-  drill_cavalry: { squads: ['train-cav', 'train-cav-2'], text: '幕四 · 任选一支马阵，切快速行军，东行十米，再切攻击阵返回本阵原位。' },
-  drill_wagon_artillery: { squads: ['train-wagon'], text: '幕五 · 选车营，驻车后指定射程内的地面，完成一轮炮击。' },
+  drill_fire_archer: { squads: ['train-arch', 'train-arch-2'], text: '幕三 · 选四把总前往弓阵旗，再点射箭靶。' },
+  drill_cavalry: { squads: ['train-cav', 'train-cav-2'], text: '幕四 · 选八把总，右键前往骑兵集合旗。' },
+  drill_wagon_artillery: { squads: ['train-wagon'], text: '幕五 · 选车营前往炮位旗，驻车后向炮靶点射。' },
   final_assault: { squads: all, text: '幕六 · 十阵各演快速行军、防御、攻击，以攻击阵向东侧会操线（48, 0）集结。' },
 } as const satisfies Record<TrainingDrillId, { squads: readonly string[]; text: string }>;
 

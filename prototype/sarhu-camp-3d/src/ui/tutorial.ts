@@ -102,8 +102,8 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     ], highlights: ['[data-posture="defend"]'], bannersFocus: 'ming',
   },
   {
-    id: 'drill_fire_archer', shortName: '三·弓射', tag: '幕三 · 弓阵点射', title: '让一轮箭落在你选的空地',
-    bodyHtml: '选中弓阵，点击<strong>指定地面</strong>，再<strong>左键点射程内的空地</strong>。看准落点，观察一轮箭雨。',
+    id: 'drill_fire_archer', shortName: '三·弓射', tag: '幕三 · 弓阵点射', title: '先到弓阵旗，再射箭靶',
+    bodyHtml: '按 4 选四把总，右键移到黄色弓阵旗。到位后点击<strong>指定地面</strong>，再<strong>左键点红色箭靶中心</strong>。看准落点，观察一轮箭雨。',
     tip: '射程外可重新选点。按 Esc 退出瞄准。', counters: [],
     tasks: [
       { id: 'fire', label: '向指定地面下达一轮弓射', actions: ['ground_fire'] },
@@ -111,17 +111,17 @@ const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     ], highlights: ['[data-action="ground-fire"]'], bannersFocus: 'ming',
   },
   {
-    id: 'drill_cavalry', shortName: '四·马队', tag: '幕四 · 马队归位', title: '单调一支马队往返',
-    bodyHtml: '记住八或九把总的起点，单选该马阵。以<strong>快速行军</strong>向东移动十米，再切<strong>攻击</strong>，右键返回原位。',
+    id: 'drill_cavalry', shortName: '四·马队', tag: '幕四 · 马队集结', title: '调八把总前往骑兵集合旗',
+    bodyHtml: '按 8 选八把总，右键点黄色骑兵集合旗。舆图上的黄圈也标出了旗位。',
     tip: '观察另一支马队的番号与阵势，它应留在原地待命。', counters: [],
     tasks: [
-      { id: 'posture', label: '为选中的马阵换阵', actions: ['training_posture'] },
-      { id: 'ready', label: '马阵向东行进并以攻击阵归位', actions: ['drill_cleared'] },
+      { id: 'move', label: '下达移动军令', actions: ['move_order', 'move_line'] },
+      { id: 'ready', label: '八把总抵达集合旗', actions: ['drill_cleared'] },
     ], highlights: ['[data-posture="march"]', '[data-posture="attack"]'], bannersFocus: 'ming',
   },
   {
     id: 'drill_wagon_artillery', shortName: '五·炮击', tag: '幕五 · 车营点射', title: '驻车向露天靶地射击一轮',
-    bodyHtml: '选中十把总车营，保持驻车。点击<strong>指定地面</strong>，再<strong>左键点射程内的地面</strong>，观察一轮炮击的弹着。',
+    bodyHtml: '按 0 选十把总，右键移到黄色炮位旗。到位后，点击<strong>指定地面</strong>，再<strong>左键点红色炮靶中心</strong>，观察一轮炮击的弹着。',
     tip: '要再打一轮，重新指定落点。', counters: [],
     tasks: [
       { id: 'fire', label: '向指定地面下达一轮炮击', actions: ['ground_fire'] },

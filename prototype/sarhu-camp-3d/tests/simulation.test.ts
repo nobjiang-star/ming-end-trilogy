@@ -160,7 +160,7 @@ test('Repeated scenario switching preserves exact Sarhu force counts at 0.5x and
   const t1 = client.getMetaState();
   assert.equal(t1.scenario, 'training');
   assert.equal(t1.mingInitial, 1000);
-  assert.ok(t1.jinInitial > 0);
+  assert.equal(t1.jinInitial, 2 * t1.mingInitial);
 
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
@@ -1695,6 +1695,7 @@ test('Training muster counts real members, fixed flags, crews, and eligible squa
     sim.loadTrainingDrill(id);
     const st = sim.getState();
     assert.equal(st.mingInitial, 1000);
+    assert.equal(st.jinInitial, 2000);
     const ming = st.soldiers.filter(s => s.faction === 'ming' && s.alive);
     assert.equal(new Set(ming.map(s => s.id)).size, 1000);
     assert.deepEqual(st.squads.filter(s => s.faction === 'ming').map(s => s.id), TRAINING_ROSTER.map(s => s.id));
@@ -1757,19 +1758,22 @@ test('Six playable drills require their own actions and settle on the eastern mu
       case 'drill_shield_spear': sim.issueMove(0, 0); sim.setTrainingPosture('defend'); break;
       case 'drill_fire_archer':
       case 'drill_wagon_artillery': {
-        const target = sim.getState().squads.find(s => s.id === 'drill-jin-heavy')!;
-        sim.toggleFireAtWill();
-        tick(5);
-        assert.equal(sim.getState().trainingDrillCleared, false, 'Auto fire cannot pass the point-fire lesson');
-        assert.equal(sim.issueGroundFire(200, 0), 0);
-        assert.equal(sim.issueGroundFire(target.centerX, target.centerZ), 1);
+        const bow = id === 'drill_fire_archer';
+        sim.selectSquads([bow ? 'train-arch' : 'train-wagon']);
+        sim.issueMove(bow ? -9 : -39, bow ? -49 : 6);
+        tick(35);
+        assert.equal(sim.getState().fieldGuideIndex, bow ? 2 : 4);
+        const x = bow ? 12 : -10, z = bow ? -51 : 12;
+        assert.equal(sim.issueGroundFire(x, z + 8), 1);
+        tick(10);
+        assert.equal(sim.getState().trainingDrillCleared, false, 'wrong landing point');
+        assert.equal(sim.issueGroundFire(x, z), 1);
         tick(.1);
         assert.equal(sim.getState().trainingDrillCleared, false, 'Wait for impact');
         break;
       }
       case 'drill_cavalry':
-        sim.selectSquads(['train-cav']); sim.setTrainingPosture('march'); sim.issueMove(-32, -54);
-        tick(11); sim.setTrainingPosture('attack'); sim.issueMove(-56, -54); break;
+        sim.selectSquads(['train-cav']); sim.issueMove(-34, -39); break;
       case 'final_assault':
         for (const p of ['march', 'defend', 'attack'] as const) sim.setTrainingPosture(p);
         sim.issueMove(TRAINING_ASSEMBLY.x, TRAINING_ASSEMBLY.z);
