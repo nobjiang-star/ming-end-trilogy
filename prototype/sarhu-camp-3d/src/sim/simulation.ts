@@ -121,6 +121,7 @@ import {
   hypot,
   invalidateTerrainCache,
   isTraversableTarget,
+  angleDiff,
   lerpAngle,
   normalizeAngle,
   nudgeToSafeTerrain,
@@ -136,6 +137,7 @@ import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
   simIndex: number;
+  wagonReforming?: boolean;
   id: string;
   squadId: string;
   squadRef: InternalSquad;
@@ -546,6 +548,9 @@ export class BattleSimulation {
     for (const sq of selected) {
       this.clearSquadGarrison(sq);
       sq.groundFireTarget = undefined;
+      if (sq.trainingPosture !== posture && isArtilleryUnit(sq.unitType)) {
+        for (const m of sq.members) if (isArtilleryUnit(m.unitType)) m.wagonReforming = true;
+      }
       sq.trainingPosture = posture;
       sq.tacticalFlags &= ~(TACTICAL_FLAG.BRACED | TACTICAL_FLAG.ATTACK_MOVE);
       sq.practicedPostures?.add(posture);
@@ -892,6 +897,7 @@ export class BattleSimulation {
       if (!this.inGroundFireRange(sq, x, z)) continue;
       if (!sq.members.some(s => s.alive && s.unitType === sq.unitType &&
           (s.unitType !== 'ming_archer' || s.arrowsLeft > 0))) continue;
+      if (isArtilleryUnit(sq.unitType)) for (const m of sq.members) m.wagonReforming = false;
       sq.groundFireTarget = { x, z };
       sq.attackTargetSquadId = null;
       sq.waypoints.length = 0;
@@ -1227,6 +1233,7 @@ export class BattleSimulation {
           sq.facing = safeAtan2(threat.centerX - sq.centerX, threat.centerZ - sq.centerZ, sq.facing);
         }
       } else if (cmd === 'STOP') {
+        if (isArtilleryUnit(sq.unitType)) for (const m of sq.members) m.wagonReforming = false;
         sq.attackTargetSquadId = null;
         sq.command = 'STOP';
         sq.targetX = sq.centerX;
@@ -3400,9 +3407,10 @@ export class BattleSimulation {
           }
         }
 
+        const wagonCrews = sq.trainingPosture && isArtilleryUnit(sq.unitType);
         computeFormationSlots(
           {
-            count: aliveList.length,
+            count: wagonCrews ? sq.members.length : aliveList.length,
             centerX: anchorX,
             centerZ: anchorZ,
             facing: moveFacing,
@@ -3419,8 +3427,10 @@ export class BattleSimulation {
         );
 
         for (let j = 0; j < aliveList.length; j++) {
-          aliveList[j].slotX = this.formationSlotsScratch[j].x;
-          aliveList[j].slotZ = this.formationSlotsScratch[j].z;
+          const m = aliveList[j];
+          const index = wagonCrews ? m.simIndex - sq.members[0].simIndex : j;
+          m.slotX = this.formationSlotsScratch[index].x;
+          m.slotZ = this.formationSlotsScratch[index].z;
         }
       }
     }
@@ -3523,13 +3533,20 @@ export class BattleSimulation {
       const wasInMelee = s.inMelee;
       s.inMelee = nearbyEnemy !== null && nearbyDist <= profile.meleeRange + 0.6;
 
-      // 驻车时车轴固定，邻兵继续对车辆避让。随车步兵仍走各自的移动逻辑。
-      if (isTraining && isArtilleryUnit(s.unitType) && sq.orderState !== 'ROUTED' &&
-          sq.command !== 'MOVE' && sq.command !== 'WITHDRAW') {
-        s.vx = s.vz = s.sepX = s.sepZ = s.knockVx = s.knockVz = 0;
-        s.speedRatio = s.stuckTimer = 0;
-        s.anim = s.fireAnimTimer > 0 ? 'fire' : 'idle';
-        continue;
+      const holding = sq.command === 'HOLD_FORMATION' || sq.command === 'STOP';
+      const trainingWagon = isTraining && isArtilleryUnit(s.unitType);
+      const slotDistance = holding && (trainingWagon || (sq.trainingPosture && s.isCavalry))
+        ? hypot(s.slotX - s.x, s.slotZ - s.z) : Infinity;
+      if (trainingWagon && sq.orderState !== 'ROUTED') {
+        if (sq.command === 'MOVE' || sq.command === 'WITHDRAW') s.wagonReforming = true;
+        else if (!s.wagonReforming || !holding || slotDistance <= 0.25) {
+          if (s.wagonReforming && holding) s.facing = lerpAngle(s.facing, sq.facing, 2.2 * dt);
+          s.wagonReforming = holding && s.wagonReforming && Math.abs(angleDiff(s.facing, sq.facing)) > 0.001;
+          s.vx = s.vz = s.sepX = s.sepZ = s.knockVx = s.knockVz = 0;
+          s.speedRatio = s.stuckTimer = 0;
+          s.anim = s.fireAnimTimer > 0 ? 'fire' : 'idle';
+          continue;
+        }
       }
 
       // 后金弓骑/弓步双武器切换（0=弓，1=腰刀；0.40s 拔刀硬直 / 0.45s 归弓 + 滞回防抖）
@@ -3659,7 +3676,7 @@ export class BattleSimulation {
           !sq.aiPreferMelee &&
           nearbyDist > 3.6
         );
-        if (allowLockEnemy && (!sq.trainingPosture || sq.trainingPosture === 'attack')) {
+        if (!trainingWagon && allowLockEnemy && (!sq.trainingPosture || sq.trainingPosture === 'attack')) {
           goalX = nearbyEnemy.x;
           goalZ = nearbyEnemy.z;
         }
@@ -3729,8 +3746,13 @@ export class BattleSimulation {
         rankPushZ = Math.cos(sq.facing) * pushAmp;
       }
 
-      const vx = dirX + rankPushX + this.sepForceScratch.x * sepWeight + this.unstuckScratch.x;
-      const vz = dirZ + rankPushZ + this.sepForceScratch.z * sepWeight + this.unstuckScratch.z;
+      // Ease avoidance out on the final approach to an assigned slot. Otherwise a parked
+      // neighbour can continually push a mounted unit back across the march threshold.
+      const dressing = sq.trainingPosture && holding && sq.orderState !== 'ROUTED' &&
+        (trainingWagon || (s.isCavalry && !nearbyEnemy));
+      const avoidance = dressing ? clamp((slotDistance - 0.45) / 2.5, 0, 1) : 1;
+      const vx = dirX + rankPushX + (this.sepForceScratch.x * sepWeight + this.unstuckScratch.x) * avoidance;
+      const vz = dirZ + rankPushZ + (this.sepForceScratch.z * sepWeight + this.unstuckScratch.z) * avoidance;
 
       const vMag = hypot(vx, vz);
       let dirSlope = 0;
@@ -4000,7 +4022,7 @@ export class BattleSimulation {
         desiredFacing = s.rampartFacing;
       } else if (nearbyEnemy && sq.orderState !== 'ROUTED') {
         desiredFacing = safeAtan2(nearbyEnemy.x - s.x, nearbyEnemy.z - s.z, s.facing);
-      } else if (actualSpeed > 0.24) {
+      } else if (actualSpeed > 0.24 && (!dressing || slotDistance > 1.2)) {
         desiredFacing = safeAtan2(s.x - prevX, s.z - prevZ, s.facing);
       }
       const turnRate = s.inMelee ? 5.2 : s.isCavalry ? 3.2 : 3.4;
@@ -4203,6 +4225,7 @@ export class BattleSimulation {
         sq.command === 'CHARGE') &&
       distToTarget > 3.0;
 
+    if (sq.trainingPosture && sq.members.some(m => m.alive && m.wagonReforming)) return;
     const parked = this.scenario === 'training' && sq.command !== 'MOVE' && sq.command !== 'WITHDRAW';
     if ((parked || !isMoving) && sq.meleeRatio < 0.5) {
       sq.volleyCooldown = Math.max(0, sq.volleyCooldown - dt);

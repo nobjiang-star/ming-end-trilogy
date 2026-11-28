@@ -1462,6 +1462,30 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
   const rightX = Math.cos(safeFacing);
   const rightZ = -Math.sin(safeFacing);
 
+  if (p.trainingPosture && p.unitType === 'ming_wagon_artillery') {
+    // Ten permanent crews. Slots are in roll-call order (cart, eight flankers, rear attendant).
+    const files = p.trainingPosture === 'march' ? 2 : 5;
+    const width = p.trainingPosture === 'attack' ? 7.0 : 5.8;
+    const rows = Math.ceil(Math.ceil(p.count / 10) / files);
+    for (let i = 0; i < p.count; i++) {
+      const crew = Math.floor(i / 10);
+      const member = i % 10;
+      const rank = Math.floor(crew / files);
+      const file = crew % files;
+      let lateral = (file - (files - 1) / 2) * width;
+      let forward = ((rows - 1) / 2 - rank) * 6.8;
+      if (member === 9) forward -= 3.1;
+      else if (member > 0) {
+        lateral += member % 2 === 1 ? -1.95 : 1.95;
+        forward += (1.5 - Math.floor((member - 1) / 2)) * 1.35;
+      }
+      const point = nudgeToSafeTerrain(p.centerX + rightX * lateral + fwdX * forward,
+        p.centerZ + rightZ * lateral + fwdZ * forward, 0.35);
+      output.push({ ...point, rank, file });
+    }
+    return output;
+  }
+
   let jitterAmp = 0.12;
   if (p.orderState === 'ROUTED') jitterAmp = 0.55;
   else if (p.orderState === 'WAVERING') jitterAmp = 0.3;
@@ -1605,10 +1629,10 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
 
   if (p.trainingPosture) {
     maxCols = TRAINING_COLUMNS[p.trainingPosture];
-    // Each vehicle has a nine-person crew. Use the personnel footprint for this mixed formation.
+    // Mounted slots must clear the 2.15 ally separation radius, including slot jitter.
     const mounted = isCavalryUnit(p.unitType);
-    baseColSpacing = mounted ? 1.75 : 1.25;
-    baseRowSpacing = mounted ? 2.0 : 1.35;
+    baseColSpacing = mounted ? 2.45 : 1.25;
+    baseRowSpacing = mounted ? 2.6 : 1.35;
     looseness = p.trainingPosture === 'defend' ? 0.98 : 1.05;
     crescentCurve = 0;
   } else if (p.customCols != null && p.command !== 'WITHDRAW') {
