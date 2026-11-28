@@ -132,7 +132,7 @@ import {
   type SeparationBody,
   type SquadMoveTarget,
 } from './formations';
-import { FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
+import { DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
@@ -276,7 +276,7 @@ interface InternalSquad {
   cavalryPendingVolleyTargetId: string | null;
   cavalryPendingAccuracySum: number;
   isVanguardPlayer: boolean;
-  waypoints: Vec2[];
+  waypoints: (Vec2 & { facing?: number })[];
   attackMove: boolean;
   attackMoveResumePt: Vec2 | null;
   volleyRankIndex: number;
@@ -351,6 +351,7 @@ export class BattleSimulation {
   private guideEnd = 0;
   private trainingEnemyArrivalSec: number | null = null;
   private trainingCampCapture = 0;
+  private jointDefense = false;
   private trainingOrdered = false;
   private trainingDrillId: TrainingDrillId | null = null;
   private trainingDrillCleared = false;
@@ -464,6 +465,7 @@ export class BattleSimulation {
     this.paused = false;
     this.outcome = 'ONGOING';
     this.trainingCampCapture = 0;
+    this.jointDefense = false;
     this.trainingOrdered = false;
     this.trainingDrillId = drill;
     this.trainingEnemyArrivalSec = null;
@@ -550,6 +552,9 @@ export class BattleSimulation {
   public setTrainingPosture(posture: TrainingPosture): void {
     if (this.scenario !== 'training' || this.outcome !== 'ONGOING') return;
     const selected = this.collectObeyingSelectedMingSquads();
+    if (!selected.length) return;
+    const deploy = posture === 'defend' && this.isWholeTrainingForce(selected);
+    if (deploy || posture !== 'defend') this.jointDefense = deploy;
     for (const sq of selected) {
       this.clearSquadGarrison(sq);
       sq.groundFireTarget = undefined;
@@ -575,7 +580,18 @@ export class BattleSimulation {
         sq.waypoints.length = 0;
       }
     }
-    if (selected.length) this.trainingOrdered = true;
+    if (deploy) {
+      const mean = (squads: InternalSquad[], axis: 'centerX' | 'centerZ') =>
+        squads.reduce((sum, sq) => sum + sq[axis], 0) / squads.length;
+      const x = mean(selected, 'centerX'), z = mean(selected, 'centerZ');
+      const enemies = this.squads.filter(sq => sq.faction === 'laterjin' && sq.aliveCount && !sq.evacuated && sq.orderState !== 'ROUTED');
+      const facing = enemies.length
+        ? safeAtan2(mean(enemies, 'centerX') - x, mean(enemies, 'centerZ') - z, Math.PI / 2)
+        : Math.PI / 2;
+      for (const sq of selected) sq.waypoints.length = 0;
+      this.applyMoveTargets(selected, this.trainingMoveTargets(selected, x, z, facing));
+    }
+    this.trainingOrdered = true;
   }
 
   public togglePause(): void {
@@ -755,7 +771,7 @@ export class BattleSimulation {
           sq.command === 'MOVE' && hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ) > 2.5;
         if (movingNow) {
           if (sq.waypoints.length < 6) {
-            sq.waypoints.push({ x: tgt.x, z: tgt.z });
+            sq.waypoints.push({ x: tgt.x, z: tgt.z, facing: sq.trainingPosture ? tgt.facing : undefined });
           }
           if (sq.attackMove) {
             sq.attackMoveResumePt = { x: tgt.x, z: tgt.z };
@@ -797,21 +813,33 @@ export class BattleSimulation {
     }
   }
 
-  // Translate the fixed flag grid as a single footprint. Clamp the footprint as a whole
+  private isWholeTrainingForce(selected: InternalSquad[]): boolean {
+    return selected.length > 1 && selected.length === this.squads.filter(sq =>
+      sq.trainingPosture && sq.aliveCount > 0 && !sq.evacuated && sq.orderState !== 'ROUTED').length;
+  }
+
+  // Translate the selected layout as a single footprint. Clamp the footprint as a whole
   // so flank formations retain their distinct routes even for an order on the map edge.
   private trainingMoveTargets(squads: InternalSquad[], x: number, z: number, facing?: number): SquadMoveTarget[] {
     const homes = squads.map(sq => TRAINING_ROSTER[sq.squadIndex]);
     const mean = (values: number[]) => values.reduce((sum, n) => sum + n, 0) / values.length;
-    const cx = mean(homes.map(h => h.x));
-    const cz = mean(homes.map(h => h.z));
-    const xs = homes.map(h => h.x - cx);
-    const zs = homes.map(h => h.z - cz);
-    const hx = TRAINING_WORLD.playableHalfX - 16;
-    const hz = TRAINING_WORLD.playableHalfZ - 16;
+    const angle = facing ?? safeAtan2(x - mean(squads.map(s => s.centerX)), z - mean(squads.map(s => s.centerZ)), squads[0].facing);
+    const stations = this.jointDefense && this.isWholeTrainingForce(squads) ? homes.map(home => {
+      const [forward, left] = DEFENSE_STATIONS[home.id];
+      return { x: forward * Math.sin(angle) + left * Math.cos(angle),
+        z: forward * Math.cos(angle) - left * Math.sin(angle) };
+    }) : homes;
+    const cx = mean(stations.map(h => h.x));
+    const cz = mean(stations.map(h => h.z));
+    const xs = stations.map(h => h.x - cx);
+    const zs = stations.map(h => h.z - cz);
+    // A rotated mounted block needs up to 17 m from centre to corner.
+    const margin = stations === homes ? 16 : 18;
+    const hx = TRAINING_WORLD.playableHalfX - margin;
+    const hz = TRAINING_WORLD.playableHalfZ - margin;
     const ax = clamp(x, -hx - Math.min(...xs), hx - Math.max(...xs));
     const az = clamp(z, -hz - Math.min(...zs), hz - Math.max(...zs));
-    const angle = facing ?? safeAtan2(x - mean(squads.map(s => s.centerX)), z - mean(squads.map(s => s.centerZ)), squads[0].facing);
-    return homes.map((_, i) => ({ x: ax + xs[i], z: az + zs[i], facing: angle }));
+    return stations.map((_, i) => ({ x: ax + xs[i], z: az + zs[i], facing: angle }));
   }
 
   public issueMoveLine(startWorld: Vec2, endWorld: Vec2): void {
@@ -1863,19 +1891,19 @@ export class BattleSimulation {
 
   private deployTrainingOpposition(): void {
     this.trainingEnemyArrivalSec = this.timeSec;
-    for (let column = 0; column < 4; column++) {
+    for (let column = 0; column < 3; column++) {
       for (let lane = 0; lane < 5; lane++) {
         const index = column * 5 + lane;
         const cavalryPatrol = index === 1;
-        const type: UnitType = cavalryPatrol || column === 3 ? 'laterjin_cavalry'
-          : column === 2 || index === 3 ? 'laterjin_archer' : 'laterjin_heavy_melee';
+        const type: UnitType = cavalryPatrol || column === 2 ? 'laterjin_cavalry'
+          : column === 1 || index === 3 ? 'laterjin_archer' : 'laterjin_heavy_melee';
         this.createSquad(cavalryPatrol ? 'train-jin-cav' : `train-jin-line-${index}`,
           `假想敌 · 第${index + 1}阵`, 'laterjin', type, TRAINING_STRENGTH,
-          47 + column * 14, (lane - 2) * 28, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
+          47 + column * 19, (lane - 2) * 28, -Math.PI / 2, 'HOLD_FORMATION', 0, false);
       }
     }
     this.wave1InitialJin = this.totalExpectedJin = this.jinInitial;
-    this.objectiveText = '五步操练完成。敌军二十阵已从东侧入场，准备迎战。';
+    this.objectiveText = '五步操练完成。敌军十五阵已从东侧入场，准备迎战。';
   }
 
   /**
@@ -2128,7 +2156,7 @@ export class BattleSimulation {
       formationShape: training ? 'dense' : 'line',
       customCols: training ? TRAINING_COLUMNS.defend : null,
       attackTargetSquadId: null,
-      fireAtWill: !training || this.trainingDrillId === 'final_assault',
+      fireAtWill: true,
       chargeReadyRatio: isCav ? 1 : 0,
       chargeSurgeTimer: 0,
       orderState: 'STEADY',
@@ -3046,7 +3074,7 @@ export class BattleSimulation {
             if (sq.attackMove) {
               sq.attackMoveResumePt = { x: nextWp.x, z: nextWp.z };
             }
-            sq.facing = safeAtan2(nextWp.x - sq.centerX, nextWp.z - sq.centerZ, sq.facing);
+            sq.facing = nextWp.facing ?? safeAtan2(nextWp.x - sq.centerX, nextWp.z - sq.centerZ, sq.facing);
           } else if (distToDest <= arrivalRadius && (!sq.trainingPosture || sq.cohesion >= 0.8)) {
             sq.waypoints.length = 0;
             sq.attackMove = false;
@@ -4266,17 +4294,7 @@ export class BattleSimulation {
     const ground = sq.groundFireTarget;
     if (!ground && !sq.fireAtWill && !sq.attackTargetSquadId) return;
 
-    let target: InternalSquad | null = null;
-    if (sq.attackTargetSquadId) {
-      const locked = this.squadMap.get(sq.attackTargetSquadId);
-      if (locked && !locked.evacuated && locked.aliveCount > 0) {
-        const d = hypot(locked.centerX - sq.centerX, locked.centerZ - sq.centerZ);
-        if (d >= minRange && d <= maxRange) target = locked;
-      }
-    }
-    if (!ground && !target) {
-      target = this.findBestRangedTarget(sq, minRange, maxRange);
-    }
+    const target = ground ? null : this.chooseRangedTarget(sq, minRange, maxRange, false);
     if (!ground && !target) return;
 
     const tx = ground?.x ?? target!.centerX;
@@ -4423,25 +4441,7 @@ export class BattleSimulation {
 
     const prof = UNIT_PROFILES.ming_archer;
     const rampartMul = this.getRampartRangeMul(sq);
-    const searchMaxRange = prof.rangedRange * rampartMul * 1.22;
-
-    let target: InternalSquad | null = null;
-    if (sq.attackTargetSquadId) {
-      const locked = this.squadMap.get(sq.attackTargetSquadId);
-      if (locked && !locked.evacuated && locked.aliveCount > 0) {
-        const d = hypot(locked.centerX - sq.centerX, locked.centerZ - sq.centerZ);
-        const effMax = prof.rangedRange * rampartMul * this.getHighGroundReachMul(sq, locked);
-        if (d >= prof.rangedMinRange && d <= effMax) target = locked;
-      }
-    }
-    if (!ground && !target) {
-      const cand = this.findBestRangedTarget(sq, prof.rangedMinRange, searchMaxRange);
-      if (cand) {
-        const d = hypot(cand.centerX - sq.centerX, cand.centerZ - sq.centerZ);
-        const effMax = prof.rangedRange * rampartMul * this.getHighGroundReachMul(sq, cand);
-        if (d <= effMax) target = cand;
-      }
-    }
+    const target = ground ? null : this.chooseRangedTarget(sq, prof.rangedMinRange, prof.rangedRange * rampartMul, true);
     if (!ground && !target) return;
     const tx = ground?.x ?? target!.centerX;
     const tz = ground?.z ?? target!.centerZ;
@@ -4709,27 +4709,7 @@ export class BattleSimulation {
     const prof = UNIT_PROFILES.ming_matchlock;
     const rampartMul = this.getRampartRangeMul(sq);
     const windRangeMul = 1 - effWind * 0.22;
-    const searchMaxRange = prof.rangedRange * rampartMul * windRangeMul * 1.22;
-
-    let target: InternalSquad | null = null;
-    if (sq.attackTargetSquadId) {
-      const locked = this.squadMap.get(sq.attackTargetSquadId);
-      if (locked && !locked.evacuated && locked.aliveCount > 0) {
-        const d = hypot(locked.centerX - sq.centerX, locked.centerZ - sq.centerZ);
-        const effMax =
-          prof.rangedRange * rampartMul * windRangeMul * this.getHighGroundReachMul(sq, locked);
-        if (d >= prof.rangedMinRange && d <= effMax) target = locked;
-      }
-    }
-    if (!target) {
-      const cand = this.findBestRangedTarget(sq, prof.rangedMinRange, searchMaxRange);
-      if (cand) {
-        const d = hypot(cand.centerX - sq.centerX, cand.centerZ - sq.centerZ);
-        const effMax =
-          prof.rangedRange * rampartMul * windRangeMul * this.getHighGroundReachMul(sq, cand);
-        if (d <= effMax) target = cand;
-      }
-    }
+    const target = this.chooseRangedTarget(sq, prof.rangedMinRange, prof.rangedRange * rampartMul * windRangeMul, true);
     if (!target) return;
 
     const gateFocus =
@@ -6609,6 +6589,33 @@ export class BattleSimulation {
       }
     }
     return best;
+  }
+
+  private chooseRangedTarget(from: InternalSquad, min: number, max: number, heightBonus: boolean): InternalSquad | null {
+    const distance = (sq: InternalSquad) => hypot(sq.centerX - from.centerX, sq.centerZ - from.centerZ);
+    const inRange = (sq: InternalSquad, d: number) => d >= min &&
+      d <= max * (heightBonus ? this.getHighGroundReachMul(from, sq) : 1);
+    const locked = from.attackTargetSquadId && this.squadMap.get(from.attackTargetSquadId);
+    if (locked && locked.aliveCount > 0 && !locked.evacuated) {
+      if (inRange(locked, distance(locked))) return locked;
+      if (from.trainingPosture) return null;
+    }
+    if (!from.trainingPosture) {
+      const candidate = this.findBestRangedTarget(from, min, max * (heightBonus ? 1.22 : 1));
+      return candidate && inRange(candidate, distance(candidate)) ? candidate : null;
+    }
+    if (!from.fireAtWill) return null;
+    let nearest: InternalSquad | null = null;
+    let best = Infinity;
+    for (const sq of this.squads) {
+      if (sq.faction === from.faction || sq.evacuated || sq.aliveCount <= 0) continue;
+      const d = distance(sq);
+      if (d < best && inRange(sq, d)) {
+        nearest = sq;
+        best = d;
+      }
+    }
+    return nearest;
   }
 
   private findBestRangedTarget(

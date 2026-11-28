@@ -1788,7 +1788,7 @@ test('Six playable drills require their own actions and settle on the eastern mu
   }
 });
 
-test('Free practice deploys twenty eastern flags exactly once after the final shell lands', () => {
+test('Free practice deploys fifteen eastern flags exactly once after the final shell lands', () => {
   const sim = new BattleSimulation(undefined, 1, 'training');
   const tick = (seconds: number) => { for (let i = 0; i < seconds * 20; i++) sim.stepOnly(.05); };
   const peaceful = () => {
@@ -1809,8 +1809,9 @@ test('Free practice deploys twenty eastern flags exactly once after the final sh
   assert.equal(sim.issueGroundFire(-10, 12), 1); tick(.1); peaceful();
   for (let i = 0; i < 400 && !sim.getMetaStateWithoutSoldiers().jinInitial; i++) sim.stepOnly(.05);
   const deployed = sim.getState();
-  assert.equal(deployed.soldiers.filter(s => s.faction === 'laterjin').length, 2000);
+  assert.equal(deployed.squads.filter(s => s.faction === 'laterjin').length, 15);
+  assert.equal(deployed.soldiers.filter(s => s.faction === 'laterjin').length, deployed.mingInitial * 1.5);
   assert.ok(deployed.squads.filter(s => s.faction === 'laterjin').every(s => s.centerX >= 46));
-  tick(3); assert.equal(sim.getState().jinInitial, 2000);
+  tick(3); assert.equal(sim.getState().jinInitial, 1500);
   sim.reset(1, 'training'); peaceful();
 });

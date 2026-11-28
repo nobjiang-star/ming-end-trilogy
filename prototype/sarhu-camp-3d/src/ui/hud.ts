@@ -524,7 +524,7 @@ export class HudController {
       <nav class="hud-command-dock" aria-label="战术指令与阵法栏">
         <div class="formation-strip">
           <button type="button" class="shape-btn" data-posture="march" title="收拢队列，加快行军">快速行军</button>
-          <button type="button" class="shape-btn" data-posture="defend" title="收紧方阵，原地守阵">防御</button>
+          <button type="button" class="shape-btn" data-posture="defend" title="全选时结全军防御阵：盾、枪、弓、铳、炮依次布列，骑兵分守两翼。部分选中时各阵自行收紧。">防御</button>
           <button type="button" class="shape-btn" data-posture="attack" title="展开攻击阵形">攻击</button>
           <button type="button" class="shape-btn" data-action="ground-fire" title="选中弓手或炮车，左键点地射击一轮。Esc 取消">指定地面</button>
           <button type="button" class="shape-btn active" data-shape="line" title="一字横阵：明军标准作战正阵，利火绳鸟铳展开射界与长枪正面列阵 [Z 轮换]">横阵(Z)</button>
@@ -1301,7 +1301,7 @@ export class HudController {
     const isTraining = scenario === 'training';
     this.root.dataset.scenario = scenario;
     this.q('.control-hint-bar').textContent = isTraining
-      ? '1–0 点阵 · Ctrl+A 全选 · 右键行军 · 弓炮选「指定地面」后左键点射 · Esc 取消'
+      ? '1–0 点阵 · Ctrl+A 全选后点防御可合阵 · 右键行军 · 弓炮选「指定地面」后左键点射 · Esc 取消'
       : '左键点兵/框选 · 右键营垒/G登墙守垒 · 右键空地行军/拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停';
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
 

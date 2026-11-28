@@ -18,6 +18,17 @@ export const TRAINING_ROSTER = [
   { id: 'train-wagon', name: '十把总 · 车营炮队', unitType: 'ming_wagon_artillery', x: -56, z: 0 },
 ] as const satisfies readonly { id: string; name: string; unitType: UnitType; x: number; z: number }[];
 
+// Local game-space metres [forward, left]. Stagger the compact infantry blocks so the
+// rear ranks can reach the front with their in-game ranges. The wide mounted blocks sit outside them.
+export const DEFENSE_STATIONS = {
+  'train-shield': [16, 0],
+  'train-spear': [10, 17], 'train-spear-2': [10, -17],
+  'train-arch': [-5, 10], 'train-arch-2': [-5, -10],
+  'train-fire': [-12, 26], 'train-fire-2': [-12, -26],
+  'train-wagon': [-21, 0],
+  'train-cav': [3, 48], 'train-cav-2': [3, -48],
+} as const satisfies Record<typeof TRAINING_ROSTER[number]['id'], readonly [number, number]>;
+
 // Coordinates are game-world metres. Both ground-fire points work with the short-range fire mode.
 export const FIELD_GUIDE = [
   { squad: 'train-cav', kind: 'move', x: -34, z: -39, label: '骑兵集合旗', text: '按 8 选八把总骑兵，右键移到骑兵集合旗。' },
