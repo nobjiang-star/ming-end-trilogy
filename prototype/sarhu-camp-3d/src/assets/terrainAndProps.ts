@@ -648,7 +648,7 @@ function buildGrandCommandTent(
   return g;
 }
 
-/** 1619 木构瞭望箭楼/角楼（四根立柱 + X 形斜撑 + 3.2m 守望栈台护栏 + 披檐坡顶 + 旗杆） */
+/** 1619 木构瞭望箭楼/角楼（夯土墩基 + 四立柱 + 女墙胸板护栏 + 守望栈台 + 披檐坡顶 + 旗杆） */
 function buildTimberWatchtower(
   woodMat: THREE.Material,
   roofMat: THREE.Material,
@@ -659,23 +659,40 @@ function buildTimberWatchtower(
   const g = new THREE.Group();
   const h = heightScale;
   const deckY = 3.25 * h;
-  const halfSpan = 1.25;
+  const halfSpan = 1.32;
 
-  const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.1 * h, 6);
+  // 夯土/条石台基（深埋入地表防悬空）
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: 0x6b5842,
+    roughness: 0.96,
+  });
+  const plinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(halfSpan * 1.48, halfSpan * 1.88, 1.35 * h, 4),
+    plinthMat,
+  );
+  plinth.position.set(0, 0.35 * h, 0);
+  plinth.rotation.y = Math.PI * 0.25;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  g.add(plinth);
+
+  const postGeo = new THREE.CylinderGeometry(0.12, 0.15, 5.25 * h, 6);
   for (const px of [-halfSpan, halfSpan]) {
     for (const pz of [-halfSpan, halfSpan]) {
       const p = new THREE.Mesh(postGeo, woodMat);
-      p.position.set(px, 2.5 * h, pz);
+      p.position.set(px, 2.55 * h, pz);
       p.castShadow = true;
       p.receiveShadow = true;
       g.add(p);
     }
   }
 
-  // 水平横枋与斜撑
-  const railGeoX = new THREE.BoxGeometry(halfSpan * 2.15, 0.14, 0.14);
-  const railGeoZ = new THREE.BoxGeometry(0.14, 0.14, halfSpan * 2.15);
-  for (const ry of [1.45 * h, deckY, deckY + 0.88]) {
+  // 水平横枋、女墙护板与斜撑
+  const railGeoX = new THREE.BoxGeometry(halfSpan * 2.18, 0.16, 0.16);
+  const railGeoZ = new THREE.BoxGeometry(0.16, 0.16, halfSpan * 2.18);
+  const boardGeoX = new THREE.BoxGeometry(halfSpan * 2.1, 0.72 * h, 0.12);
+  const boardGeoZ = new THREE.BoxGeometry(0.12, 0.72 * h, halfSpan * 2.1);
+  for (const ry of [1.45 * h, deckY, deckY + 0.92]) {
     for (const sz of [-halfSpan, halfSpan]) {
       const rx = new THREE.Mesh(railGeoX, woodMat);
       rx.position.set(0, ry, sz);
@@ -689,10 +706,22 @@ function buildTimberWatchtower(
       g.add(rz);
     }
   }
+  for (const sz of [-halfSpan, halfSpan]) {
+    const bx = new THREE.Mesh(boardGeoX, woodMat);
+    bx.position.set(0, deckY + 0.44 * h, sz);
+    bx.castShadow = true;
+    g.add(bx);
+  }
+  for (const sx of [-halfSpan, halfSpan]) {
+    const bz = new THREE.Mesh(boardGeoZ, woodMat);
+    bz.position.set(sx, deckY + 0.44 * h, 0);
+    bz.castShadow = true;
+    g.add(bz);
+  }
 
   // 守望木板平台
   const deck = new THREE.Mesh(
-    new THREE.BoxGeometry(halfSpan * 2.35, 0.18, halfSpan * 2.35),
+    new THREE.BoxGeometry(halfSpan * 2.42, 0.2, halfSpan * 2.42),
     woodMat,
   );
   deck.position.set(0, deckY, 0);
@@ -701,8 +730,8 @@ function buildTimberWatchtower(
   g.add(deck);
 
   // 披檐四坡木顶
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.35, 1.35 * h, 4), roofMat);
-  roof.position.set(0, 5.35 * h, 0);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.58, 1.48 * h, 4), roofMat);
+  roof.position.set(0, 5.42 * h, 0);
   roof.rotation.y = Math.PI * 0.25;
   roof.castShadow = true;
   g.add(roof);
@@ -2558,23 +2587,152 @@ export function buildTrainingEnvironment(
     roughness: 0.9,
   });
 
-  // 2A. 西侧明军演武大营：多层点将台、中军大帐、六座营帐、双箭楼与后缘护栏 (-58, 0)
+  // 2A. 西侧明军演武点将帅台（阶梯夯土台基 + 木踏阶 + 四柱重檐点将亭 + 围栏 + 战鼓金锣 + 车炮军械棚）
   const baseX = TRAINING_WORLD.mingBaseCenter.x;
   const baseZ = TRAINING_WORLD.mingBaseCenter.z;
   const baseY = sampleTerrainHeight(baseX, baseZ);
-  const dais = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.65, 13.6), woodCrateMat);
-  dais.position.set(baseX, baseY + 0.22, baseZ);
-  dais.castShadow = true;
-  dais.receiveShadow = true;
-  propsGroup.add(dais);
 
-  const upperDais = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.35, 8.2), woodCrateMat);
-  upperDais.position.set(baseX - 0.8, baseY + 0.72, baseZ);
-  upperDais.castShadow = true;
-  upperDais.receiveShadow = true;
-  propsGroup.add(upperDais);
+  const earthBermMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex.terrainDiffuse,
+    vertexColors: true,
+    roughness: 0.96,
+  });
+  const fortRoofMat = new THREE.MeshStandardMaterial({
+    color: 0x564330,
+    map: tex.woodBark.map,
+    roughness: 0.94,
+  });
+  const fortIronMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3e42,
+    roughness: 0.56,
+    metalness: 0.65,
+  });
+  const fortTimberParts: THREE.BufferGeometry[] = [];
+  const fortRoofParts: THREE.BufferGeometry[] = [];
+  const fortEarthParts: THREE.BufferGeometry[] = [];
+  const fortIronParts: THREE.BufferGeometry[] = [];
 
-  // 2B. 东侧敌军大型四门木寨（56m 直径）：加高加固木栅 + 横枋 + 四角箭楼 + 西门门楼牌坊
+  const normPropGeo = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
+    const ng = g.index ? g.toNonIndexed() : g.clone();
+    if (!ng.getAttribute('normal')) ng.computeVertexNormals();
+    if (!ng.getAttribute('uv')) {
+      ng.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(ng.getAttribute('position').count * 2), 2));
+    }
+    for (const k of Object.keys(ng.attributes)) {
+      if (k !== 'position' && k !== 'normal' && k !== 'uv') ng.deleteAttribute(k);
+    }
+    return ng;
+  };
+  const pushEarthBox = (w: number, h: number, d: number, px: number, py: number, pz: number, rotY = 0, shade = 0.52): void => {
+    const b = new THREE.BoxGeometry(w, h, d);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(px, py, pz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0)),
+      new THREE.Vector3(1, 1, 1),
+    );
+    b.applyMatrix4(m);
+    const nb = normPropGeo(b);
+    b.dispose();
+    const posAttr = nb.getAttribute('position');
+    const colArr = new Float32Array(posAttr.count * 3);
+    for (let i = 0; i < posAttr.count; i++) {
+      colArr[i * 3] = shade;
+      colArr[i * 3 + 1] = shade * 0.84;
+      colArr[i * 3 + 2] = shade * 0.66;
+    }
+    nb.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+    fortEarthParts.push(nb);
+  };
+  const pushTimberBox = (
+    bucket: THREE.BufferGeometry[],
+    w: number,
+    h: number,
+    d: number,
+    px: number,
+    py: number,
+    pz: number,
+    rotY = 0,
+    rotX = 0,
+    rotZ = 0,
+  ): void => {
+    const b = new THREE.BoxGeometry(w, h, d);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(px, py, pz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ')),
+      new THREE.Vector3(1, 1, 1),
+    );
+    b.applyMatrix4(m);
+    bucket.push(normPropGeo(b));
+    b.dispose();
+  };
+  const pushTimberCyl = (
+    bucket: THREE.BufferGeometry[],
+    rt: number,
+    rb: number,
+    h: number,
+    segs: number,
+    px: number,
+    py: number,
+    pz: number,
+    rotX = 0,
+    rotZ = 0,
+  ): void => {
+    const c = new THREE.CylinderGeometry(rt, rb, h, segs);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(px, py, pz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, 0, rotZ, 'YXZ')),
+      new THREE.Vector3(1, 1, 1),
+    );
+    c.applyMatrix4(m);
+    bucket.push(normPropGeo(c));
+    c.dispose();
+  };
+
+  // 西侧点将台夯土双层帅台 + 正东踏阶 + 围栏 + 四柱点将亭披檐顶
+  pushEarthBox(12.2, 1.35, 15.0, baseX, baseY + 0.15, baseZ, 0, 0.50);
+  pushEarthBox(7.4, 0.85, 9.2, baseX - 0.8, baseY + 1.15, baseZ, 0, 0.56);
+  pushTimberBox(fortTimberParts, 11.4, 0.22, 14.2, baseX, baseY + 0.86, baseZ);
+  pushTimberBox(fortTimberParts, 6.8, 0.22, 8.6, baseX - 0.8, baseY + 1.62, baseZ);
+  for (let st = 0; st < 4; st++) {
+    pushTimberBox(fortTimberParts, 0.72, 0.24, 3.8, baseX + 5.75 - st * 0.52, baseY + 0.12 + st * 0.21, baseZ);
+  }
+  for (let i = -3; i <= 3; i++) {
+    if (Math.abs(i) <= 1) continue;
+    pushTimberCyl(fortTimberParts, 0.09, 0.11, 0.95, 6, baseX + 5.5, baseY + 1.32, baseZ + i * 2.1);
+  }
+  for (const px of [-3.6, 2.0]) {
+    for (const pz of [-3.6, 3.6]) {
+      pushTimberCyl(fortTimberParts, 0.14, 0.17, 3.35, 8, baseX + px, baseY + 3.25, baseZ + pz);
+    }
+  }
+  pushTimberBox(fortTimberParts, 6.2, 0.28, 7.6, baseX - 0.8, baseY + 4.78, baseZ);
+  const daisRoof = new THREE.ConeGeometry(5.6, 1.75, 4);
+  daisRoof.rotateY(Math.PI * 0.25);
+  daisRoof.translate(baseX - 0.8, baseY + 5.65, baseZ);
+  fortRoofParts.push(normPropGeo(daisRoof));
+  daisRoof.dispose();
+  pushTimberCyl(fortIronParts, 0.06, 0.14, 0.7, 8, baseX - 0.8, baseY + 6.72, baseZ);
+  // 双战鼓与铜锣架
+  for (const dz of [-4.2, 4.2]) {
+    pushTimberBox(fortTimberParts, 0.95, 0.85, 0.95, baseX + 3.5, baseY + 1.28, baseZ + dz);
+    pushTimberCyl(fortIronParts, 0.44, 0.44, 0.72, 10, baseX + 3.5, baseY + 1.82, baseZ + dz, 0, Math.PI * 0.5);
+  }
+  // 车营炮械整备棚（西南侧，展示备用炮管与铁弹垛，不挡行军队列）
+  const ordX = baseX - 3.0;
+  const ordZ = baseZ - 16.0;
+  const ordY = sampleTerrainHeight(ordX, ordZ);
+  pushTimberBox(fortTimberParts, 6.2, 0.18, 4.4, ordX, ordY + 0.09, ordZ);
+  for (const px of [-2.7, 2.7]) {
+    for (const pz of [-1.8, 1.8]) {
+      pushTimberCyl(fortTimberParts, 0.1, 0.12, 2.4, 6, ordX + px, ordY + 1.2, ordZ + pz);
+    }
+  }
+  pushTimberBox(fortRoofParts, 6.8, 0.22, 4.9, ordX, ordY + 2.45, ordZ, 0, 0.16, 0);
+  pushTimberCyl(fortIronParts, 0.15, 0.2, 2.1, 10, ordX, ordY + 0.65, ordZ, 0, Math.PI * 0.5);
+  pushTimberBox(fortTimberParts, 1.5, 0.46, 0.85, ordX, ordY + 0.35, ordZ);
+
+  // 2B. 东侧敌军大型四门夯土重木城寨（56m 直径）：加高夯土垣基 + 内侧栈道与女墙垛口 + 重檐西门箭楼 + 三侧门楼 + 外插拒马尖桩
   const logMerged = createSharpenedLogGeometry();
 
   const logMatrices: THREE.Matrix4[] = [];
@@ -2584,6 +2742,73 @@ export function buildTrainingEnvironment(
   const campX = TRAINING_WORLD.enemyCampCenter.x;
   const campZ = TRAINING_WORLD.enemyCampCenter.z;
 
+  const pushEarthArcSegment = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    topW: number,
+    botW: number,
+    topH: number,
+    bury = 1.25,
+  ): void => {
+    const ya = sampleTerrainHeight(ax, az);
+    const yb = sampleTerrainHeight(bx, bz);
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const tx = dx / len;
+    const tz = dz / len;
+    const tw = topW * 0.5;
+    const bw = botW * 0.5;
+    const axE = ax - tx * 0.55;
+    const azE = az - tz * 0.55;
+    const bxE = bx + tx * 0.55;
+    const bzE = bz + tz * 0.55;
+    const v = [
+      [axE + nx * bw, ya - bury, azE + nz * bw],
+      [axE - nx * bw, ya - bury, azE - nz * bw],
+      [axE + nx * tw, ya + topH, azE + nz * tw],
+      [axE - nx * tw, ya + topH, azE - nz * tw],
+      [bxE + nx * bw, yb - bury, bzE + nz * bw],
+      [bxE - nx * bw, yb - bury, bzE - nz * bw],
+      [bxE + nx * tw, yb + topH, bzE + nz * tw],
+      [bxE - nx * tw, yb + topH, bzE - nz * tw],
+    ];
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const col: number[] = [];
+    const tri = (i0: number, i1: number, i2: number, s0: number, s1: number, s2: number) => {
+      for (const idx of [i0, i1, i2]) pos.push(v[idx][0], v[idx][1], v[idx][2]);
+      uv.push(0, 0, 1, 0, 1, 1);
+      for (const sh of [s0, s1, s2]) {
+        col.push(
+          THREE.MathUtils.lerp(0.36, 0.55, sh),
+          THREE.MathUtils.lerp(0.30, 0.45, sh),
+          THREE.MathUtils.lerp(0.24, 0.34, sh),
+        );
+      }
+    };
+    tri(3, 2, 6, 1, 1, 1);
+    tri(3, 6, 7, 1, 1, 1);
+    tri(0, 4, 6, 0, 0, 1);
+    tri(0, 6, 2, 0, 1, 1);
+    tri(1, 3, 7, 0, 1, 1);
+    tri(1, 7, 5, 0, 1, 0);
+    tri(0, 2, 3, 0, 1, 1);
+    tri(0, 3, 1, 0, 1, 0);
+    tri(4, 5, 7, 0, 0, 1);
+    tri(4, 7, 6, 0, 1, 1);
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    eg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    eg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    eg.computeVertexNormals();
+    fortEarthParts.push(eg);
+  };
+
   const addPalisadeArcLogs = (
     cx: number,
     cz: number,
@@ -2592,19 +2817,21 @@ export function buildTrainingEnvironment(
     rad: number,
     stepLen: number,
     scaleMul: number,
+    withEarthAndRampart = false,
   ): void => {
     const arcLen = Math.abs(endAng - startAng) * rad;
     const count = Math.max(14, Math.floor(arcLen / stepLen));
+    const wallTopH = 1.95 * scaleMul;
     for (let i = 0; i <= count; i++) {
       const angle = THREE.MathUtils.lerp(startAng, endAng, i / count);
-      const r = rad + (rng() - 0.5) * 0.42;
+      const r = rad + (rng() - 0.5) * 0.32;
       const x = cx + Math.cos(angle) * r;
       const z = cz + Math.sin(angle) * r;
       const y = sampleTerrainHeight(x, z);
-      dummy.position.set(x, y - 0.1, z);
-      dummy.rotation.set((rng() - 0.5) * 0.1, rng() * Math.PI * 2, (rng() - 0.5) * 0.1);
-      const th = (0.95 + rng() * 0.28) * scaleMul;
-      const h = (1.08 + rng() * 0.26) * scaleMul;
+      dummy.position.set(x, y + (withEarthAndRampart ? 1.15 : -0.1), z);
+      dummy.rotation.set((rng() - 0.5) * 0.06, rng() * Math.PI * 2, (rng() - 0.5) * 0.06);
+      const th = (0.98 + rng() * 0.24) * scaleMul;
+      const h = (1.14 + rng() * 0.24) * scaleMul;
       dummy.scale.set(th, h, th);
       dummy.updateMatrix();
       logMatrices.push(dummy.matrix.clone());
@@ -2612,25 +2839,76 @@ export function buildTrainingEnvironment(
       baseCol.setRGB(shade, shade * 0.94, shade * 0.86);
       logColors.push(baseCol.clone());
 
+      // 外围斜插防御尖桩（贴夯土基脚，防踩踏木栅）
+      if (withEarthAndRampart && i % 2 === 0) {
+        const sx = cx + Math.cos(angle) * (rad + 2.35);
+        const sz = cz + Math.sin(angle) * (rad + 2.35);
+        const sy = sampleTerrainHeight(sx, sz);
+        dummy.position.set(sx, sy - 0.15, sz);
+        dummy.rotation.set(0.32, -angle + Math.PI * 0.5, 0, 'YXZ');
+        dummy.scale.set(0.75, 0.82, 0.75);
+        dummy.updateMatrix();
+        logMatrices.push(dummy.matrix.clone());
+        logColors.push(baseCol.clone());
+      }
+
       if (i > 0 && i % 4 === 0) {
         const prevAngle = THREE.MathUtils.lerp(startAng, endAng, (i - 4) / count);
         const midAng = (angle + prevAngle) * 0.5;
         const mx = cx + Math.cos(midAng) * rad;
         const mz = cz + Math.sin(midAng) * rad;
-        dummy.position.set(mx, sampleTerrainHeight(mx, mz) + 1.45 * scaleMul, mz);
-        dummy.rotation.set(0, -midAng, 0);
-        dummy.scale.set(0.18, 0.22, Math.abs(angle - prevAngle) * rad * 1.06);
-        dummy.updateMatrix();
-        railMatrices.push(dummy.matrix.clone());
+        const my = sampleTerrainHeight(mx, mz);
+        const segW = Math.abs(angle - prevAngle) * rad * 1.08;
+        for (const railY of withEarthAndRampart ? [1.75 * scaleMul, 2.55 * scaleMul] : [1.45 * scaleMul]) {
+          dummy.position.set(mx, my + railY, mz);
+          dummy.rotation.set(0, -midAng, 0);
+          dummy.scale.set(0.22, 0.22, segW);
+          dummy.updateMatrix();
+          railMatrices.push(dummy.matrix.clone());
+        }
+        if (withEarthAndRampart) {
+          const ax = cx + Math.cos(prevAngle) * rad;
+          const az = cz + Math.sin(prevAngle) * rad;
+          const bx = cx + Math.cos(angle) * rad;
+          const bz = cz + Math.sin(angle) * rad;
+          pushEarthArcSegment(ax, az, bx, bz, 2.6, 5.1, wallTopH, 1.25);
+
+          // 内侧马道栈道平台 + 支撑柱 + 女墙木垛口
+          const dirX = Math.cos(midAng);
+          const dirZ = Math.sin(midAng);
+          const walkX = cx + dirX * (rad - 1.55);
+          const walkZ = cz + dirZ * (rad - 1.55);
+          const walkY = sampleTerrainHeight(walkX, walkZ) + wallTopH;
+          pushTimberBox(fortTimberParts, 2.35, 0.22, segW + 0.35, walkX, walkY - 0.05, walkZ, -midAng);
+          pushTimberCyl(fortTimberParts, 0.11, 0.13, wallTopH + 0.35, 6, cx + dirX * (rad - 2.35), walkY - (wallTopH + 0.35) * 0.5, cz + dirZ * (rad - 2.35));
+          // 外缘胸墙木垛
+          const parapetX = cx + dirX * (rad + 0.55);
+          const parapetZ = cz + dirZ * (rad + 0.55);
+          pushTimberBox(fortTimberParts, 0.42, 0.92, segW * 0.58, parapetX, walkY + 0.55, parapetZ, -midAng);
+        }
       }
     }
   };
 
   for (const arc of TRAINING_WORLD.enemyCampPalisadeArcs) {
-    addPalisadeArcLogs(campX, campZ, arc.startAngle, arc.endAngle, arc.radius, 0.44, 1.16);
+    addPalisadeArcLogs(campX, campZ, arc.startAngle, arc.endAngle, arc.radius, 0.44, 1.18, true);
   }
-  // 西侧明军营盘后缘防御木栅（严禁挡住前方步骑演武场地）
-  addPalisadeArcLogs(baseX, baseZ, Math.PI - 0.72, Math.PI + 0.72, 22, 0.5, 0.98);
+  // 西侧明军营盘后缘夯土防御矮墙与木栅（严禁挡住前方步骑演武场地）
+  addPalisadeArcLogs(baseX, baseZ, Math.PI - 0.72, Math.PI + 0.72, 22, 0.5, 0.98, false);
+  for (let i = 0; i < 6; i++) {
+    const a0 = THREE.MathUtils.lerp(Math.PI - 0.72, Math.PI + 0.72, i / 6);
+    const a1 = THREE.MathUtils.lerp(Math.PI - 0.72, Math.PI + 0.72, (i + 1) / 6);
+    pushEarthArcSegment(
+      baseX + Math.cos(a0) * 22,
+      baseZ + Math.sin(a0) * 22,
+      baseX + Math.cos(a1) * 22,
+      baseZ + Math.sin(a1) * 22,
+      1.8,
+      3.4,
+      0.95,
+      1.0,
+    );
+  }
 
   const logInst = new THREE.InstancedMesh(logMerged, timberMat, logMatrices.length);
   logInst.castShadow = true;
@@ -2699,8 +2977,7 @@ export function buildTrainingEnvironment(
     roughness: 0.8,
   });
 
-  // 2B-2. 西门高大木构门楼牌坊（双门楼塔 + 高架横梁匾额，下方 18.7m 宽畅通无阻）
-  const gatePostGeo = new THREE.CylinderGeometry(0.28, 0.34, 4.8, 8);
+  // 2B-2. 西门重檐过街箭楼牌坊 + 夯土石敦敌台 + 三座侧门木构门阙（下方 18.7m 宽畅通无阻）
   const gateTowerCoords: { x: number; z: number }[] = [];
   for (const ang of [-2.80, 2.80]) {
     const gx = campX + Math.cos(ang) * TRAINING_WORLD.enemyCampRadius;
@@ -2708,29 +2985,65 @@ export function buildTrainingEnvironment(
     const gy = sampleTerrainHeight(gx, gz);
     gateTowerCoords.push({ x: gx, z: gz });
 
-    const post = new THREE.Mesh(gatePostGeo, woodCrateMat);
-    post.position.set(gx, gy + 2.2, gz);
-    post.castShadow = true;
-    propsGroup.add(post);
+    // 门侧夯土墩基与厚重门柱
+    pushEarthBox(4.2, 3.6, 4.4, gx, gy + 1.0, gz, 0, 0.48);
+    pushTimberCyl(fortTimberParts, 0.32, 0.38, 5.6, 8, gx, gy + 2.6, gz);
+    // 敞开停驻门侧的包铁重木门扇（仅占门墩边缘，绝不挡西正门通道）
+    const leafOffsetZ = gz < 0 ? 1.55 : -1.55;
+    pushTimberBox(fortTimberParts, 3.1, 3.2, 0.28, gx + 1.35, gy + 1.6, gz + leafOffsetZ, gz < 0 ? 0.24 : -0.24);
+    pushTimberBox(fortIronParts, 3.0, 0.22, 0.34, gx + 1.35, gy + 2.4, gz + leafOffsetZ, gz < 0 ? 0.24 : -0.24);
+    pushTimberBox(fortIronParts, 3.0, 0.22, 0.34, gx + 1.35, gy + 0.9, gz + leafOffsetZ, gz < 0 ? 0.24 : -0.24);
 
-    const tower = buildTimberWatchtower(woodCrateMat, roofMat, jinFlagMat, ang + 1.1, 1.08);
-    tower.position.set(gx + 0.6, gy, gz + (gz < 0 ? -1.4 : 1.4));
+    const tower = buildTimberWatchtower(woodCrateMat, roofMat, jinFlagMat, ang + 1.1, 1.16);
+    tower.position.set(gx + 0.7, gy + 0.85, gz + (gz < 0 ? -1.45 : 1.45));
     propsGroup.add(tower);
   }
   if (gateTowerCoords.length === 2) {
     const gA = gateTowerCoords[0];
     const gB = gateTowerCoords[1];
     const gSpan = Math.hypot(gB.x - gA.x, gB.z - gA.z);
+    const midX = (gA.x + gB.x) * 0.5;
+    const midZ = (gA.z + gB.z) * 0.5;
     const midY = (sampleTerrainHeight(gA.x, gA.z) + sampleTerrainHeight(gB.x, gB.z)) * 0.5;
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.58, gSpan), woodCrateMat);
-    lintel.position.set((gA.x + gB.x) * 0.5, midY + 4.85, (gA.z + gB.z) * 0.5);
-    lintel.castShadow = true;
-    propsGroup.add(lintel);
+    // 高架过街栈桥（底部距地面 >5m，兵马战车畅通）+ 女墙垛口 + 重檐飞顶 + 两翼战旗匾额
+    pushTimberBox(fortTimberParts, 3.4, 0.36, gSpan + 1.2, midX, midY + 5.35, midZ);
+    pushTimberBox(fortTimberParts, 0.7, 0.52, gSpan + 2.0, midX - 0.15, midY + 5.05, midZ);
+    for (let m = -4; m <= 4; m++) {
+      pushTimberBox(fortTimberParts, 0.34, 0.92, 1.1, midX - 1.52, midY + 5.88, midZ + m * 2.0);
+    }
+    pushTimberBox(fortRoofParts, 4.4, 0.34, gSpan + 2.4, midX, midY + 6.95, midZ, 0, 0, -0.06);
+    pushTimberBox(fortRoofParts, 2.8, 0.36, 9.6, midX, midY + 7.95, midZ);
+    for (const px of [-3.4, 3.4]) {
+      pushTimberCyl(fortTimberParts, 0.14, 0.16, 2.1, 6, midX, midY + 6.3, midZ + px);
+    }
 
-    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.05, 4.4), jinFlagMat);
-    plaque.position.set((gA.x + gB.x) * 0.5 - 0.12, midY + 5.15, (gA.z + gB.z) * 0.5);
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.15, 5.2), jinFlagMat);
+    plaque.position.set(midX - 0.25, midY + 6.1, midZ);
     plaque.castShadow = true;
     propsGroup.add(plaque);
+  }
+
+  // 北、南、东三座副门双柱横额门阙（严禁挡住通行通道）
+  for (const [angA, angB] of [
+    [-1.75, -1.39],
+    [1.39, 1.75],
+    [-0.22, 0.22],
+  ]) {
+    const ax = campX + Math.cos(angA) * TRAINING_WORLD.enemyCampRadius;
+    const az = campZ + Math.sin(angA) * TRAINING_WORLD.enemyCampRadius;
+    const bx = campX + Math.cos(angB) * TRAINING_WORLD.enemyCampRadius;
+    const bz = campZ + Math.sin(angB) * TRAINING_WORLD.enemyCampRadius;
+    const mx = (ax + bx) * 0.5;
+    const mz = (az + bz) * 0.5;
+    const my = sampleTerrainHeight(mx, mz);
+    const span = Math.hypot(bx - ax, bz - az);
+    const gateYaw = Math.atan2(bx - ax, bz - az);
+    pushEarthBox(2.6, 2.4, 2.6, ax, sampleTerrainHeight(ax, az) + 0.6, az, 0, 0.48);
+    pushEarthBox(2.6, 2.4, 2.6, bx, sampleTerrainHeight(bx, bz) + 0.6, bz, 0, 0.48);
+    pushTimberCyl(fortTimberParts, 0.24, 0.28, 4.6, 7, ax, sampleTerrainHeight(ax, az) + 2.2, az);
+    pushTimberCyl(fortTimberParts, 0.24, 0.28, 4.6, 7, bx, sampleTerrainHeight(bx, bz) + 2.2, bz);
+    pushTimberBox(fortTimberParts, 0.65, 0.44, span + 1.2, mx, my + 4.55, mz, gateYaw);
+    pushTimberBox(fortRoofParts, 2.1, 0.3, span + 1.8, mx, my + 5.05, mz, gateYaw);
   }
 
   // 四角望楼 + 明军营盘后翼双望楼
@@ -2793,11 +3106,30 @@ export function buildTrainingEnvironment(
   });
   const tentGeo = createCampTentGeometry();
 
-  // 东寨敌军中军大帐 (67, 0) 面向西门 + 明军大营中军大帐 (-72, 0) 面向东阵
-  const jinCmdTent = buildGrandCommandTent(canvasMat, jinFlagMat, woodCrateMat, 1.68);
-  jinCmdTent.position.set(campX + 15, sampleTerrainHeight(campX + 15, campZ) - 0.15, campZ);
+  // 东寨敌军中军大帐 (67, 0) 夯土帅台 + 明军大营中军大帐 (-72, 0)
+  const jinTentBaseY = sampleTerrainHeight(campX + 15, campZ);
+  pushEarthBox(8.6, 1.25, 10.6, campX + 15, jinTentBaseY + 0.15, campZ, 0, 0.48);
+  pushTimberBox(fortTimberParts, 7.8, 0.2, 9.8, campX + 15, jinTentBaseY + 0.8, campZ);
+  const jinCmdTent = buildGrandCommandTent(canvasMat, jinFlagMat, woodCrateMat, 1.72);
+  jinCmdTent.position.set(campX + 15, jinTentBaseY + 0.8, campZ);
   jinCmdTent.rotation.y = -Math.PI * 0.5;
   propsGroup.add(jinCmdTent);
+
+  // 合批输出夯土墙基、加固木构栈道与垛口、门楼屋顶与包铁零件（仅 4 次 Draw Call）
+  const emitBatchedGroup = (parts: THREE.BufferGeometry[], mat: THREE.Material): void => {
+    if (parts.length === 0) return;
+    const merged = mergeGeometries(parts, false);
+    for (const p of parts) p.dispose();
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    propsGroup.add(mesh);
+  };
+  emitBatchedGroup(fortEarthParts, earthBermMat);
+  emitBatchedGroup(fortTimberParts, woodCrateMat);
+  emitBatchedGroup(fortRoofParts, fortRoofMat);
+  emitBatchedGroup(fortIronParts, fortIronMat);
 
   const mingCmdTent = buildGrandCommandTent(canvasMat, mingFlagMat, woodCrateMat, 1.56);
   mingCmdTent.position.set(baseX - 13, sampleTerrainHeight(baseX - 13, baseZ) - 0.15, baseZ);

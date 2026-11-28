@@ -23,6 +23,7 @@ import {
   type UnitType,
 } from '../shared/contracts';
 import { OUTCOME_COPY, UNIT_LORE_LABELS } from '../shared/dispatches';
+import { UNIT_COUNTER_PROFILES, evaluateTacticalMatchup } from '../shared/unitCounters';
 import {
   getFortificationsForScenario,
   type FortificationKind,
@@ -179,6 +180,13 @@ function unitEmblemSvg(unitType: UnitType): string {
       return `<svg viewBox="0 0 28 28" aria-hidden="true">
         <path d="M6 21 L9 14 L15 11 L20 7 L23 10 L19 14 L21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
         <line x1="6" y1="7" x2="23" y2="17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>`;
+    case 'ming_wagon_artillery':
+      return `<svg viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="4" y="9" width="7" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M9 12 L24 9 L24 13 L9 15 Z" fill="currentColor" opacity="0.88"/>
+        <circle cx="11" cy="20" r="4.2" fill="none" stroke="currentColor" stroke-width="1.9"/>
+        <circle cx="11" cy="20" r="1.2" fill="currentColor"/>
       </svg>`;
     case 'laterjin_archer':
       return `<svg viewBox="0 0 28 28" aria-hidden="true">
@@ -458,7 +466,7 @@ export class HudController {
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋营队 [Ctrl+A]">全选</button>
           <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
           <button type="button" class="hud-btn" data-action="pause" title="暂停/继续 [Space]">暂停</button>
-          <button type="button" class="hud-btn" data-action="tutorial" title="新手引导与键位速查 [F1]">引导</button>
+          <button type="button" class="hud-btn" data-action="tutorial" title="兵种克制图谱与实战演武引导 [F1]">图谱/引导</button>
           <button type="button" class="hud-btn battle-jump-btn hidden" data-action="enter-battle" title="结束演武直接进入第一关萨尔浒实战">进入实战</button>
           <div class="settings-wrap">
             <button type="button" class="hud-btn" data-action="toggle-settings" title="展开画质档位、旗牌、音效与重开设置">军务 ⚙</button>
@@ -626,12 +634,12 @@ export class HudController {
                 <span class="seal-badge ink">新手训练营</span>
                 <span class="seal-badge filled" data-el="training-rec-badge">首次推荐</span>
               </div>
-              <h3 class="mode-card-title">辽东演武校场 · 攻寨教学</h3>
-              <div class="mode-card-meta">演武五营（122 人/骑）vs 木寨五营守军（100 人/骑）· 约 3–5 分钟</div>
+              <h3 class="mode-card-title">辽东演武校场 · 六幕克制与车营教学</h3>
+              <div class="mode-card-meta">演武六营（122 人/车，含车营佛郎机炮车）vs 假想敌 · 约 3–5 分钟</div>
               <ul class="briefing-points mode-card-points">
-                <li><strong>五层标准军阵</strong>：圆牌刀盾居首、长枪次之、火绳鸟铳居中、步营弓手高抛曲射、游骑翼护。</li>
-                <li><strong>交互实训</strong>：镜头、点将、五层拉阵、阵法军令（含 V 键轮放/齐射）与攻破敌寨夺旗。</li>
-                <li><strong>无压演武节奏</strong>：专场教官引导，随时可经顶栏直赴萨尔浒实战。</li>
+                <li><strong>分幕克制实战</strong>：盾抗箭、枪拒骑、鸟铳破重甲、步弓越阵登墙、战骑绕翼、<strong>车营炮车</strong>轰阵护翼。</li>
+                <li><strong>明军车营·佛郎机炮车</strong>：64m 铁弹破甲溅射、V 键切 36m 虎蹲霰弹，驻阵庇护 11.5m 内步兵。</li>
+                <li><strong>即时克制提示</strong>：悬停敌军旗牌显克制/劣势，F1 随时查看兵种克制总表并可直赴萨尔浒。</li>
               </ul>
               <button type="button" class="briefing-alt-btn mode-cta-btn" data-action="start-training">进入新手训练营</button>
             </section>
@@ -1473,7 +1481,7 @@ export class HudController {
     this.elTierUltraBtn.classList.toggle('active', perfInfo.tier === 'ultra');
     this.elTierGrand7000Btn.classList.toggle('active', perfInfo.tier === 'grand7000');
 
-    const simSpeed = perfInfo.simSpeed ?? 1;
+    const simSpeed = perfInfo.simSpeed ?? 2;
     this.elSimSpeedBtn.textContent = `${simSpeed}×`;
     this.elSimSpeedBtn.classList.toggle('active', simSpeed > 1);
     this.elPauseBtn.textContent = state.paused ? '继续' : '暂停';
@@ -1518,7 +1526,12 @@ export class HudController {
     const tags: string[] = [];
     const f = sq.tacticalFlags;
     if (matchupHint) {
-      const cls = matchupHint.includes('防') || matchupHint.includes('险') ? 'warn' : 'counter';
+      const cls =
+        matchupHint.includes('劣势') ||
+        matchupHint.includes('防') ||
+        matchupHint.includes('险')
+          ? 'warn'
+          : 'counter';
       tags.push(`<span class="wb-tag ${cls}">${matchupHint}</span>`);
     }
     if (f & TACTICAL_FLAG.FLANKED) tags.push('<span class="wb-tag warn">⚠侧背</span>');
@@ -1573,30 +1586,6 @@ export class HudController {
     return tags.slice(0, 3).join('');
   }
 
-  private computeMatchupHint(
-    enemy: SquadSnapshot,
-    hasSpear: boolean,
-    hasMatchlock: boolean,
-    hasCav: boolean,
-    hasShield: boolean,
-  ): string {
-    if (enemy.unitType === 'laterjin_cavalry') {
-      if (hasSpear) return '长枪克制';
-      if (hasMatchlock && !hasSpear) return '防骑突袭';
-      return '';
-    }
-    if (enemy.unitType === 'laterjin_heavy_melee') {
-      if (hasMatchlock) return '火铳破甲';
-      if (hasCav && !hasSpear && !hasShield) return '重步险阻';
-      return '';
-    }
-    if (enemy.unitType === 'laterjin_archer') {
-      if (hasCav) return '骑冲优势';
-      if (hasShield) return '盾牌抗箭';
-    }
-    return '';
-  }
-
   private updateWorldBanners(
     state: HudSimulationState,
     camera: THREE.PerspectiveCamera,
@@ -1625,16 +1614,20 @@ export class HudController {
     let hasArcher = false;
     let hasCav = false;
     let hasShield = false;
+    let hasWagon = false;
+    const selectedMingTypes: UnitType[] = [];
     for (let i = 0; i < state.squads.length; i++) {
       const s = state.squads[i];
       if (!s.selected || s.faction !== 'ming' || !s.isVanguardPlayer || s.aliveCount <= 0) continue;
+      if (!selectedMingTypes.includes(s.unitType)) selectedMingTypes.push(s.unitType);
       if (s.unitType === 'ming_spearman') hasSpear = true;
       else if (s.unitType === 'ming_matchlock') hasMatchlock = true;
       else if ((s.unitType as string) === 'ming_archer') hasArcher = true;
       else if (s.unitType === 'ming_cavalry') hasCav = true;
       else if (s.unitType === 'ming_shield_guard') hasShield = true;
+      else if (s.unitType === 'ming_wagon_artillery') hasWagon = true;
     }
-    const anyMingSel = hasSpear || hasMatchlock || hasArcher || hasCav || hasShield;
+    const anyMingSel = hasSpear || hasMatchlock || hasArcher || hasCav || hasShield || hasWagon;
     const anyMingInfantrySel = hasSpear || hasMatchlock || hasArcher || hasShield;
     this.root.classList.toggle('has-ming-sel', anyMingSel);
     this.root.classList.toggle('has-ming-infantry-sel', anyMingInfantrySel);
@@ -1801,7 +1794,7 @@ export class HudController {
               : (COMMAND_TEXT[sq.command] ?? '待命');
       const matchupHint =
         actualRole === 'jin' && anyMingSel && (isHovered || isInspected)
-          ? this.computeMatchupHint(sq, hasSpear, hasMatchlock, hasCav, hasShield)
+          ? evaluateTacticalMatchup(selectedMingTypes, sq.unitType).badge
           : '';
       const isAttackHover = actualRole === 'jin' && anyMingSel && isHovered;
       const summary = `${sq.aliveCount}|${hpPct}|${moralePct}|${stateText}|${sq.selected ? 1 : 0}|${isInspected ? 1 : 0}|${isHovered ? 1 : 0}|${isAttackHover ? 1 : 0}|${isRouted ? 1 : 0}|${sq.tacticalFlags}|${sq.inFord ? 1 : 0}|${sq.inForest ? 1 : 0}|${matchupHint}|${lodTier}`;
@@ -2175,7 +2168,8 @@ export class HudController {
             ? 'lit-wavering'
             : 'lit-routed';
 
-    const showReload = primary.unitType === 'ming_matchlock';
+    const showReload =
+      primary.unitType === 'ming_matchlock' || primary.unitType === 'ming_wagon_artillery';
     const reloadPct = Math.round(primary.volleyReady * 100);
     const showQuiver =
       primary.unitType === 'laterjin_archer' ||
@@ -2207,12 +2201,20 @@ export class HudController {
       } else if (primary.losState === 'PARTIAL') {
         statusTags.push({ text: '射界偏狭', tone: 'warn' });
       }
+    } else if (primary.unitType === 'ming_wagon_artillery') {
+      const isCanister = primary.fireMode === 'SALVO_FIRE';
+      statusTags.push({
+        text: isCanister ? '虎蹲霰弹 36m' : '佛郎机铁弹 64m',
+        tone: isCanister ? 'warn' : 'good',
+      });
     } else if (primary.unitType === 'ming_archer') {
       statusTags.push({ text: '高抛曲射', tone: 'good' });
     }
     if (
       primary.faction === 'ming' &&
-      (primary.unitType === 'ming_matchlock' || primary.unitType === 'ming_archer')
+      (primary.unitType === 'ming_matchlock' ||
+        primary.unitType === 'ming_archer' ||
+        primary.unitType === 'ming_wagon_artillery')
     ) {
       if (primary.screenState === 'EXPOSED') {
         statusTags.push({ text: '孤立预警', tone: 'warn' });
@@ -2281,17 +2283,42 @@ export class HudController {
             .join('')}</div>`
         : '';
 
+    const selectedTypes = selected.map((s) => s.unitType);
     const enemyPeekHtml =
       !isEnemyPreview && inspectedEnemy
-        ? `<div class="sel-multi-note">
-             <span>侦察：${inspectedEnemy.name} (${inspectedEnemy.aliveCount}) · 士气 ${Math.round(inspectedEnemy.morale)}%${
+        ? (() => {
+            const mu = evaluateTacticalMatchup(selectedTypes, inspectedEnemy.unitType);
+            return `<div class="sel-multi-note">
+             <span>侦察：${inspectedEnemy.name} (${inspectedEnemy.aliveCount}) · 士气 ${Math.round(inspectedEnemy.morale)}% · <strong>${mu.badge}</strong>（${mu.detail}）${
                inspectedEnemy.unitType === 'laterjin_archer' ||
                inspectedEnemy.unitType === 'laterjin_cavalry'
                  ? ` · 箭囊 ${Math.round(inspectedEnemy.quiverRatio * 100)}%`
                  : ''
              }</span>
-           </div>`
+           </div>`;
+          })()
         : '';
+
+    const cProf = UNIT_COUNTER_PROFILES[primary.unitType];
+    const counterStripHtml = cProf
+      ? `<div class="sel-counter-strip">
+          <div class="sel-counter-row">
+            ${cProf.strongAgainst
+              .map(
+                (r) =>
+                  `<span class="sel-counter-pill strong" title="${r.reason}">克制：${r.label}</span>`,
+              )
+              .join('')}
+            ${cProf.weakAgainst
+              .map(
+                (r) =>
+                  `<span class="sel-counter-pill weak" title="${r.reason}">忌惮：${r.label}</span>`,
+              )
+              .join('')}
+          </div>
+          <div class="sel-counter-tip">${cProf.keyTip}</div>
+        </div>`
+      : '';
 
     this.elSelectionCard.innerHTML = `
       <span class="corner-ornament tl"></span>
@@ -2335,6 +2362,7 @@ export class HudController {
           <div class="order-seg ${litCount >= 3 ? segClass : ''}"></div>
         </div>
         <div class="order-caption">${lore.role}</div>
+        ${counterStripHtml}
         ${lore.note ? `<div class="order-note">${lore.note}</div>` : ''}
       </div>
 
@@ -2354,8 +2382,22 @@ export class HudController {
           ? `
         <div class="reload-section">
           <div class="reload-head">
-            <span>前装火绳鸟铳 (${primary.fireMode === 'SALVO_FIRE' ? '齐射爆发' : '分层轮放'} · ${primary.fireAtWill ? '自由射击' : '停火蓄弹'})</span>
-            <span>${reloadPct >= 99 ? (primary.fireMode === 'SALVO_FIRE' ? '齐射就绪' : '轮放就绪') : `${reloadPct}%`}</span>
+            <span>${
+              primary.unitType === 'ming_wagon_artillery'
+                ? `车营火炮 (${primary.fireMode === 'SALVO_FIRE' ? '虎蹲霰弹 36m' : '佛郎机铁弹 64m'} · ${primary.fireAtWill ? '自由轰击' : '停火待命'})`
+                : `前装火绳鸟铳 (${primary.fireMode === 'SALVO_FIRE' ? '齐射爆发' : '分层轮放'} · ${primary.fireAtWill ? '自由射击' : '停火蓄弹'})`
+            }</span>
+            <span>${
+              reloadPct >= 99
+                ? primary.unitType === 'ming_wagon_artillery'
+                  ? primary.fireMode === 'SALVO_FIRE'
+                    ? '霰弹就绪'
+                    : '铁弹就绪'
+                  : primary.fireMode === 'SALVO_FIRE'
+                    ? '齐射就绪'
+                    : '轮放就绪'
+                : `${reloadPct}%`
+            }</span>
           </div>
           <div class="reload-track">
             <div class="reload-fill ${reloadPct >= 99 ? 'ready' : ''}" style="width: ${reloadPct}%"></div>
@@ -2413,7 +2455,9 @@ export class HudController {
     const hasFriendlyFort = getFortificationsForScenario(scenario).some(
       (f) => f.faction === 'ming',
     );
-    const hasInfantry = selectedMing.some((s) => !s.isCavalry);
+    const hasInfantry = selectedMing.some(
+      (s) => !s.isCavalry && s.unitType !== 'ming_wagon_artillery',
+    );
 
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
       const btn = this.cmdButtons[cmd];
@@ -2447,25 +2491,46 @@ export class HudController {
     this.elBannersToggleBtn.textContent = perfInfo?.worldBannersHidden ? '旗牌:隐' : '旗牌:开';
     this.elBannersToggleBtn.classList.toggle('active', Boolean(perfInfo?.worldBannersHidden));
 
-    const matchlocks = selectedMing.filter((s) => s.unitType === 'ming_matchlock');
-    if (matchlocks.length > 0) {
+    const modeToggleables = selectedMing.filter(
+      (s) => s.unitType === 'ming_matchlock' || s.unitType === 'ming_wagon_artillery',
+    );
+    if (modeToggleables.length > 0) {
       this.elFireModeBtn.classList.remove('hidden');
-      const allSalvo = matchlocks.every((s) => s.fireMode === 'SALVO_FIRE');
-      const allRank = matchlocks.every((s) => s.fireMode !== 'SALVO_FIRE');
+      const allSalvo = modeToggleables.every((s) => s.fireMode === 'SALVO_FIRE');
+      const allRank = modeToggleables.every((s) => s.fireMode !== 'SALVO_FIRE');
+      const onlyWagon = modeToggleables.every((s) => s.unitType === 'ming_wagon_artillery');
+      const onlyMatchlock = modeToggleables.every((s) => s.unitType === 'ming_matchlock');
       this.elFireModeBtn.classList.toggle('salvo', allSalvo);
       this.elFireModeBtn.classList.toggle('mixed', !allSalvo && !allRank);
-      this.elFireModeBtn.textContent = allSalvo
-        ? '齐射爆发(V)'
-        : allRank
-          ? '分层轮放(V)'
-          : '混合模式(V)';
+      if (onlyWagon) {
+        this.elFireModeBtn.textContent = allSalvo
+          ? '虎蹲霰弹(V)'
+          : allRank
+            ? '佛郎机铁弹(V)'
+            : '混合弹种(V)';
+      } else if (onlyMatchlock) {
+        this.elFireModeBtn.textContent = allSalvo
+          ? '齐射爆发(V)'
+          : allRank
+            ? '分层轮放(V)'
+            : '混合模式(V)';
+      } else {
+        this.elFireModeBtn.textContent = allSalvo
+          ? '爆发/霰弹(V)'
+          : allRank
+            ? '轮放/铁弹(V)'
+            : '混合模式(V)';
+      }
     } else {
       this.elFireModeBtn.classList.add('hidden');
       this.elFireModeBtn.classList.remove('salvo', 'mixed');
     }
 
     const rangedMing = selectedMing.filter(
-      (s) => s.unitType === 'ming_matchlock' || s.unitType === 'ming_archer',
+      (s) =>
+        s.unitType === 'ming_matchlock' ||
+        s.unitType === 'ming_archer' ||
+        s.unitType === 'ming_wagon_artillery',
     );
     if (rangedMing.length > 0) {
       this.elFireToggleBtn.classList.remove('hidden');

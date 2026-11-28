@@ -1,5 +1,9 @@
 import type { UnitType } from '../shared/contracts';
-import { MATCHLOCK_TUNING, MING_ARCHER_TUNING } from './combatTuning';
+import {
+  MATCHLOCK_TUNING,
+  MING_ARCHER_TUNING,
+  WAGON_ARTILLERY_TUNING,
+} from './combatTuning';
 
 export interface UnitProfile {
   maxHp: number;
@@ -140,6 +144,29 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     moraleBase: 76,
     fatigueRate: 1.25,
     fordSpeedMul: 0.62,
+  },
+  ming_wagon_artillery: {
+    // 【游戏平衡初值】，非史实测量值；明军车营偏厢佛郎机炮车（演武校场投放）
+    maxHp: WAGON_ARTILLERY_TUNING.MAX_HP,
+    moveSpeed: WAGON_ARTILLERY_TUNING.MOVE_SPEED,
+    mass: WAGON_ARTILLERY_TUNING.MASS,
+    armor: WAGON_ARTILLERY_TUNING.ARMOR,
+    armorPen: WAGON_ARTILLERY_TUNING.IRON_ARMOR_PEN,
+    shieldBlockProb: WAGON_ARTILLERY_TUNING.SHIELD_BLOCK_PROB,
+    shieldHalfAngleCos: Math.cos(65 * DEG_TO_RAD),
+    shieldBlockRed: WAGON_ARTILLERY_TUNING.SHIELD_BLOCK_RED,
+    meleeDamage: WAGON_ARTILLERY_TUNING.MELEE_DAMAGE,
+    meleeWindupSec: 0.68,
+    meleeInterval: 2.7,
+    meleeRange: 1.9,
+    rangedRange: WAGON_ARTILLERY_TUNING.IRON_RANGE_M,
+    rangedMinRange: WAGON_ARTILLERY_TUNING.IRON_MIN_RANGE_M,
+    rangedDamage: WAGON_ARTILLERY_TUNING.IRON_DAMAGE,
+    chargePower: 3.0,
+    antiCavMultiplier: WAGON_ARTILLERY_TUNING.ANTI_CAV_MUL,
+    moraleBase: WAGON_ARTILLERY_TUNING.MORALE_BASE,
+    fatigueRate: 0.85,
+    fordSpeedMul: 0.48,
   },
   laterjin_archer: {
     maxHp: 112,

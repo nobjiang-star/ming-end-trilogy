@@ -138,7 +138,7 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
   training: {
     id: 'training',
     title: '辽东校场 · 新军演武',
-    squadRailTitle: '演武五营',
+    squadRailTitle: '演武六营',
     minimapHalfSpan: TRAINING_WORLD.minimapHalf,
     cameraBounds: { maxX: 92, maxZ: 70 },
     cameraLimits: {
@@ -153,11 +153,11 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       shadowDistMul: 0.85,
     },
     defaultCamera: {
-      x: TRAINING_WORLD.mingSpawnCenter.x + 12,
-      z: TRAINING_WORLD.mingSpawnCenter.z,
-      dist: 66,
-      yaw: -1.28,
-      pitch: 0.54,
+      x: TRAINING_WORLD.mingSpawnCenter.x + 2,
+      z: 0,
+      dist: 72,
+      yaw: -1.32,
+      pitch: 0.56,
     },
     focusBookmarks: {
       vanguard: {
@@ -188,7 +188,7 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       {
         id: 'train_army',
         label: '我军',
-        title: '定位演武五营方阵',
+        title: '定位演武六营方阵',
         x: TRAINING_WORLD.mingSpawnCenter.x,
         z: TRAINING_WORLD.mingSpawnCenter.z,
         dist: 64,

@@ -25,7 +25,11 @@ import {
   type Vec2,
 } from '../shared/contracts';
 import { getFortificationsForScenario } from '../shared/fortifications';
-import { MING_ARCHER_TUNING, VFX_ARCHER_TUNING } from '../sim/combatTuning';
+import {
+  MING_ARCHER_TUNING,
+  VFX_ARCHER_TUNING,
+  WAGON_ARTILLERY_TUNING,
+} from '../sim/combatTuning';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
 type NormalParticleKind = 'smoke' | 'dust';
@@ -157,7 +161,19 @@ const MAX_ARROWS = 360;
 const MAX_STAINS = 320;
 const MAX_PULSES = 16;
 const MAX_SLASHES = 256;
+const MAX_CANNONBALLS = 32;
 const MAX_OVERLAY_LINE_VERTS = 65536;
+
+interface PooledCannonball {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  gravity: number;
+  age: number;
+  maxAge: number;
+  scale: number;
+  trailCd: number;
+}
 const MAX_SQUAD_BANNERS = 128;
 
 const RING_SEGMENTS = 28;
@@ -592,6 +608,13 @@ export class BattleVfxManager {
   private readonly slashes: PooledSlashArc[] = [];
   private slashCursor = 0;
 
+  // 合批佛郎机炮弹/霰弹池（无炮弹时 count=0 即 0 DC）
+  private readonly cannonballGeo: THREE.BufferGeometry;
+  private readonly cannonballMat: THREE.MeshBasicMaterial;
+  private readonly cannonballMesh: THREE.InstancedMesh;
+  private readonly cannonballs: PooledCannonball[] = [];
+  private cannonballCursor = 0;
+
   // 雪地倒伏痕迹
   private readonly stainGeo: THREE.PlaneGeometry;
   private readonly stainTexture: THREE.CanvasTexture;
@@ -797,6 +820,32 @@ export class BattleVfxManager {
         g: 1,
         b: 1,
         style: 0,
+      });
+    }
+
+    // 2.6 佛郎机炮弹/霰弹池（仅飞行期绘制，0 空闲 DC）
+    this.cannonballGeo = new THREE.SphereGeometry(0.18, 8, 6);
+    this.cannonballMat = new THREE.MeshBasicMaterial({ color: 0xffb85c });
+    this.cannonballMesh = new THREE.InstancedMesh(
+      this.cannonballGeo,
+      this.cannonballMat,
+      MAX_CANNONBALLS,
+    );
+    this.cannonballMesh.name = 'vfx_cannonballs';
+    this.cannonballMesh.frustumCulled = false;
+    this.cannonballMesh.count = 0;
+    this.cannonballMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.root.add(this.cannonballMesh);
+    for (let i = 0; i < MAX_CANNONBALLS; i++) {
+      this.cannonballs.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        gravity: 24.0,
+        age: 0,
+        maxAge: 1.5,
+        scale: 1,
+        trailCd: 0,
       });
     }
 
@@ -1155,6 +1204,127 @@ transformed.y -= fx * fx * 0.055;`,
     p.r = this.tmpCol.r;
     p.g = this.tmpCol.g;
     p.b = this.tmpCol.b;
+  }
+
+  private spawnCannonFire(ev: BattleEvent): void {
+    const tx = ev.targetX ?? ev.x + 28;
+    const tz = ev.targetZ ?? ev.z;
+    const dx = tx - ev.x;
+    const dz = tz - ev.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+    const isCanister = ev.fireMode === 'SALVO_FIRE';
+    const pieces = Math.min(6, Math.max(2, ev.count ?? 4));
+
+    for (let i = 0; i < pieces; i++) {
+      const lat = (i - (pieces - 1) * 0.5) * 3.8;
+      const mx = ev.x + perpX * lat + dirX * 1.1;
+      const mz = ev.z + perpZ * lat + dirZ * 1.1;
+      const my = sampleTerrainHeight(mx, mz) + 1.38;
+
+      this.spawnAdditiveParticle({
+        kind: 'flash',
+        x: mx,
+        y: my,
+        z: mz,
+        vx: dirX * 3.2,
+        vy: 0.35,
+        vz: dirZ * 3.2,
+        life: 0.22,
+        startScale: 1.1,
+        endScale: 2.8,
+        peakOpacity: 0.98,
+        color: 0xff9b38,
+      });
+
+      for (let s = 0; s < 3; s++) {
+        this.spawnNormalParticle({
+          kind: 'smoke',
+          x: mx + dirX * (0.4 + s * 0.65),
+          y: my + 0.15 + s * 0.22,
+          z: mz + dirZ * (0.4 + s * 0.65),
+          vx: dirX * (2.6 - s * 0.4) + (Math.random() - 0.5) * 0.9,
+          vy: 0.75 + Math.random() * 0.55,
+          vz: dirZ * (2.6 - s * 0.4) + (Math.random() - 0.5) * 0.9,
+          life: 4.5 + Math.random() * 2.0,
+          startScale: 1.15,
+          endScale: 4.8 + Math.random() * 1.4,
+          peakOpacity: 0.64,
+          color: s === 0 ? 0xf2ede4 : 0xc7c2ba,
+        });
+      }
+
+      const shotCount = isCanister ? 2 : 1;
+      for (let k = 0; k < shotCount; k++) {
+        const cb = this.cannonballs[this.cannonballCursor++ % this.cannonballs.length];
+        const ex = tx + (Math.random() - 0.5) * (isCanister ? 6.5 : 3.0);
+        const ez = tz + (Math.random() - 0.5) * (isCanister ? 6.5 : 3.0);
+        const ey = sampleTerrainHeight(ex, ez) + 0.4;
+        const hDist = Math.hypot(ex - mx, ez - mz);
+        const flight = isCanister ? clamp(hDist / 52, 0.2, 0.75) : clamp(hDist / 36, 0.32, 1.55);
+        const g = isCanister ? 12.0 : 22.0;
+
+        cb.active = true;
+        cb.age = 0;
+        cb.maxAge = flight;
+        cb.gravity = g;
+        cb.scale = isCanister ? 0.68 : 1.15;
+        cb.trailCd = 0;
+        cb.pos.set(mx, my, mz);
+        cb.vel.set(
+          (ex - mx) / flight,
+          (ey - my + 0.5 * g * flight * flight) / flight,
+          (ez - mz) / flight,
+        );
+      }
+    }
+  }
+
+  private spawnCannonImpact(ev: BattleEvent): void {
+    const y0 = sampleTerrainHeight(ev.x, ev.z);
+    const radius = ev.splashRadius ?? 4.8;
+    const isCanister = ev.fireMode === 'SALVO_FIRE';
+
+    this.spawnCommandPulse(ev.x, ev.z, 'attack', y0);
+
+    for (let i = 0; i < (isCanister ? 5 : 4); i++) {
+      this.spawnAdditiveParticle({
+        kind: 'flash',
+        x: ev.x + (Math.random() - 0.5) * (radius * 0.5),
+        y: y0 + 0.55 + Math.random() * 0.4,
+        z: ev.z + (Math.random() - 0.5) * (radius * 0.5),
+        vx: (Math.random() - 0.5) * 2.5,
+        vy: 1.8 + Math.random() * 1.4,
+        vz: (Math.random() - 0.5) * 2.5,
+        life: 0.24,
+        startScale: 1.2,
+        endScale: isCanister ? 3.2 : 4.2,
+        peakOpacity: 0.96,
+        color: 0xffaa44,
+      });
+    }
+
+    for (let i = 0; i < (isCanister ? 8 : 12); i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 3.4;
+      this.spawnNormalParticle({
+        kind: 'dust',
+        x: ev.x + Math.cos(ang) * (Math.random() * radius * 0.4),
+        y: y0 + 0.35,
+        z: ev.z + Math.sin(ang) * (Math.random() * radius * 0.4),
+        vx: Math.cos(ang) * spd,
+        vy: 2.2 + Math.random() * 2.4,
+        vz: Math.sin(ang) * spd,
+        life: 1.6 + Math.random() * 1.2,
+        startScale: 0.95,
+        endScale: 3.4 + Math.random() * 1.5,
+        peakOpacity: 0.62,
+        color: i % 3 === 0 ? 0x5c574f : 0x9b8c76,
+      });
+    }
   }
 
   private spawnMatchlockVolley(ev: BattleEvent): void {
@@ -1546,6 +1716,7 @@ transformed.y -= fx * fx * 0.055;`,
     for (const a of this.arrows) a.active = false;
     for (const p of this.pulses) p.active = false;
     for (const s of this.slashes) s.active = false;
+    for (const cb of this.cannonballs) cb.active = false;
     this.normalCursor = 0;
     this.additiveCursor = 0;
     this.arrowCursor = 0;
@@ -1553,12 +1724,14 @@ transformed.y -= fx * fx * 0.055;`,
     this.stainTotal = 0;
     this.pulseCursor = 0;
     this.slashCursor = 0;
+    this.cannonballCursor = 0;
     this.campfireTimer = 0;
     this.hoveredSquadId = null;
 
     this.normalPool.geo.instanceCount = 0;
     this.additivePool.geo.instanceCount = 0;
     this.arrowMesh.count = 0;
+    this.cannonballMesh.count = 0;
     this.trailGeo.setDrawRange(0, 0);
     this.slashPool.geo.instanceCount = 0;
     this.stainMesh.count = 0;
@@ -1575,6 +1748,8 @@ transformed.y -= fx * fx * 0.055;`,
     for (const ev of events) {
       if (ev.type === 'matchlock_volley') this.spawnMatchlockVolley(ev);
       else if (ev.type === 'arrow_volley') this.spawnArrowVolley(ev);
+      else if (ev.type === 'cannon_fire') this.spawnCannonFire(ev);
+      else if (ev.type === 'cannon_impact') this.spawnCannonImpact(ev);
       else if (ev.type === 'melee_clash') this.spawnMeleeClash(ev, camPos);
       else if (ev.type === 'cavalry_charge') this.spawnCavalryChargeDust(ev);
       else if (ev.type === 'soldier_down') {
@@ -1902,9 +2077,43 @@ transformed.y -= fx * fx * 0.055;`,
             col.g * 0.65,
             col.b * 0.65,
           );
+        } else if (sq.unitType === 'ming_wagon_artillery') {
+          const isCanister = sq.fireMode === 'SALVO_FIRE';
+          const rangeR = isCanister
+            ? WAGON_ARTILLERY_TUNING.CANISTER_RANGE_M
+            : WAGON_ARTILLERY_TUNING.IRON_RANGE_M;
+          col.setHex(isCanister ? 0xe58a42 : 0xeb6c3c);
+          this.pushOverlayRing(
+            sq.centerX,
+            sq.centerZ,
+            rangeR,
+            rangeR,
+            0,
+            0.24,
+            col.r * 0.72,
+            col.g * 0.72,
+            col.b * 0.72,
+          );
+          // 驻定车营 11.5m 重车掩体庇护光环
+          if ((sq.tacticalFlags & TACTICAL_FLAG.WAGON_COVER) !== 0) {
+            col.setHex(0x6fd492);
+            this.pushOverlayRing(
+              sq.centerX,
+              sq.centerZ,
+              WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
+              WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
+              0,
+              0.22,
+              col.r * 0.75,
+              col.g * 0.75,
+              col.b * 0.75,
+            );
+          }
         }
         if (
-          (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer') &&
+          (sq.unitType === 'ming_matchlock' ||
+            sq.unitType === 'ming_archer' ||
+            sq.unitType === 'ming_wagon_artillery') &&
           (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0
         ) {
           const pulse = 0.6 + 0.4 * Math.sin(this.clock * 6.5);
@@ -2387,6 +2596,49 @@ transformed.y -= fx * fx * 0.055;`,
       this.trailColAttr.needsUpdate = true;
     }
 
+    // 3.2 飞行炮弹/霰弹更新
+    let cbWrite = 0;
+    for (let i = 0; i < this.cannonballs.length; i++) {
+      const cb = this.cannonballs[i];
+      if (!cb.active) continue;
+      cb.age += safeDt;
+      if (cb.age >= cb.maxAge) {
+        cb.active = false;
+        continue;
+      }
+      cb.vel.y -= cb.gravity * safeDt;
+      cb.pos.addScaledVector(cb.vel, safeDt);
+      cb.trailCd -= safeDt;
+      if (cb.trailCd <= 0) {
+        cb.trailCd = 0.045;
+        this.spawnNormalParticle({
+          kind: 'smoke',
+          x: cb.pos.x,
+          y: cb.pos.y,
+          z: cb.pos.z,
+          vx: 0,
+          vy: 0.25,
+          vz: 0,
+          life: 0.75,
+          startScale: 0.28,
+          endScale: 0.95,
+          peakOpacity: 0.34,
+          color: 0xd8d3ca,
+        });
+      }
+      this.tmpPos.copy(cb.pos);
+      this.tmpQuat.identity();
+      this.tmpScale.setScalar(cb.scale);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.cannonballMesh.setMatrixAt(cbWrite++, this.tmpMat);
+    }
+    this.cannonballMesh.count = cbWrite;
+    if (cbWrite > 0) {
+      this.cannonballMesh.instanceMatrix.clearUpdateRanges();
+      this.cannonballMesh.instanceMatrix.addUpdateRange(0, cbWrite * 16);
+      this.cannonballMesh.instanceMatrix.needsUpdate = true;
+    }
+
     // 3.5 合批兵刃刀光/枪芒池
     const slashPY = this.slashPool.posYawAttr.array as Float32Array;
     const slashST = this.slashPool.scaleTiltAttr.array as Float32Array;
@@ -2497,6 +2749,9 @@ transformed.y -= fx * fx * 0.055;`,
     this.trailMat.dispose();
     this.slashPool.geo.dispose();
     this.slashPool.mat.dispose();
+    this.cannonballMesh.dispose();
+    this.cannonballGeo.dispose();
+    this.cannonballMat.dispose();
 
     this.stainGeo.dispose();
     this.stainTexture.dispose();

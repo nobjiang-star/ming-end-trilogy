@@ -5,6 +5,7 @@ import {
   type ScenarioId,
   type SimulationState,
   type SquadCommand,
+  type TrainingDrillId,
   type Vec2,
 } from '../shared/contracts';
 import { invalidateTerrainCache } from '../sim/formations';
@@ -33,7 +34,8 @@ export type WorkerSimAction =
   | { kind: 'setFireMode'; mode: 'RANK_FIRE' | 'SALVO_FIRE' }
   | { kind: 'setPaused'; paused: boolean }
   | { kind: 'togglePause' }
-  | { kind: 'reset'; scaleRatio: number; scenario: ScenarioId; defaultSelected?: string[] };
+  | { kind: 'reset'; scaleRatio: number; scenario: ScenarioId; defaultSelected?: string[] }
+  | { kind: 'loadTrainingDrill'; drillId: TrainingDrillId; epoch: number };
 
 export type SimWorkerRequest =
   | {
@@ -141,9 +143,9 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
     ) {
       spareBuffers.push({
         count: 0,
-        capacity: msg.flags.byteLength >>> 1,
+        capacity: msg.flags.byteLength >>> 2,
         floats: new Float32Array(msg.floats),
-        flags: new Uint16Array(msg.flags),
+        flags: new Uint32Array(msg.flags),
         soldierIndices: new Uint32Array(msg.soldierIndices),
         squadIndices: new Uint8Array(msg.squadIndices),
       });
@@ -166,7 +168,13 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
   }
 
   if (!sim) return;
-  if (msg.epoch !== currentEpoch && !(msg.type === 'CMD' && msg.action.kind === 'reset')) {
+  if (
+    msg.epoch !== currentEpoch &&
+    !(
+      msg.type === 'CMD' &&
+      (msg.action.kind === 'reset' || msg.action.kind === 'loadTrainingDrill')
+    )
+  ) {
     return;
   }
 
@@ -243,6 +251,14 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         if (a.defaultSelected && a.defaultSelected.length > 0) {
           sim.selectSquads(a.defaultSelected, false);
         }
+        break;
+      case 'loadTrainingDrill':
+        isReset = true;
+        currentEpoch = a.epoch;
+        spareBuffers.length = 0;
+        setActiveScenario('training');
+        invalidateTerrainCache();
+        sim.loadTrainingDrill(a.drillId);
         break;
     }
     const cmdEvents = isReset ? [] : sim.drainFrameEvents();

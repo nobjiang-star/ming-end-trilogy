@@ -64,13 +64,23 @@ export type Faction = 'ming' | 'laterjin';
 /** 战场剧本模式：萨尔浒第一关 / 独立演武训练场 */
 export type ScenarioId = 'sarhu' | 'training';
 
-/** 八类实战步骑兵种 */
+/** 演武训练场分幕实战教学编号 */
+export type TrainingDrillId =
+  | 'basics'
+  | 'drill_shield_spear'
+  | 'drill_fire_archer'
+  | 'drill_cavalry'
+  | 'drill_wagon_artillery'
+  | 'final_assault';
+
+/** 九类实战步骑炮兵种（车营火炮目前仅投放于演武训练场） */
 export type UnitType =
   | 'ming_spearman'
   | 'ming_shield_guard'
   | 'ming_matchlock'
   | 'ming_archer'
   | 'ming_cavalry'
+  | 'ming_wagon_artillery'
   | 'laterjin_archer'
   | 'laterjin_heavy_melee'
   | 'laterjin_cavalry';
@@ -79,13 +89,18 @@ export function isCavalryUnit(unitType: UnitType): boolean {
   return unitType === 'ming_cavalry' || unitType === 'laterjin_cavalry';
 }
 
+export function isArtilleryUnit(unitType: UnitType): boolean {
+  return unitType === 'ming_wagon_artillery';
+}
+
 export function isMingUnit(unitType: UnitType): boolean {
   return (
     unitType === 'ming_spearman' ||
     unitType === 'ming_shield_guard' ||
     unitType === 'ming_matchlock' ||
     unitType === 'ming_archer' ||
-    unitType === 'ming_cavalry'
+    unitType === 'ming_cavalry' ||
+    unitType === 'ming_wagon_artillery'
   );
 }
 
@@ -285,6 +300,8 @@ export interface BattleEvent {
   type:
     | 'matchlock_volley'
     | 'arrow_volley'
+    | 'cannon_fire'
+    | 'cannon_impact'
     | 'melee_clash'
     | 'cavalry_charge'
     | 'soldier_down'
@@ -311,15 +328,20 @@ export interface BattleEvent {
   facing?: number;
   /** 步弓高抛曲射弧高（m，供 vfx.ts 复用箭池渲染高抛弧线，+0 DC） */
   arcHeight?: number;
-  /** 远程发射模式（供 vfx.ts 区分分层轮放错峰硝烟与全营齐射烟墙） */
+  /** 远程发射模式（供 vfx.ts 区分分层轮放错峰硝烟、齐射烟墙或炮弹/霰弹） */
   fireMode?: RangedFireMode;
   /** 分层轮放当前开火班次索引（0=前排 / 1=中排 / 2=后排） */
   rankIndex?: number;
+  /** 炮弹落点溅射半径（m） */
+  splashRadius?: number;
 }
 
 export interface SimulationState {
   scenario: ScenarioId;
   trainingCampCapture: number; // 0..1 训练场东侧木寨占领进度
+  trainingDrillId?: TrainingDrillId | null;
+  trainingDrillCleared?: boolean;
+  trainingDrillFailed?: boolean;
   timeSec: number;
   paused: boolean;
   outcome: BattleOutcome;

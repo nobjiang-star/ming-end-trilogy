@@ -1,7 +1,7 @@
 import type { Faction, SoldierAnimState, SoldierSnapshot, UnitType } from '../shared/contracts';
 
 /**
- * 与 InstancedArmyRenderer 桶顺序严格对齐的兵种枚举表（3 bits: 0..7）。
+ * 与 InstancedArmyRenderer 桶顺序严格对齐的兵种枚举表（0..7 占 bit 0..2，第 8+ 兵种高位占 bit 16..17）。
  */
 export const UNIT_TYPE_LIST: readonly UnitType[] = [
   'ming_spearman',
@@ -12,6 +12,7 @@ export const UNIT_TYPE_LIST: readonly UnitType[] = [
   'laterjin_heavy_melee',
   'laterjin_cavalry',
   'ming_archer',
+  'ming_wagon_artillery',
 ];
 
 /**
@@ -41,6 +42,7 @@ export const UNIT_TYPE_TO_INDEX: Record<UnitType, number> = {
   laterjin_heavy_melee: 5,
   laterjin_cavalry: 6,
   ming_archer: 7,
+  ming_wagon_artillery: 8,
 };
 
 export const ANIM_STATE_TO_INDEX: Record<SoldierAnimState, number> = {
@@ -107,7 +109,7 @@ export interface SoldierRenderBuffer {
   count: number;
   capacity: number;
   floats: Float32Array;
-  flags: Uint16Array;
+  flags: Uint32Array;
   soldierIndices: Uint32Array;
   squadIndices: Uint8Array;
 }
@@ -118,7 +120,7 @@ export function createSoldierRenderBuffer(initialCapacity = 2600): SoldierRender
     count: 0,
     capacity: cap,
     floats: new Float32Array(cap * SOLDIER_FLOAT_STRIDE),
-    flags: new Uint16Array(cap),
+    flags: new Uint32Array(cap),
     soldierIndices: new Uint32Array(cap),
     squadIndices: new Uint8Array(cap),
   };
@@ -134,7 +136,7 @@ export function ensureRenderBufferCapacity(
     nextCap = Math.ceil(nextCap * 1.5);
   }
   const nextFloats = new Float32Array(nextCap * SOLDIER_FLOAT_STRIDE);
-  const nextFlags = new Uint16Array(nextCap);
+  const nextFlags = new Uint32Array(nextCap);
   const nextIndices = new Uint32Array(nextCap);
   const nextSquadIndices = new Uint8Array(nextCap);
   if (buf.count > 0) {
@@ -178,19 +180,21 @@ export function encodeSoldierFlags(
   hitFlash = false,
 ): number {
   return (
-    (unitTypeIdx & 0x7) |
-    ((animIdx & 0xf) << 3) |
-    (alive ? 0x80 : 0) |
-    (faction === 'laterjin' ? 0x100 : 0) |
-    ((weaponState & 0x1) << 9) |
-    ((attackVariant & 0x3) << 10) |
-    ((upperYawOctant & 0x7) << 12) |
-    (hitFlash ? 0x8000 : 0)
+    ((unitTypeIdx & 0x7) |
+      ((animIdx & 0xf) << 3) |
+      (alive ? 0x80 : 0) |
+      (faction === 'laterjin' ? 0x100 : 0) |
+      ((weaponState & 0x1) << 9) |
+      ((attackVariant & 0x3) << 10) |
+      ((upperYawOctant & 0x7) << 12) |
+      (hitFlash ? 0x8000 : 0) |
+      (((unitTypeIdx >>> 3) & 0x3) << 16)) >>>
+    0
   );
 }
 
 export function decodeUnitTypeIndex(flag: number): number {
-  return flag & 0x7;
+  return (flag & 0x7) | (((flag >>> 16) & 0x3) << 3);
 }
 
 export function decodeAnimIndex(flag: number): number {

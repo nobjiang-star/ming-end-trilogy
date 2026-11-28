@@ -61,6 +61,114 @@ const INITIAL_LOD1_CAPACITY = 1024;
 const INITIAL_LOD2_CAPACITY = 512;
 const INITIAL_SHADOW_CAPACITY = 1280;
 const INITIAL_TRACKER_CAPACITY = 8192;
+const MAX_WAGON_INSTANCES = 32;
+
+function paintGeometryColor(
+  geo: THREE.BufferGeometry,
+  hex: number,
+  shade = 1.0,
+): THREE.BufferGeometry {
+  if (geo.attributes.uv) geo.deleteAttribute('uv');
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const cols = new Float32Array(pos.count * 3);
+  const c = new THREE.Color(hex).multiplyScalar(shade);
+  for (let i = 0; i < pos.count; i++) {
+    cols[i * 3] = c.r;
+    cols[i * 3 + 1] = c.g;
+    cols[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return geo;
+}
+
+/**
+ * 明军车营 · 偏厢炮车（重型木厢盾墙 + 高突铸铁佛郎机子母炮管/青铜箍 + 铁箍大辐车轮 + 弹药箱炮弹 + 执火绳炮手双像 + 红金认旗）
+ * 仅在存在炮车实例（count > 0）时绘制 1 个 Draw Call；萨尔浒战役 0 新增 DC。
+ */
+function createMingWagonArtilleryGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const addPart = (
+    g: THREE.BufferGeometry,
+    x: number,
+    y: number,
+    z: number,
+    hex: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ): void => {
+    if (rx !== 0) g.rotateX(rx);
+    if (ry !== 0) g.rotateY(ry);
+    if (rz !== 0) g.rotateZ(rz);
+    g.translate(x, y, z);
+    parts.push(paintGeometryColor(g, hex));
+  };
+
+  // 1. 重型炮车底盘大梁与双尾推车辕（+Z 为炮口前方）
+  addPart(new THREE.BoxGeometry(1.66, 0.28, 2.55), 0, 0.68, -0.06, 0x6b4d32);
+  addPart(new THREE.BoxGeometry(0.18, 0.16, 1.55), -0.52, 0.56, -1.72, 0x573e28, 0.14, 0, 0);
+  addPart(new THREE.BoxGeometry(0.18, 0.16, 1.55), 0.52, 0.56, -1.72, 0x573e28, 0.14, 0, 0);
+  addPart(new THREE.BoxGeometry(1.18, 0.14, 0.18), 0, 0.48, -2.25, 0x4c3724);
+
+  // 2. 前方倾斜偏厢木盾墙（左右护翼 + 居中低胸墙射孔，不遮挡粗壮炮管探出）
+  addPart(new THREE.BoxGeometry(0.76, 1.62, 0.15), -0.78, 1.38, 0.96, 0x7c5938, -0.15, 0, 0);
+  addPart(new THREE.BoxGeometry(0.76, 1.62, 0.15), 0.78, 1.38, 0.96, 0x7c5938, -0.15, 0, 0);
+  addPart(new THREE.BoxGeometry(0.78, 0.58, 0.15), 0, 0.86, 0.88, 0x6b4b2f, -0.15, 0, 0);
+  addPart(new THREE.BoxGeometry(2.26, 0.12, 0.17), 0, 1.92, 1.05, 0x3b3f45, -0.15, 0, 0);
+  addPart(new THREE.BoxGeometry(2.26, 0.11, 0.17), 0, 1.04, 0.91, 0x3b3f45, -0.15, 0, 0);
+
+  // 3. 左右铁箍双大轮与车辐（半径 0.70m，默认视角车轮与铁箍清晰可辨）
+  addPart(new THREE.CylinderGeometry(0.08, 0.08, 2.26, 8), 0, 0.70, 0.16, 0x3d4046, 0, 0, Math.PI * 0.5);
+  for (const side of [-1.05, 1.05]) {
+    addPart(new THREE.CylinderGeometry(0.66, 0.66, 0.15, 16), side, 0.70, 0.16, 0x5c4228, 0, 0, Math.PI * 0.5);
+    addPart(new THREE.CylinderGeometry(0.71, 0.71, 0.10, 16), side, 0.70, 0.16, 0x383c42, 0, 0, Math.PI * 0.5);
+    addPart(new THREE.CylinderGeometry(0.17, 0.17, 0.22, 10), side, 0.70, 0.16, 0x4b4f56, 0, 0, Math.PI * 0.5);
+    // 十字铁箍辐条
+    addPart(new THREE.BoxGeometry(0.18, 1.24, 0.10), side, 0.70, 0.16, 0x684b30);
+    addPart(new THREE.BoxGeometry(0.18, 0.10, 1.24), side, 0.70, 0.16, 0x684b30);
+  }
+
+  // 4. 高耸炮架与伸出偏厢盾前的铸铁佛郎机母炮管 + 亮黄铜炮箍 + 炮口喇叭环 + 子铳槽
+  addPart(new THREE.BoxGeometry(0.56, 0.52, 1.38), 0, 1.02, 0.22, 0x543b24);
+  addPart(new THREE.BoxGeometry(0.32, 0.18, 0.34), 0, 1.22, -0.35, 0x6e4e31); // 高低木楔
+  // 主炮身（长 2.55m，深亮枪铁色，炮口探出偏厢盾 1.15m 之外极为醒目）
+  addPart(new THREE.CylinderGeometry(0.145, 0.215, 2.55, 14), 0, 1.38, 0.92, 0x2d3239, Math.PI * 0.5 - 0.055, 0, 0);
+  // 子铳药室与后尾钮
+  addPart(new THREE.BoxGeometry(0.24, 0.26, 0.42), 0, 1.34, -0.18, 0x454a52, -0.055, 0, 0);
+  addPart(new THREE.SphereGeometry(0.13, 8, 6), 0, 1.31, -0.45, 0x3a3f47);
+  // 三道亮青铜加强炮箍 + 炮口喇叭口
+  addPart(new THREE.CylinderGeometry(0.215, 0.22, 0.14, 14), 0, 1.35, 0.28, 0xc89e4c, Math.PI * 0.5 - 0.055, 0, 0);
+  addPart(new THREE.CylinderGeometry(0.195, 0.20, 0.12, 14), 0, 1.39, 1.05, 0xc89e4c, Math.PI * 0.5 - 0.055, 0, 0);
+  addPart(new THREE.CylinderGeometry(0.185, 0.16, 0.15, 14), 0, 1.44, 2.15, 0xc89e4c, Math.PI * 0.5 - 0.055, 0, 0);
+
+  // 5. 车厢后侧弹药桶与铁炮弹垛
+  addPart(new THREE.CylinderGeometry(0.20, 0.18, 0.44, 10), 0.54, 1.02, -0.45, 0x694a2d);
+  addPart(new THREE.CylinderGeometry(0.21, 0.21, 0.06, 10), 0.54, 1.16, -0.45, 0x3c4046);
+  for (const [bx, bz] of [[-0.56, -0.35], [-0.40, -0.35], [-0.48, -0.50]]) {
+    addPart(new THREE.SphereGeometry(0.11, 8, 6), bx, 0.92, bz, 0x262a30);
+  }
+
+  // 6. 车后两名明军炮手（铁盔护项 + 绯红胖袄棉甲；左侧执引火绳杆）
+  for (const gx of [-0.54, 0.54]) {
+    addPart(new THREE.CylinderGeometry(0.18, 0.22, 0.74, 8), gx, 1.08, -0.82, 0x9e3224);
+    addPart(new THREE.CylinderGeometry(0.16, 0.18, 0.48, 8), gx, 0.42, -0.82, 0x3b4048);
+    addPart(new THREE.SphereGeometry(0.135, 8, 6), gx, 1.56, -0.82, 0x4f555e);
+    addPart(new THREE.ConeGeometry(0.18, 0.15, 8), gx, 1.66, -0.82, 0x616873);
+  }
+  // 左侧炮手斜举点火火绳杆 + 火星点
+  addPart(new THREE.CylinderGeometry(0.025, 0.03, 1.25, 6), -0.42, 1.56, -0.38, 0x5c422a, 0.65, 0, -0.22);
+  addPart(new THREE.SphereGeometry(0.06, 6, 5), -0.30, 1.98, 0.06, 0xff7b28);
+
+  // 7. 左后角高大车营红金认旗
+  addPart(new THREE.CylinderGeometry(0.035, 0.042, 2.75, 6), -0.88, 1.85, -1.06, 0x5c422a);
+  addPart(new THREE.BoxGeometry(0.05, 0.64, 0.95), -0.88, 2.86, -1.52, 0xc73c2b);
+  addPart(new THREE.BoxGeometry(0.06, 0.14, 0.96), -0.88, 2.86, -1.52, 0xd8a846);
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged ?? new THREE.BoxGeometry(1.8, 1.6, 2.8);
+}
 
 export interface ArmyLodStats {
   lod0: number;
@@ -1402,6 +1510,12 @@ export class InstancedArmyRenderer {
   private shadowMesh: THREE.InstancedMesh;
   private shadowCapacity = INITIAL_SHADOW_CAPACITY;
 
+  // 明军车营·佛郎机炮车独立实例化桶（仅演武校场 count > 0 时绘制，萨尔浒 0 DC）
+  private readonly wagonGeo: THREE.BufferGeometry;
+  private readonly wagonMat: THREE.MeshStandardMaterial;
+  private readonly wagonMesh: THREE.InstancedMesh;
+  private wagonCount = 0;
+
   // LOD 距离阈值与实例预算（高空战术视角全程保持真 3D 实例化模型，彻底消除 2D 缩略图）
   private lod0DistSq = 74 * 74;
   private lod1DistSq = 560 * 560;
@@ -1466,6 +1580,25 @@ export class InstancedArmyRenderer {
     this.shadowMesh.setMatrixAt(0, this.initMat);
     this.shadowMesh.count = 0;
     this.group.add(this.shadowMesh);
+
+    this.wagonGeo = createMingWagonArtilleryGeometry();
+    this.wagonMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.16,
+      side: THREE.FrontSide,
+    });
+    this.wagonMesh = new THREE.InstancedMesh(this.wagonGeo, this.wagonMat, MAX_WAGON_INSTANCES);
+    this.wagonMesh.name = 'ming_wagon_artillery_instanced';
+    this.wagonMesh.frustumCulled = false;
+    this.wagonMesh.castShadow = this.castShadowEnabled;
+    this.wagonMesh.receiveShadow = true;
+    this.wagonMesh.setMatrixAt(0, this.initMat);
+    this.wagonMesh.setColorAt(0, this.initColor);
+    if (this.wagonMesh.instanceColor) this.wagonMesh.instanceColor.needsUpdate = true;
+    this.wagonMesh.count = 0;
+    this.wagonMesh.visible = false;
+    this.group.add(this.wagonMesh);
 
     const slotDefs: { unitType: UnitType; weaponState: 0 | 1 }[] = [
       ...UNIT_TYPES.map((unitType) => ({ unitType, weaponState: 0 as const })),
@@ -2160,6 +2293,7 @@ if (vInstParams2.y > 0.05) {
     for (let i = 0; i < this.vatSlots.length; i++) {
       this.vatSlots[i].count = 0;
     }
+    this.wagonCount = 0;
     this.lod1Counts.fill(0);
     this.lod2Count = 0;
     this.lodStats.lod0 = 0;
@@ -2226,6 +2360,45 @@ if (vInstParams2.y > 0.05) {
         this.lodStats.culled++;
         return shadowWriteIdx;
       }
+    }
+
+    // 明军车营·佛郎机炮车（uIdx === 8）：走专属偏厢炮车实例化桶，不占用步骑 VAT/LOD1 槽位
+    if (uIdx === 8) {
+      if (this.wagonCount < MAX_WAGON_INSTANCES) {
+        const wIdx = this.wagonCount++;
+        const gy = sampleTerrainHeight(x, z);
+        const recoil = animIdx === 5 ? 0.28 : Math.max(0, Math.min(1, hitRecoilRaw)) * 0.14;
+        const bobY = animIdx === 1 ? Math.abs(Math.sin(animTime * 4.5)) * 0.05 : 0;
+        const wx = x - Math.sin(facingRaw) * recoil;
+        const wz = z - Math.cos(facingRaw) * recoil;
+        const wy = gy + bobY;
+        const pitch = isDead ? 0.24 : animIdx === 5 ? -0.075 : 0;
+        const roll = isDead ? ((hash & 2) === 0 ? 0.36 : -0.36) : 0;
+        this.tmpPos.set(wx, wy, wz);
+        this.tmpEuler.set(pitch, facingRaw, roll, 'YXZ');
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.wagonMesh.setMatrixAt(wIdx, this.tmpMat);
+        const tint = isDead ? 0.56 : 0.98;
+        this.tmpColor.setRGB(tint, tint * (isDead ? 0.92 : 1), tint * (isDead ? 0.88 : 1));
+        this.wagonMesh.setColorAt(wIdx, this.tmpColor);
+        this.lodStats.lod0++;
+
+        if (!this.castShadowEnabled && shadowWriteIdx < this.maxContactShadows && !isDead) {
+          this.tmpYawQuat.setFromAxisAngle(this.tmpUp, facingRaw);
+          this.tmpPos.set(wx, wy + 0.06, wz);
+          this.tmpScale.set(2.35, 1, 2.85);
+          this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
+          const sm =
+            shadowWriteIdx >= this.shadowCapacity
+              ? this.growShadowMesh(shadowWriteIdx + 1)
+              : this.shadowMesh;
+          sm.setMatrixAt(shadowWriteIdx, this.tmpMat);
+          shadowWriteIdx++;
+        }
+      }
+      return shadowWriteIdx;
     }
 
     const dxCam = x - this.camX;
@@ -2535,6 +2708,19 @@ if (vInstParams2.y > 0.05) {
       this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
 
+    this.wagonMesh.visible = this.wagonCount > 0;
+    this.wagonMesh.count = this.wagonCount;
+    if (this.wagonCount > 0) {
+      this.wagonMesh.instanceMatrix.clearUpdateRanges();
+      this.wagonMesh.instanceMatrix.addUpdateRange(0, this.wagonCount * 16);
+      this.wagonMesh.instanceMatrix.needsUpdate = true;
+      if (this.wagonMesh.instanceColor) {
+        this.wagonMesh.instanceColor.clearUpdateRanges();
+        this.wagonMesh.instanceColor.addUpdateRange(0, this.wagonCount * 3);
+        this.wagonMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
     for (let u = 0; u < UNIT_TYPES.length; u++) {
       const c1 = this.lod1Counts[u];
       const m1 = this.lod1Meshes[u];
@@ -2738,6 +2924,9 @@ if (vInstParams2.y > 0.05) {
     this.shadowGeo.dispose();
     this.shadowMaterial.dispose();
     this.shadowTexture.dispose();
+    this.wagonMesh.dispose();
+    this.wagonGeo.dispose();
+    this.wagonMat.dispose();
     this.detailTexture.dispose();
   }
 }

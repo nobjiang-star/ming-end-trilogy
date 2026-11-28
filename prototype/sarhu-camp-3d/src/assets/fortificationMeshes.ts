@@ -752,6 +752,15 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
           pitch,
         );
       }
+      // 防滑横木踏档
+      const stepCount = Math.max(3, Math.floor(rampLen / 1.1));
+      for (let st = 1; st < stepCount; st++) {
+        const frac = st / stepCount;
+        const sx = THREE.MathUtils.lerp(rp.x, bestSlot.x, frac);
+        const sz = THREE.MathUtils.lerp(rp.z, bestSlot.z, frac);
+        const sy = THREE.MathUtils.lerp(footY, topY, frac);
+        addBoxPart(plankGeos, 2.5, 0.11, 0.22, sx, sy + 0.05, sz, yaw, pitch);
+      }
       // 马道底部撑柱
       addCylinderPart(
         plankGeos,
@@ -763,6 +772,37 @@ export function createFortificationVisuals(scenario: ScenarioId): FortificationV
         (footY + midRy) * 0.5,
         midRz,
       );
+    }
+
+    // 3B. 训练场「演武木寨墙」双翼四角箭亭（合批至原有几何桶，零额外 Draw Call）
+    if (fort.kind === 'earth_palisade' && fort.scenario === 'training') {
+      const cosF = Math.cos(fort.facing);
+      const sinF = Math.sin(fort.facing);
+      for (const lx of [-12.6, 12.6]) {
+        const lz = -1.65;
+        const wx = fort.center.x + lx * cosF + lz * sinF;
+        const wz = fort.center.z - lx * sinF + lz * cosF;
+        const wy = sampleTerrainHeight(wx, wz);
+        const deckY = wy + fort.wallHeight;
+        // 夯土包角墩基
+        addBoxPart(bermGeos, 3.8, fort.wallHeight + 1.1, 3.8, wx, wy + (fort.wallHeight - 1.1) * 0.5, wz, fort.facing, 0, 0, [0.46, 0.38, 0.29]);
+        // 箭亭底板与木栏
+        addBoxPart(plankGeos, 3.4, 0.22, 3.4, wx, deckY + 0.05, wz, fort.facing);
+        addBoxPart(parapetGeos, 3.3, 0.42, 3.3, wx, deckY + 2.55, wz, fort.facing);
+        for (const px of [-1.25, 1.25]) {
+          for (const pz of [-1.25, 1.25]) {
+            const postX = wx + px * cosF + pz * sinF;
+            const postZ = wz - px * sinF + pz * cosF;
+            addCylinderPart(plankGeos, 0.11, 0.14, 3.0, 6, postX, deckY + 1.45, postZ);
+          }
+        }
+        const wingRoof = new THREE.ConeGeometry(2.75, 1.35, 4);
+        wingRoof.rotateY(Math.PI * 0.25 + fort.facing);
+        wingRoof.translate(wx, deckY + 3.35, wz);
+        roofGeos.push(normalizeGeoForMerge(wingRoof));
+        wingRoof.dispose();
+        addCylinderPart(ironGeos, 0.04, 0.09, 0.65, 6, wx, deckY + 4.18, wz);
+      }
     }
 
     // 4. 专属 1619 军事建筑结构（敌台望楼双层挑檐 / 烽燧土台）

@@ -1577,6 +1577,13 @@ export function computeFormationSlots(p: FormationParams, output: FormationSlot[
       crescentCurve = p.count > 35 ? 0.04 : 0.08;
       break;
 
+    case 'ming_wagon_artillery':
+      baseColSpacing = 4.4;
+      baseRowSpacing = 4.8;
+      maxCols = p.command === 'WITHDRAW' ? Math.min(2, p.count) : Math.min(p.count, 6);
+      crescentCurve = 0;
+      break;
+
     default: // laterjin_archer
       baseColSpacing = p.count > 35 ? 1.45 : 1.8;
       baseRowSpacing = p.count > 35 ? 1.46 : 1.72;
@@ -1687,6 +1694,15 @@ interface SquadFootprint {
 }
 
 export function estimateSquadFootprint(unitType: UnitType | undefined, count?: number): SquadFootprint {
+  if (unitType === 'ming_wagon_artillery') {
+    const effCount = Math.max(1, count ?? 6);
+    const cols = Math.min(effCount, 6);
+    const rows = Math.ceil(effCount / Math.max(1, cols));
+    return {
+      width: Math.max(10.0, (cols - 1) * 4.4 + 3.8),
+      depth: Math.max(5.5, (rows - 1) * 4.8 + 4.2),
+    };
+  }
   const isCav = unitType ? isCavalryUnit(unitType) : false;
   const effCount = Math.max(1, count ?? (isCav ? 40 : 60));
   const isGrand = effCount > 180;
@@ -1859,11 +1875,13 @@ function computeUnifiedLayeredTargets(
   const spearIndices: number[] = [];
   const matchlockIndices: number[] = [];
   const archerIndices: number[] = [];
+  const wagonIndices: number[] = [];
   const cavIndices: number[] = [];
 
   for (let i = 0; i < n; i++) {
     const ut = unitTypes[i];
     if (isCavalryUnit(ut)) cavIndices.push(i);
+    else if (ut === 'ming_wagon_artillery') wagonIndices.push(i);
     else if (ut === 'ming_shield_guard') shieldIndices.push(i);
     else if (ut === 'ming_matchlock') matchlockIndices.push(i);
     else if (ut === 'ming_archer' || ut === 'laterjin_archer') archerIndices.push(i);
@@ -1875,6 +1893,7 @@ function computeUnifiedLayeredTargets(
     (spearIndices.length > 0 ? 1 : 0) +
     (matchlockIndices.length > 0 ? 1 : 0) +
     (archerIndices.length > 0 ? 1 : 0) +
+    (wagonIndices.length > 0 ? 1 : 0) +
     (cavIndices.length > 0 ? 1 : 0);
 
   if (roleGroups < 2) return null;
@@ -1944,13 +1963,15 @@ function computeUnifiedLayeredTargets(
   const spearDepth = maxDepthOf(spearIndices);
   const matchlockDepth = maxDepthOf(matchlockIndices);
   const archerDepth = maxDepthOf(archerIndices);
+  const wagonDepth = maxDepthOf(wagonIndices);
 
   const hasShield = shieldIndices.length > 0;
   const hasSpear = spearIndices.length > 0;
   const hasMatchlock = matchlockIndices.length > 0;
   const hasArcher = archerIndices.length > 0;
+  const hasWagon = wagonIndices.length > 0;
   const hasMelee = hasShield || hasSpear;
-  const hasInf = hasMelee || hasMatchlock || hasArcher;
+  const hasInf = hasMelee || hasMatchlock || hasArcher || hasWagon;
 
   let shieldFwdOff = FORMATION_DEPTH_OFFSETS.SHIELD_M;
   if (hasShield) {
@@ -2012,6 +2033,30 @@ function computeUnifiedLayeredTargets(
       );
     }
     placeInfantryLayer(archerIndices, archerFwdOff, 0.7, 11.0);
+  }
+
+  if (hasWagon) {
+    let wagonFwdOff = 0;
+    if (hasArcher) {
+      wagonFwdOff = Math.min(
+        FORMATION_DEPTH_OFFSETS.WAGON_M,
+        archerFwdOff - (hasDynamicCounts ? Math.max(6.5, (archerDepth + wagonDepth) * 0.5 + 3.0) : 6.5),
+      );
+    } else if (hasMatchlock) {
+      wagonFwdOff = Math.min(
+        FORMATION_DEPTH_OFFSETS.WAGON_M,
+        matchlockFwdOff -
+          (hasDynamicCounts ? Math.max(7.5, (matchlockDepth + wagonDepth) * 0.5 + 3.0) : 8.5),
+      );
+    } else if (hasMelee) {
+      const frontOff = hasSpear ? spearFwdOff : shieldFwdOff;
+      const frontD = hasSpear ? spearDepth : shieldDepth;
+      wagonFwdOff = Math.min(
+        -12.0,
+        frontOff - (hasDynamicCounts ? Math.max(9.0, (frontD + wagonDepth) * 0.5 + 3.2) : 12.0),
+      );
+    }
+    placeInfantryLayer(wagonIndices, wagonFwdOff, 0.75, 14.0);
   }
 
   if (cavIndices.length > 0) {

@@ -2401,7 +2401,7 @@ body {
   left: 50%;
   transform: translateX(-50%);
   /* S9：窄屏（如 ~500px）保底最小可读宽度，严禁 calc(100vw - 410px) 退化为竖排单字 */
-  width: clamp(260px, calc(100vw - 410px), 468px);
+  width: clamp(290px, calc(100vw - 380px), 520px);
   max-width: calc(100vw - 24px);
   z-index: 24;
   pointer-events: none;
@@ -2409,15 +2409,230 @@ body {
 
 .tutorial-card {
   width: 100%;
-  padding: 10px 14px 9px;
+  padding: 9px 13px 8px;
   pointer-events: auto;
   animation: reportEnter 200ms ease-out;
 }
 
 .tutorial-card.ref-mode {
-  width: clamp(280px, calc(100vw - 380px), 550px);
+  width: clamp(320px, calc(100vw - 320px), 620px);
   max-width: calc(100vw - 24px);
   margin: 0 auto;
+}
+
+.tut-syllabus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.tut-syllabus-pill {
+  appearance: none;
+  flex: 1 1 auto;
+  padding: 2px 6px;
+  border: 1px solid rgba(140, 107, 63, 0.48);
+  background: rgba(250, 245, 234, 0.72);
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tut-syllabus-pill:hover {
+  background: #fff9ec;
+  color: var(--ink);
+  border-color: var(--bronze-dark);
+}
+
+.tut-syllabus-pill.passed {
+  background: rgba(224, 239, 217, 0.85);
+  border-color: #486942;
+  color: #274f21;
+}
+
+.tut-syllabus-pill.active {
+  background: var(--ming-red);
+  border-color: #6b1a14;
+  color: #fff8ea;
+}
+
+.tut-counter-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.tut-counter-chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 2px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.tut-counter-chip.strong {
+  background: rgba(220, 238, 214, 0.9);
+  border: 1px solid #486942;
+  color: #224c1b;
+}
+
+.tut-counter-chip.weak {
+  background: rgba(247, 224, 220, 0.9);
+  border: 1px solid #a83c32;
+  color: #7d1d15;
+}
+
+.tut-counter-chip.synergy {
+  background: rgba(244, 233, 204, 0.92);
+  border: 1px solid #9c7432;
+  color: #5c4014;
+}
+
+.tut-fail-banner {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  background: rgba(246, 216, 212, 0.95);
+  border: 1px solid #a83c32;
+  color: #781911;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tut-clear-banner {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  background: rgba(220, 238, 214, 0.95);
+  border: 1px solid #486942;
+  color: #224c1b;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tut-ref-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 7px;
+}
+
+.tut-ref-tab {
+  appearance: none;
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid rgba(140, 107, 63, 0.55);
+  background: rgba(250, 245, 234, 0.78);
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tut-ref-tab.active {
+  background: var(--ming-red);
+  border-color: #6b1a14;
+  color: #fff8ea;
+}
+
+.tut-counter-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 290px;
+  overflow-y: auto;
+  margin-bottom: 7px;
+}
+
+.tut-counter-row {
+  padding: 5px 8px;
+  background: rgba(250, 245, 234, 0.8);
+  border: 1px solid rgba(140, 107, 63, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tut-cr-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.tut-cr-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tut-cr-rule {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.tut-synergy-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px;
+  margin-bottom: 7px;
+  background: rgba(140, 107, 63, 0.11);
+  border-left: 2.5px solid var(--bronze);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+
+.sel-counter-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 5px 0 3px;
+  padding: 4px 6px;
+  background: rgba(246, 239, 224, 0.72);
+  border: 1px solid rgba(140, 107, 63, 0.35);
+}
+
+.sel-counter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.sel-counter-pill {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+
+.sel-counter-pill.strong {
+  background: rgba(217, 236, 211, 0.92);
+  border: 1px solid #486942;
+  color: #214a1a;
+}
+
+.sel-counter-pill.weak {
+  background: rgba(246, 220, 216, 0.92);
+  border: 1px solid #a83c32;
+  color: #7d1d15;
+}
+
+.sel-counter-tip {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  color: var(--ink-muted);
+  line-height: 1.35;
 }
 
 .tutorial-head {

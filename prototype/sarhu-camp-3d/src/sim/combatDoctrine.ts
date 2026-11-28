@@ -177,7 +177,9 @@ export function evaluateSquadScreenState(
 ): ScreenEvalResult {
   const isRangedMing =
     squad.faction === 'ming' &&
-    (squad.unitType === 'ming_matchlock' || squad.unitType === 'ming_archer');
+    (squad.unitType === 'ming_matchlock' ||
+      squad.unitType === 'ming_archer' ||
+      squad.unitType === 'ming_wagon_artillery');
 
   if (!isRangedMing || squad.aliveCount <= 0 || squad.evacuated) {
     return {

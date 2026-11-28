@@ -44,6 +44,7 @@ import { BattleSimulation } from '../src/sim/simulation';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 import {
   WORLD,
+  isArtilleryUnit,
   isCavalryUnit,
   isDeepWater,
   isMingUnit,
@@ -541,11 +542,15 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
 });
 
 test('Doctrine Test 1: ming_archer (index 7) renderBuffer round-trip and 5-layer mixed formation without deadlock or deep water', () => {
-  // 1. 协议位宽与 index 7 严格校验：3-bit unitTypeIdx (0..7) 无越界、不破坏 0..6 既有组合
-  assert.equal(UNIT_TYPE_LIST.length, 8);
+  // 1. 协议位宽与 index 7/8 严格校验：unitTypeIdx (0..8) 写入 Uint32Array 无越界、不破坏 0..7 既有组合
+  assert.equal(UNIT_TYPE_LIST.length, 9);
   assert.equal(UNIT_TYPE_LIST[7], 'ming_archer');
   assert.equal(UNIT_TYPE_TO_INDEX.ming_archer, 7);
+  assert.equal(UNIT_TYPE_LIST[8], 'ming_wagon_artillery');
+  assert.equal(UNIT_TYPE_TO_INDEX.ming_wagon_artillery, 8);
   assert.equal(isMingUnit('ming_archer'), true);
+  assert.equal(isMingUnit('ming_wagon_artillery'), true);
+  assert.equal(isArtilleryUnit('ming_wagon_artillery'), true);
 
   for (let a = 0; a < ANIM_STATE_LIST.length; a++) {
     for (const alive of [false, true]) {
@@ -931,4 +936,102 @@ test('SyncSimulationClient drains command_issued events immediately on orders wi
     events.some((e) => e.type === 'command_issued' && e.command === 'HOLD_FORMATION'),
     'Expected command_issued HOLD_FORMATION event from SyncSimulationClient',
   );
+});
+
+test('Wagon Artillery index 8 Uint32Array round-trip and 6-layer mixed formation layout', () => {
+  for (let a = 0; a < ANIM_STATE_LIST.length; a++) {
+    for (const alive of [false, true]) {
+      for (const weaponState of [0, 1] as const) {
+        const fl = encodeSoldierFlags(8, a, alive, 'ming', weaponState, 2, 5, true);
+        assert.equal(decodeUnitTypeIndex(fl), 8);
+        assert.equal(decodeAnimIndex(fl), a);
+        assert.equal(decodeAlive(fl), alive);
+        assert.equal(decodeFaction(fl), 'ming');
+        assert.equal(decodeWeaponState(fl), weaponState);
+        assert.equal(decodeAttackVariant(fl), 2);
+        assert.equal(decodeUpperYawOctant(fl), 5);
+        assert.equal(decodeHitFlash(fl), true);
+      }
+    }
+  }
+
+  const wagonBuf = createSoldierRenderBuffer(4);
+  packSnapshotsToRenderBuffer(
+    [
+      {
+        id: 'ming-wagon-test-0',
+        squadId: 'train-wagon',
+        faction: 'ming',
+        unitType: 'ming_wagon_artillery',
+        x: -26,
+        y: 1.5,
+        z: 0,
+        facing: 1.57,
+        alive: true,
+        hpRatio: 1,
+        anim: 'reload',
+        animTime: 0.2,
+        inMelee: false,
+        slope: 0.02,
+        inForest: false,
+        inFord: false,
+        speedRatio: 0,
+        hitRecoil: 0,
+        weaponState: 1,
+        attackVariant: 1,
+        upperYawRad: 0.35,
+        hitFlash: false,
+      },
+    ],
+    wagonBuf,
+    new Map([['train-wagon', 0]]),
+  );
+  assert.equal(decodeUnitTypeIndex(wagonBuf.flags[0]), 8);
+  assert.equal(UNIT_TYPE_LIST[decodeUnitTypeIndex(wagonBuf.flags[0])], 'ming_wagon_artillery');
+  assert.equal(ANIM_STATE_LIST[decodeAnimIndex(wagonBuf.flags[0])], 'reload');
+  assert.equal(decodeWeaponState(wagonBuf.flags[0]), 1);
+
+  // 六层混编：盾 > 枪 > 铳 > 弓 > 炮车，骑兵居外翼
+  setActiveScenario('training');
+  const types = [
+    'ming_shield_guard',
+    'ming_spearman',
+    'ming_matchlock',
+    'ming_archer',
+    'ming_wagon_artillery',
+    'ming_cavalry',
+    'ming_cavalry',
+  ] as const;
+  const counts = [28, 28, 24, 18, 6, 9, 9];
+  const centers = [
+    { x: -16, z: 0 },
+    { x: -22, z: -2 },
+    { x: -28, z: 2 },
+    { x: -34, z: -4 },
+    { x: -42, z: 0 },
+    { x: -30, z: -22 },
+    { x: -30, z: 22 },
+  ];
+
+  for (const [label, targets] of [
+    ['multiMove6', computeMultiSquadTargets(centers, 6, 0, Math.PI * 0.5, types, counts)],
+    [
+      'dragLine6',
+      computeLineFormationTargets(centers, { x: 6, z: -24 }, { x: 6, z: 24 }, 1.38, types, counts),
+    ],
+  ] as const) {
+    assert.equal(targets.length, 7, `${label}: expected 7 targets`);
+    assert.ok(targets[0].x > targets[1].x + 3.0, `${label}: shield ahead of spear`);
+    assert.ok(targets[1].x > targets[2].x + 4.0, `${label}: spear ahead of matchlock`);
+    assert.ok(targets[2].x > targets[3].x + 3.0, `${label}: matchlock ahead of archer`);
+    assert.ok(targets[3].x > targets[4].x + 2.5, `${label}: archer ahead of wagon artillery`);
+    const infMinZ = Math.min(targets[0].z, targets[1].z, targets[2].z, targets[3].z, targets[4].z);
+    const infMaxZ = Math.max(targets[0].z, targets[1].z, targets[2].z, targets[3].z, targets[4].z);
+    const cavZs = [targets[5].z, targets[6].z].sort((a, b) => a - b);
+    assert.ok(cavZs[0] < infMinZ - 2.5 && cavZs[1] > infMaxZ + 2.5, `${label}: cav on outer wings`);
+    for (let i = 0; i < targets.length; i++) {
+      assert.equal(isDeepWater(targets[i].x, targets[i].z), false);
+      assert.equal(isTraversableTarget(targets[i].x, targets[i].z, isCavalryUnit(types[i])), true);
+    }
+  }
 });

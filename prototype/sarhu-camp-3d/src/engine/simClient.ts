@@ -9,6 +9,7 @@ import {
   type SoldierSnapshot,
   type SquadCommand,
   type SquadSnapshot,
+  type TrainingDrillId,
   type Vec2,
 } from '../shared/contracts';
 import { invalidateTerrainCache } from '../sim/formations';
@@ -69,6 +70,7 @@ export interface ISimulationClient {
   setPaused(paused: boolean): void;
   togglePause(): void;
   reset(scaleRatio?: number, scenario?: ScenarioId): void;
+  loadTrainingDrill(drillId: TrainingDrillId): void;
 
   getScaleRatio(): number;
   getScenario(): ScenarioId;
@@ -339,6 +341,18 @@ export class SyncSimulationClient implements ISimulationClient {
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
   }
 
+  public loadTrainingDrill(drillId: TrainingDrillId): void {
+    setActiveScenario('training');
+    invalidateTerrainCache();
+    this.clock.reset();
+    this.pendingEvents.length = 0;
+    this.sim.loadTrainingDrill(drillId);
+    this.sim.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.renderAlpha = 1;
+    this.metaState = this.sim.getMetaStateWithoutSoldiers();
+  }
+
   public getScaleRatio(): number {
     return this.sim.getScaleRatio();
   }
@@ -418,7 +432,7 @@ export class WorkerSimulationClient implements ISimulationClient {
           count: msg.count,
           capacity: msg.capacity,
           floats: new Float32Array(msg.floats),
-          flags: new Uint16Array(msg.flags),
+          flags: new Uint32Array(msg.flags),
           soldierIndices: new Uint32Array(msg.soldierIndices),
           squadIndices: new Uint8Array(msg.squadIndices),
         };
@@ -434,7 +448,7 @@ export class WorkerSimulationClient implements ISimulationClient {
           count: msg.count,
           capacity: msg.capacity,
           floats: new Float32Array(msg.floats),
-          flags: new Uint16Array(msg.flags),
+          flags: new Uint32Array(msg.flags),
           soldierIndices: new Uint32Array(msg.soldierIndices),
           squadIndices: new Uint8Array(msg.squadIndices),
         };
@@ -713,7 +727,9 @@ export class WorkerSimulationClient implements ISimulationClient {
         sq.isVanguardPlayer &&
         !sq.evacuated &&
         sq.aliveCount > 0 &&
-        (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer')
+        (sq.unitType === 'ming_matchlock' ||
+          sq.unitType === 'ming_archer' ||
+          sq.unitType === 'ming_wagon_artillery')
       ) {
         anyTarget = true;
         if (!sq.fireAtWill) allEnabled = false;
@@ -722,7 +738,12 @@ export class WorkerSimulationClient implements ISimulationClient {
     const next = anyTarget ? !allEnabled : true;
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      if (sq.selected && (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer')) {
+      if (
+        sq.selected &&
+        (sq.unitType === 'ming_matchlock' ||
+          sq.unitType === 'ming_archer' ||
+          sq.unitType === 'ming_wagon_artillery')
+      ) {
         sq.fireAtWill = next;
       }
     }
@@ -731,7 +752,7 @@ export class WorkerSimulationClient implements ISimulationClient {
   }
 
   public toggleFireMode(): RangedFireMode {
-    let anyMatchlock = false;
+    let anyModeToggleable = false;
     let allSalvo = true;
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
@@ -741,20 +762,23 @@ export class WorkerSimulationClient implements ISimulationClient {
         sq.isVanguardPlayer &&
         !sq.evacuated &&
         sq.aliveCount > 0 &&
-        sq.unitType === 'ming_matchlock'
+        (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_wagon_artillery')
       ) {
-        anyMatchlock = true;
+        anyModeToggleable = true;
         if (sq.fireMode !== 'SALVO_FIRE') allSalvo = false;
       }
     }
-    const next: 'RANK_FIRE' | 'SALVO_FIRE' = anyMatchlock
+    const next: 'RANK_FIRE' | 'SALVO_FIRE' = anyModeToggleable
       ? allSalvo
         ? 'RANK_FIRE'
         : 'SALVO_FIRE'
       : 'RANK_FIRE';
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      if (sq.selected && sq.unitType === 'ming_matchlock') {
+      if (
+        sq.selected &&
+        (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_wagon_artillery')
+      ) {
         sq.fireMode = next;
       }
     }
@@ -765,7 +789,10 @@ export class WorkerSimulationClient implements ISimulationClient {
   public setFireMode(mode: 'RANK_FIRE' | 'SALVO_FIRE'): void {
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      if (sq.selected && sq.unitType === 'ming_matchlock') {
+      if (
+        sq.selected &&
+        (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_wagon_artillery')
+      ) {
         sq.fireMode = mode;
       }
     }
@@ -808,6 +835,30 @@ export class WorkerSimulationClient implements ISimulationClient {
       scaleRatio: nextScale,
       scenario: nextScenario,
       defaultSelected: [...defaultSel],
+    });
+  }
+
+  public loadTrainingDrill(drillId: TrainingDrillId): void {
+    if (this.disposed) return;
+    this.scenario = 'training';
+    this.epoch++;
+    this.clock.reset();
+    this.pendingEvents.length = 0;
+    this.frameDirty = false;
+    setActiveScenario('training');
+    invalidateTerrainCache();
+
+    const localSnap = new BattleSimulation(undefined, this.scaleRatio, 'training');
+    localSnap.loadTrainingDrill(drillId);
+    localSnap.packRenderBuffer(this.renderBuffer);
+    copySoldierRenderBuffer(this.renderBuffer, this.prevRenderBuffer);
+    this.currFrameTimeMs = performance.now();
+    this.metaState = localSnap.getMetaStateWithoutSoldiers();
+
+    this.postAction({
+      kind: 'loadTrainingDrill',
+      drillId,
+      epoch: this.epoch,
     });
   }
 

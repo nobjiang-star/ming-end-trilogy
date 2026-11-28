@@ -40,6 +40,7 @@ import {
   type SimulationState,
   type SquadCommand,
   type SquadSnapshot,
+  type TrainingDrillId,
   type UnitType,
 } from './shared/contracts';
 import {
@@ -63,6 +64,8 @@ import {
 } from './qa/benchmarkAndShots';
 
 const TIER_STORAGE_KEY = 'sarhu_perf_tier_v2';
+
+const DEFAULT_SIM_SPEED: 1 | 2 | 4 = 2;
 
 const SHAPE_CYCLE_ORDER: readonly FormationShape[] = ['line', 'dense', 'loose', 'special'];
 
@@ -202,7 +205,7 @@ class SarhuBattleApp {
   private finaleCinematicTimer = 0;
   private lastSimOutcome: SimulationState['outcome'] = 'ONGOING';
   private readonly prevObjectiveDoneIds = new Set<string>();
-  private simSpeed: 1 | 2 | 4 = 1;
+  private simSpeed: 1 | 2 | 4 = DEFAULT_SIM_SPEED;
   private readonly substepEventsScratch: BattleEvent[] = [];
   private briefingOpen = false;
   private canResumeFromModeSelect = false;
@@ -558,32 +561,26 @@ class SarhuBattleApp {
     });
 
     this.tutorial = new TutorialController(this.hudRoot, {
+      onLoadDrill: (drillId) => {
+        this.loadTrainingDrillAction(drillId);
+      },
       onStepEnter: (stepId) => {
         this.tutorialPanAccum = 0;
         this.tutorialRotAccum = 0;
-        if (stepId === 'select') {
+        if (stepId === 'basics') {
           this.hud.expandSquadRail();
-        } else if (
-          stepId === 'move' ||
-          stepId === 'formation' ||
-          stepId === 'capture_camp'
-        ) {
-          if (this.tutorialAutoPaused && this.simClient.getMetaState().paused) {
-            this.simClient.setPaused(false);
-            this.tutorialAutoPaused = false;
-          }
-          this.ensureHasSelectedMingSquad();
-          this.refreshHudNow();
         }
+        this.ensureHasSelectedMingSquad();
+        this.refreshHudNow();
         this.hud.setTutorialActiveState(true);
       },
       onStepCompleted: (_stepId, isFinal) => {
         this.sound.playTutorialStep(isFinal);
       },
-      onClose: (reason, resetSpeedTo1x) => {
+      onClose: (reason, resetSpeed) => {
         this.hud.setTutorialActiveState(false);
-        if (resetSpeedTo1x && this.simSpeed > 1) {
-          this.simSpeed = 1;
+        if (resetSpeed && this.simSpeed > DEFAULT_SIM_SPEED) {
+          this.simSpeed = DEFAULT_SIM_SPEED;
         }
         if (this.tutorialAutoPaused || reason === 'finished') {
           if (this.simClient.getMetaState().paused) {
@@ -1295,6 +1292,7 @@ class SarhuBattleApp {
       crossesRiver ? 'warn' : 'good',
     );
     this.tutorial.notifyAction('tactical_cmd');
+    this.tutorial.notifyAction('garrison_order');
     this.refreshHudNow();
   }
 
@@ -1354,16 +1352,27 @@ class SarhuBattleApp {
           s.orderState !== 'ROUTED',
       );
     const hasMatchlock = selectedMing.some((s) => s.unitType === 'ming_matchlock');
-    if (hasMatchlock) {
+    const hasWagon = selectedMing.some((s) => s.unitType === 'ming_wagon_artillery');
+    if (hasMatchlock || hasWagon) {
       const nextMode = this.simClient.toggleFireMode();
       this.sound.playFireToggle(nextMode === 'SALVO_FIRE');
-      this.hud.showToast(
-        nextMode === 'SALVO_FIRE'
-          ? '鸟铳切换为【齐射爆发】(V)：全营同步齐射，破甲与士气震慑最大化'
-          : '鸟铳切换为【分层轮放】(V)：纵深错峰轮射，持续火力压制',
-        'info',
-      );
+      if (hasWagon && !hasMatchlock) {
+        this.hud.showToast(
+          nextMode === 'SALVO_FIRE'
+            ? '车营炮车切换为【虎蹲霰弹】(V)：36m 宽幅扫射密集敌阵'
+            : '车营炮车切换为【佛郎机铁弹】(V)：64m 远轰破甲专克重步与寨门',
+          'info',
+        );
+      } else {
+        this.hud.showToast(
+          nextMode === 'SALVO_FIRE'
+            ? '鸟铳切换为【齐射爆发】(V)：全营同步齐射，破甲与士气震慑最大化'
+            : '鸟铳切换为【分层轮放】(V)：纵深错峰轮射，持续火力压制',
+          'info',
+        );
+      }
       this.tutorial.notifyAction('tactical_cmd');
+      this.tutorial.notifyAction('fire_mode_toggled');
       this.refreshHudNow();
       return;
     }
@@ -1383,8 +1392,50 @@ class SarhuBattleApp {
       simSpeed: this.simSpeed,
       scenario: this.scenario,
       captureProgress: st.trainingCampCapture,
+      trainingDrillId: st.trainingDrillId,
+      trainingDrillCleared: st.trainingDrillCleared,
+      trainingDrillFailed: st.trainingDrillFailed,
     });
     this.refreshHudNow();
+  }
+
+  private loadTrainingDrillAction(drillId: TrainingDrillId): void {
+    this.inspectedEnemySquadId = null;
+    this.hoveredSquadId = null;
+    this.hoverFortId = null;
+    this.selectedFortId = null;
+    this.fortPulseUntilMap.clear();
+    this.customControlGroups.clear();
+    this.setAttackMoveMode(false);
+    this.vfx.setHoveredSquad(null);
+    this.vfx.resetTransientState();
+    this.vfx.setFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+    this.cameraCtrl.clearShake();
+    this.armyRenderer.resetTransientState();
+    this.sound.resetTransientVoices();
+    this.lastSimOutcome = 'ONGOING';
+
+    this.simClient.loadTrainingDrill(drillId);
+    const shouldPause = drillId === 'basics';
+    this.simClient.setPaused(shouldPause);
+    this.tutorialAutoPaused = shouldPause;
+
+    const cfg = getScenarioConfig('training');
+    if (drillId === 'basics') {
+      this.cameraCtrl.resetToScenario(cfg);
+    } else if (drillId === 'drill_wagon_artillery') {
+      this.cameraCtrl.focusWorld(-4, -4, cfg.cameraBounds, 74);
+    } else if (drillId === 'final_assault') {
+      this.cameraCtrl.focusWorld(6, 0, cfg.cameraBounds, 82);
+    } else {
+      this.cameraCtrl.focusWorld(-2, 0, cfg.cameraBounds, 70);
+    }
+
+    const st = this.simClient.getMetaState();
+    this.syncObjectiveBaseline(st);
+    this.hud.resetVisualCaches();
+    this.syncVisuals(st, 0.016, true);
+    this.renderDirty = true;
   }
 
   private focusBookmark(which: 'vanguard' | 'fords' | 'camp'): void {
@@ -1477,7 +1528,7 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
-    this.simSpeed = 1;
+    this.simSpeed = DEFAULT_SIM_SPEED;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
 
@@ -1876,7 +1927,7 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
-    this.simSpeed = 1;
+    this.simSpeed = DEFAULT_SIM_SPEED;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
     this.simClient.reset(tierToScaleRatio(this.tier), this.scenario);
@@ -1990,15 +2041,24 @@ class SarhuBattleApp {
 
     if (!state.paused && events.length > 0) {
       for (const ev of events) {
-        if (ev.type === 'matchlock_volley' || ev.type === 'cavalry_charge') {
+        if (
+          ev.type === 'matchlock_volley' ||
+          ev.type === 'cavalry_charge' ||
+          ev.type === 'cannon_fire' ||
+          ev.type === 'cannon_impact'
+        ) {
           const dist = Math.hypot(
             ev.x - this.camera.position.x,
             ev.z - this.camera.position.z,
           );
-          if (dist < 95) {
+          if (dist < 110) {
             this.cameraCtrl.triggerShake(
-              ev.type === 'cavalry_charge' ? 0.34 : 0.24,
-              0.16,
+              ev.type === 'cannon_impact' || ev.type === 'cannon_fire'
+                ? 0.42
+                : ev.type === 'cavalry_charge'
+                  ? 0.34
+                  : 0.24,
+              ev.type === 'cannon_impact' ? 0.22 : 0.16,
             );
           }
         }
@@ -2057,7 +2117,30 @@ class SarhuBattleApp {
       simSpeed: this.simSpeed,
       scenario: state.scenario,
       captureProgress: state.trainingCampCapture,
+      trainingDrillId: state.trainingDrillId,
+      trainingDrillCleared: state.trainingDrillCleared,
+      trainingDrillFailed: state.trainingDrillFailed,
     });
+    if (state.scenario === 'training' && this.tutorial.isActive()) {
+      if (events.some((ev) => ev.type === 'cannon_fire')) {
+        this.tutorial.notifyAction('wagon_fired');
+      }
+      if (state.trainingDrillId === 'drill_fire_archer' && state.timeSec > 0.25) {
+        const fireSq = state.squads.find((s) => s.id === 'train-fire');
+        if (fireSq && fireSq.losState === 'CLEAR') {
+          this.tutorial.notifyAction('los_cleared');
+        }
+      }
+      if (state.trainingDrillCleared) {
+        this.tutorial.notifyAction('drill_cleared');
+      }
+      if (state.trainingDrillFailed) {
+        this.tutorial.notifyAction('drill_failed');
+      }
+      if (state.trainingCampCapture >= 1) {
+        this.tutorial.notifyAction('camp_captured');
+      }
+    }
   }
 
   private refreshHudNow(): void {
@@ -2091,7 +2174,27 @@ class SarhuBattleApp {
       simSpeed: this.simSpeed,
       scenario: state.scenario,
       captureProgress: state.trainingCampCapture,
+      trainingDrillId: state.trainingDrillId,
+      trainingDrillCleared: state.trainingDrillCleared,
+      trainingDrillFailed: state.trainingDrillFailed,
     });
+    if (state.scenario === 'training' && this.tutorial.isActive()) {
+      if (state.trainingDrillId === 'drill_fire_archer' && state.timeSec > 0.25) {
+        const fireSq = state.squads.find((s) => s.id === 'train-fire');
+        if (fireSq && fireSq.losState === 'CLEAR') {
+          this.tutorial.notifyAction('los_cleared');
+        }
+      }
+      if (state.trainingDrillCleared) {
+        this.tutorial.notifyAction('drill_cleared');
+      }
+      if (state.trainingDrillFailed) {
+        this.tutorial.notifyAction('drill_failed');
+      }
+      if (state.trainingCampCapture >= 1) {
+        this.tutorial.notifyAction('camp_captured');
+      }
+    }
   }
 
   private loop = (now: number): void => {

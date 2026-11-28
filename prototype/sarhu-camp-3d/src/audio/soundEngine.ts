@@ -500,6 +500,8 @@ export class BattleSoundEngine {
   private readonly minIntervalMs: Record<string, number> = {
     matchlock_volley: 125,
     arrow_volley: 130,
+    cannon_fire: 140,
+    cannon_impact: 110,
     melee_clash: 55,
     cavalry_charge: 220,
     soldier_down: 130,
@@ -877,6 +879,12 @@ export class BattleSoundEngine {
           break;
         case 'arrow_volley':
           this.playArrowVolley(ev);
+          break;
+        case 'cannon_fire':
+          this.playCannonFire(ev);
+          break;
+        case 'cannon_impact':
+          this.playCannonImpact(ev);
           break;
         case 'melee_clash':
           this.playMeleeClash(ev);
@@ -2700,6 +2708,82 @@ export class BattleSoundEngine {
       sub.start(t);
       sub.stop(t + 0.17);
     }
+  }
+
+  /** 明军车营·佛郎机炮车发射：低频炮膛轰鸣 + 黑火药厚重爆裂 + 辽东山谷回响 */
+  private playCannonFire(ev: BattleEvent): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.sharedNoise) return;
+    const now = ctx.currentTime;
+    const out = this.createSpatialOut(ev.x, ev.z, 0.72, now, 0.65);
+    if (!out) return;
+
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(115 * jitter(0.06), now);
+    sub.frequency.exponentialRampToValueAtTime(30, now + 0.34);
+    sg.gain.setValueAtTime(0.68, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    sub.connect(sg);
+    sg.connect(out.input);
+    sub.start(now);
+    sub.stop(now + 0.44);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.sharedNoise;
+    noise.playbackRate.setValueAtTime(jitter(0.1), now);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(620, now);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 0.45);
+    lp.Q.value = 0.65;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.9, now + 0.008);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    noise.connect(lp);
+    lp.connect(ng);
+    ng.connect(out.input);
+    noise.start(now, Math.random() * 1.2);
+    this.scheduleSpatialCleanup(out, noise, now + 0.58);
+  }
+
+  /** 佛郎机炮弹着地爆破：闷雷震冲与碎木泥雪飞溅 */
+  private playCannonImpact(ev: BattleEvent): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.sharedNoise) return;
+    const now = ctx.currentTime;
+    const out = this.createSpatialOut(ev.x, ev.z, 0.68, now, 0.55);
+    if (!out) return;
+
+    const boom = ctx.createOscillator();
+    const bg = ctx.createGain();
+    boom.type = 'triangle';
+    boom.frequency.setValueAtTime(92, now);
+    boom.frequency.exponentialRampToValueAtTime(26, now + 0.28);
+    bg.gain.setValueAtTime(0.55, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    boom.connect(bg);
+    bg.connect(out.input);
+    boom.start(now);
+    boom.stop(now + 0.34);
+
+    const debris = ctx.createBufferSource();
+    debris.buffer = this.sharedNoise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.setValueAtTime(980, now);
+    bp.frequency.exponentialRampToValueAtTime(190, now + 0.38);
+    const dg = ctx.createGain();
+    dg.gain.setValueAtTime(0.001, now);
+    dg.gain.linearRampToValueAtTime(0.68, now + 0.01);
+    dg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    debris.connect(bp);
+    bp.connect(dg);
+    dg.connect(out.input);
+    debris.start(now, Math.random() * 1.4);
+    this.scheduleSpatialCleanup(out, debris, now + 0.45);
   }
 
   /** 弓箭齐射：离弦木弓弹性紧崩 + 按真实弹道飞行时长对齐的落矢穿甲/插地声 */
