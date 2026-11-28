@@ -268,6 +268,22 @@ export interface FortificationRuntimeState {
   ownerFaction: Faction;
 }
 
+export type CapturePointOwner = 'neutral' | 'ming' | 'laterjin';
+
+export interface CapturePointState {
+  id: string;
+  fortId: string;
+  name: string;
+  shortLabel: string;
+  x: number;
+  z: number;
+  radius: number;
+  owner: CapturePointOwner;
+  /** 0..1 明军控制进度 */
+  progress: number;
+  contested: boolean;
+}
+
 export type DispatchTheater = 'player' | 'distant-jilin';
 
 export interface DispatchReport {
@@ -310,7 +326,8 @@ export interface BattleEvent {
     | 'order_changed'
     | 'command_issued'
     | 'squad_evacuated'
-    | 'report_added';
+    | 'report_added'
+    | 'story_cutscene';
   x: number;
   y: number;
   z: number;
@@ -336,6 +353,8 @@ export interface BattleEvent {
   rankIndex?: number;
   /** 炮弹落点溅射半径（m） */
   splashRadius?: number;
+  /** 第一关过场动画 ID（ADR-054） */
+  cutsceneId?: string;
 }
 
 export interface SimulationState {
@@ -372,6 +391,8 @@ export interface SimulationState {
   squads: SquadSnapshot[];
   soldiers: SoldierSnapshot[];
   fortifications?: FortificationRuntimeState[];
+  capturePoints?: CapturePointState[];
+  campaignAct?: number;
   reports: DispatchReport[];
   events: BattleEvent[];
 }

@@ -3420,3 +3420,226 @@ body {
   position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%);
   white-space: nowrap; padding: 2px 6px; background: #352d22ee; color: #fff5d5; font-size: 13px;
 }
+
+
+/* ==================== 第一关宽银幕过场与战役舆图（ADR-054） ==================== */
+.cutscene-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: #0a0b0e;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #f3e9d6;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+}
+
+.cutscene-letterbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 28px;
+  background: linear-gradient(180deg, rgba(10, 11, 14, 0.96), rgba(10, 11, 14, 0.72));
+  border-bottom: 1px solid rgba(201, 165, 102, 0.28);
+  z-index: 2;
+}
+
+.cutscene-act-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.cutscene-act-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f4d28b;
+  letter-spacing: 0.08em;
+}
+
+.cutscene-act-sub {
+  font-size: 13px;
+  color: #cfc3ab;
+}
+
+.cutscene-hist-tag,
+.cutscene-line-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: rgba(163, 38, 32, 0.25);
+  border: 1px solid rgba(212, 152, 84, 0.45);
+  color: #f0d59c;
+}
+
+.cutscene-skip-btn,
+.cutscene-next-btn,
+.tactical-map-close {
+  background: rgba(34, 28, 22, 0.88);
+  color: #f3e4c3;
+  border: 1px solid rgba(205, 168, 102, 0.55);
+  border-radius: 4px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.cutscene-skip-btn:hover,
+.cutscene-next-btn:hover,
+.tactical-map-close:hover {
+  background: rgba(163, 38, 32, 0.85);
+  border-color: #f4d28b;
+}
+
+.cutscene-stage {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0d0e12;
+}
+
+.cutscene-art {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: cutsceneKenBurns 16s ease-out forwards;
+}
+
+@keyframes cutsceneKenBurns {
+  0% { transform: scale(1.0); }
+  100% { transform: scale(1.07); }
+}
+
+.cutscene-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 42%, rgba(8, 9, 12, 0.72) 100%);
+}
+
+.cutscene-letterbox-bottom {
+  padding: 18px 28px 24px;
+  background: linear-gradient(0deg, rgba(10, 11, 14, 0.98), rgba(10, 11, 14, 0.8));
+  border-top: 1px solid rgba(201, 165, 102, 0.28);
+  z-index: 2;
+}
+
+.cutscene-dialogue-card {
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.cutscene-speaker-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.cutscene-speaker {
+  font-size: 17px;
+  font-weight: 700;
+  color: #f5d38c;
+}
+
+.cutscene-role {
+  font-size: 12px;
+  color: #b7ab96;
+}
+
+.cutscene-text {
+  margin: 0 0 14px;
+  font-size: 16px;
+  line-height: 1.75;
+  color: #f7f0e2;
+}
+
+.cutscene-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cutscene-dots {
+  display: flex;
+  gap: 8px;
+}
+
+.cutscene-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(243, 233, 214, 0.25);
+}
+
+.cutscene-dot.done {
+  background: rgba(244, 210, 139, 0.6);
+}
+
+.cutscene-dot.active {
+  background: #f4d28b;
+  transform: scale(1.2);
+}
+
+.tactical-map-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  background: rgba(10, 11, 14, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.tactical-map-dialog {
+  width: min(1080px, 94vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: #1b1712;
+  border: 1px solid rgba(205, 168, 102, 0.55);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.tactical-map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(205, 168, 102, 0.28);
+}
+
+.tactical-map-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f4d28b;
+}
+
+.tactical-map-sub {
+  font-size: 12px;
+  color: #c2b69f;
+  margin-top: 2px;
+}
+
+.tactical-map-body {
+  padding: 12px;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  background: #12100d;
+}
+
+.tactical-map-body img {
+  max-width: 100%;
+  max-height: 76vh;
+  height: auto;
+  border-radius: 4px;
+}

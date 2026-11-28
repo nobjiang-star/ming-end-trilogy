@@ -43,7 +43,7 @@ import {
   smoothStep,
   type BattleEvent,
   type BattleOutcome,
-  type BattleRating,
+  type BattleRating, CapturePointState,
   type DispatchReport,
   type Faction,
   type FormationShape,
@@ -73,6 +73,7 @@ import {
   type FortificationDef,
   type RampartSlot,
 } from '../shared/fortifications';
+import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 import {
   assignMatchlockRankBands,
   evaluateSquadLosState,
@@ -372,6 +373,9 @@ export class BattleSimulation {
   private waveIndex = 1;
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
+  private capturePoints: CapturePointState[] = [];
+  private campaignAct = 1;
+  private triggeredCutscenes = new Set<string>();
   private openingAmbushTriggered = false;
   private obj1Done = false;
   private obj2Done = false;
@@ -485,6 +489,23 @@ export class BattleSimulation {
     this.waveIndex = 1;
     this.battleStage = 2;
     this.jilinReinforcementTriggered = false;
+    this.campaignAct = 1;
+    this.triggeredCutscenes.clear();
+    this.capturePoints =
+      this.scenario === 'sarhu'
+        ? LEVEL1_CAPTURE_POINTS.map((cp) => ({
+            id: cp.id,
+            fortId: cp.fortId,
+            name: cp.name,
+            shortLabel: cp.shortLabel,
+            x: cp.x,
+            z: cp.z,
+            radius: cp.radius,
+            owner: 'neutral',
+            progress: 0,
+            contested: false,
+          }))
+        : [];
     this.openingAmbushTriggered = false;
     this.obj1Done = false;
     this.obj2Done = false;
@@ -1376,7 +1397,81 @@ export class BattleSimulation {
     return this.getState();
   }
 
+  private updateLevel1CapturePoints(dt: number): void {
+    if (this.scenario !== 'sarhu' || this.capturePoints.length === 0) return;
+
+    for (let i = 0; i < this.capturePoints.length; i++) {
+      const cp = this.capturePoints[i];
+      const def = LEVEL1_CAPTURE_POINTS[i];
+      const rSq = cp.radius * cp.radius;
+      let mingCount = 0;
+      let jinCount = 0;
+
+      for (const soldier of this.soldiers) {
+        if (!soldier.alive) continue;
+        const sq = this.squadMap.get(soldier.squadId);
+        if (!sq || sq.evacuated || sq.isAmbient) continue;
+        const dx = soldier.x - cp.x;
+        const dz = soldier.z - cp.z;
+        if (dx * dx + dz * dz <= rSq) {
+          if (soldier.faction === 'ming') mingCount++;
+          else jinCount++;
+        }
+      }
+
+      cp.contested = mingCount > 0 && jinCount > 0;
+      const dur = def ? def.captureDurationSec : 8;
+      if (mingCount > 0 && jinCount === 0) {
+        cp.progress = Math.min(1, cp.progress + dt / dur);
+        if (cp.progress >= 1) {
+          cp.owner = 'ming';
+        }
+      } else if (jinCount > 0 && mingCount === 0) {
+        cp.progress = Math.max(0, cp.progress - dt / (dur * 1.25));
+        if (cp.progress <= 0) {
+          cp.owner = 'laterjin';
+        }
+      }
+    }
+
+    const fordCaptured = this.capturePoints.some(
+      (cp) => cp.id === 'cp_suzi_ford' && cp.owner === 'ming',
+    );
+    if (
+      !this.triggeredCutscenes.has('act2_seize_pass') &&
+      (fordCaptured || (this.openingAmbushTriggered && this.jinKills >= 25))
+    ) {
+      this.triggeredCutscenes.add('act2_seize_pass');
+      this.campaignAct = Math.max(this.campaignAct, 2);
+      this.frameEvents.push({
+        type: 'story_cutscene',
+        cutsceneId: 'act2_seize_pass',
+        x: 36,
+        y: 0,
+        z: 56,
+        faction: 'ming',
+      });
+    }
+
+    if (
+      !this.triggeredCutscenes.has('act3_jilin_beacon') &&
+      (this.jilinReinforcementTriggered || this.waveIndex >= 2)
+    ) {
+      this.triggeredCutscenes.add('act3_jilin_beacon');
+      this.campaignAct = Math.max(this.campaignAct, 3);
+      this.frameEvents.push({
+        type: 'story_cutscene',
+        cutsceneId: 'act3_jilin_beacon',
+        x: -76,
+        y: 0,
+        z: -90,
+        faction: 'laterjin',
+      });
+    }
+  }
+
   private stepSarhuInternal(safeDt: number): void {
+    this.updateLevel1CapturePoints(safeDt);
     this.timeSec += safeDt;
     this.simTick++;
 
@@ -1700,8 +1795,13 @@ export class BattleSimulation {
       const obj2KillTarget = Math.max(1, Math.ceil(this.totalExpectedJin * 0.45));
       const evacRatio = this.evacuatedSoldiers / Math.max(1, this.mingInitial);
 
-      o1.title = '破敌前哨';
-      o1.detail = `击溃 2 支先头后金或歼敌 ${obj1KillTarget}（先锋士气+12）`;
+      const fordCp = this.capturePoints.find((c) => c.id === 'cp_suzi_ford');
+      const passCp = this.capturePoints.find((c) => c.id === 'cp_east_pass');
+      const fordPct = fordCp ? Math.round(fordCp.progress * 100) : 0;
+      const passPct = passCp ? Math.round(passCp.progress * 100) : 0;
+
+      o1.title = '抢渡破哨';
+      o1.detail = `夺占渡口堡(${fordPct}%)并击溃 2 支先头后金或歼敌 ${obj1KillTarget}`;
       o1.status = this.obj1Done
         ? 'done'
         : this.outcome === 'OVERRUN'
@@ -1711,8 +1811,8 @@ export class BattleSimulation {
         ? '已达成'
         : `${Math.min(2, defeatedInitJin)}/2队 · ${Math.min(this.jinKills, obj1KillTarget)}/${obj1KillTarget}歼敌`;
 
-      o2.title = '狂风稳阵';
-      o2.detail = `19:00 时存留 ≥45% 先锋或总歼敌 ${obj2KillTarget}`;
+      o2.title = '夺隘稳阵';
+      o2.detail = `控守东坡要隘(${passPct}%) · 19:00 存留 ≥45% 或总歼敌 ${obj2KillTarget}`;
       o2.status = this.obj2Done
         ? 'done'
         : this.outcome === 'OVERRUN' || (this.timeSec >= 1440 && !this.obj2Done && mingAlive / Math.max(1, this.mingInitial) < 0.45)
@@ -1789,6 +1889,8 @@ export class BattleSimulation {
       stalemateWarning: this.stalemateWarning,
       squads: this.squadsOutCache,
       fortifications: this.fortOutputCache,
+      capturePoints: this.capturePoints.map((c) => ({ ...c })),
+      campaignAct: this.campaignAct,
       reports: [...this.triggeredReports],
       events: [...this.frameEvents],
     };

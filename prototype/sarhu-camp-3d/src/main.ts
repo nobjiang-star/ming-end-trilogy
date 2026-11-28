@@ -55,6 +55,8 @@ import type { CannonImpactFeedback } from './sim/simulation';
 import { getGroundFireRange } from './sim/combatTuning';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
+import { CutscenePlayer } from './ui/cutscenePlayer';
+import { getLevel1Cutscene } from './shared/level1Campaign';
 import {
   TutorialController,
   type TutorialMode,
@@ -186,6 +188,9 @@ class SarhuBattleApp {
   private readonly sound: BattleSoundEngine;
   private simClient: ISimulationClient;
   private readonly hud: HudController;
+  private readonly cutscenePlayer: CutscenePlayer;
+  private cutscenesDisabled = false;
+  private playedCutscenes = new Set<string>();
   private readonly tutorial: TutorialController;
   private readonly cameraCtrl: RtsCameraController;
   private readonly inputCtrl: RtsInputController;
@@ -559,6 +564,9 @@ class SarhuBattleApp {
         this.cameraCtrl.focusWorld(wx, wz, getScenarioConfig(this.scenario).cameraBounds, dist);
         this.tutorial.notifyAction('camera_move');
       },
+      onToggleTacticalMap: () => {
+        if (this.scenario === 'sarhu') this.cutscenePlayer.toggleTacticalMap();
+      },
       onSkipFinale: () => {
         this.finaleCinematicTimer = 0;
         this.refreshHudNow();
@@ -583,6 +591,27 @@ class SarhuBattleApp {
         this.issueGarrisonFort(fortId);
       },
     });
+
+    this.cutscenePlayer = new CutscenePlayer({
+      onFocusCamera: (pose) => {
+        this.cameraCtrl.setExplicitPose(pose.x, pose.z, getScenarioConfig(this.scenario).cameraBounds, pose.dist, pose.yaw, pose.pitch);
+      },
+      onCutsceneStart: () => {
+        this.simClient.setPaused(true);
+      },
+      onCutsceneEnd: () => {
+        if (!this.briefingOpen) {
+          this.simClient.setPaused(false);
+        }
+        this.refreshHudNow();
+      },
+    });
+    const urlParams = new URLSearchParams(window.location.search);
+    this.cutscenesDisabled =
+      urlParams.get('cutscene') === '0' ||
+      urlParams.has('shot') ||
+      urlParams.get('bench') === '1' ||
+      urlParams.has('inspect');
 
     this.tutorial = new TutorialController(this.hudRoot, {
       onLoadDrill: (drillId) => {
@@ -1713,7 +1742,15 @@ class SarhuBattleApp {
     this.sound.playBattleStart();
     this.syncObjectiveBaseline(st);
     this.tutorialAutoPaused = false;
-    this.simClient.setPaused(false);
+    const introCs = !this.cutscenesDisabled && !this.playedCutscenes.has('intro_crossing')
+      ? getLevel1Cutscene('intro_crossing')
+      : undefined;
+    if (introCs) {
+      this.playedCutscenes.add('intro_crossing');
+      this.cutscenePlayer.play(introCs);
+    } else {
+      this.simClient.setPaused(false);
+    }
     this.refreshHudNow();
   }
 
@@ -1959,6 +1996,9 @@ class SarhuBattleApp {
   }
 
   private restartBattle(): void {
+    this.playedCutscenes.clear();
+    this.cutscenePlayer.stop(false);
+    this.cutscenePlayer.closeTacticalMap();
     this.sound.unlock();
     this.sound.startAmbience();
     if (this.scenario === 'sarhu') {
@@ -2185,6 +2225,19 @@ class SarhuBattleApp {
       trainingDrillCleared: state.trainingDrillCleared,
       trainingDrillFailed: state.trainingDrillFailed,
     });
+    if (state.scenario === 'sarhu' && !this.cutscenesDisabled && !this.cutscenePlayer.isPlaying()) {
+      for (const ev of events) {
+        if (ev.type === 'story_cutscene' && ev.cutsceneId && !this.playedCutscenes.has(ev.cutsceneId)) {
+          const cs = getLevel1Cutscene(ev.cutsceneId);
+          if (cs) {
+            this.playedCutscenes.add(ev.cutsceneId);
+            this.cutscenePlayer.play(cs);
+            break;
+          }
+        }
+      }
+    }
+
     if (state.scenario === 'training' && this.tutorial.isActive()) {
       if (events.some((ev) => ev.type === 'cannon_fire')) {
         this.tutorial.notifyAction('wagon_fired');

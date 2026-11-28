@@ -67,6 +67,7 @@ export interface HudCallbacks {
   onMinimapRightClick: (worldX: number, worldZ: number, appendWaypoint: boolean) => void;
   onMinimapLandmark: (worldX: number, worldZ: number, dist: number) => void;
   onSkipFinale: () => void;
+  onToggleTacticalMap?: () => void;
 }
 
 export interface HudPerfInfo {
@@ -2684,6 +2685,33 @@ export class HudController {
       ctx.beginPath();
       ctx.arc(campP.x, campP.y, 12, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 第一关先锋抢占据点进度环（ADR-054）
+    if (state.scenario === 'sarhu' && state.capturePoints && state.capturePoints.length > 0) {
+      for (const cp of state.capturePoints) {
+        const cpPx = worldToMinimapPx(cp.x, cp.z, size, mapHalf);
+        const capR = Math.max(7, (cp.radius / (mapHalf * 2)) * size);
+        ctx.strokeStyle = 'rgba(248, 232, 198, 0.35)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(cpPx.x, cpPx.y, capR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (cp.progress > 0.01) {
+          ctx.strokeStyle = cp.contested ? '#f59e0b' : cp.owner === 'ming' ? '#cf4938' : '#e0aa3e';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(
+            cpPx.x,
+            cpPx.y,
+            capR,
+            -Math.PI * 0.5,
+            -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, cp.progress),
+          );
+          ctx.stroke();
+        }
+      }
     }
 
     // 营垒与敌台实时态势叠加
