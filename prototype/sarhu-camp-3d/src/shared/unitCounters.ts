@@ -98,7 +98,7 @@ export const UNIT_COUNTER_PROFILES: Record<UnitType, UnitCounterProfile> = {
         reason: '孤立暴露(EXPOSED)遭骑冲士气崩盘极快，且平射忌友军正挡',
       },
     ],
-    keyTip: '切忌被密阵正挡射界，拉出侧翼或登墙/高地(Δh≥1.8m)并按 V 切换轮放/齐射。',
+    keyTip: '切忌被密阵正挡射界，拉出侧翼或高地(Δh≥1.8m)并按 V 切换轮放/齐射。',
   },
   ming_archer: {
     unitType: 'ming_archer',
@@ -108,7 +108,7 @@ export const UNIT_COUNTER_PROFILES: Record<UnitType, UnitCounterProfile> = {
       {
         target: 'laterjin_archer',
         label: '八旗弓步',
-        reason: '46m 高抛曲射越过前排不停火、免疫风沙，登墙(G)增程 +28% 且减矢 55%',
+        reason: '46m 高抛曲射越过前排不停火、免疫风沙',
       },
     ],
     weakAgainst: [
@@ -123,7 +123,7 @@ export const UNIT_COUNTER_PROFILES: Record<UnitType, UnitCounterProfile> = {
         reason: '孤立无掩护易被骑兵绕翼切后，近身仅能拔腰刀周旋',
       },
     ],
-    keyTip: '立于刀盾长枪之后或按 G 登营墙持续抛射压制敌弓，填补鸟铳装填真空。',
+    keyTip: '立于刀盾长枪之后持续抛射压制敌弓，填补鸟铳装填真空。',
   },
   ming_cavalry: {
     unitType: 'ming_cavalry',
@@ -285,14 +285,14 @@ export const COUNTER_MATRIX_ROWS: readonly CounterMatrixRow[] = [
     unitName: '车/步营·火绳鸟铳',
     bestTarget: '巴牙喇重步（0.62 高破甲震慑）',
     avoidTarget: '孤立露翼遭骑冲 / 密阵正挡射界',
-    tacticalRule: '拉侧翼或占 Δh≥1.8m 高地/登墙清净射界，V 键切轮放/齐射。',
+    tacticalRule: '拉侧翼或占 Δh≥1.8m 高地保持射界畅通，V 键切轮放/齐射。',
   },
   {
     attackerType: 'ming_archer',
     unitName: '步营·高抛步弓',
-    bestTarget: '八旗弓步 / 登墙守垛俯射',
+    bestTarget: '八旗弓步',
     avoidTarget: '靠普通箭矢硬磨巴牙喇重步',
-    tacticalRule: '立前排之后越阵曲射（不停火、免风沙），按 G 登墙增程。',
+    tacticalRule: '立前排之后越阵曲射（不停火、免风沙）。',
   },
   {
     attackerType: 'ming_cavalry',

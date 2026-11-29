@@ -22,14 +22,16 @@ async function measure(page) {
     if (!response.ok || !threeImport) {
       throw new Error(`Expected a Vite dev module at ${fortUrl}. Check SARHU_URL.`);
     }
-    const [THREE, { createFortificationVisuals }, { buildBattlefieldEnvironment }, { LEVEL1_CAPTURE_POINTS }] =
+    const [THREE, { createFortificationVisuals }, { buildBattlefieldEnvironment, buildTrainingEnvironment }, { LEVEL1_CAPTURE_POINTS }, { setActiveScenario }] =
       await Promise.all([
         import(new URL(threeImport[1], fortUrl).href),
         import(fortUrl.href),
         import(new URL('./terrainAndProps.ts', fortUrl).href),
         import(new URL('../shared/level1Campaign.ts', fortUrl).href),
+        import(new URL('../shared/contracts.ts', fortUrl).href),
       ]);
 
+    const { BattleVfxManager } = await import(new URL('./vfx.ts', fortUrl).href);
     const renderer = new THREE.WebGLRenderer({ antialias: false });
     renderer.setSize(600, 420);
     renderer.shadowMap.enabled = false;
@@ -60,24 +62,48 @@ async function measure(page) {
     const points = LEVEL1_CAPTURE_POINTS.map((point, i) => ({
       ...point, owner: i === 0 ? 'neutral' : 'ming', progress: i === 0 ? 0.4 : 1, contested: i === 0,
     }));
-    const selected = new Set(forts.hitTargets.map(target => target.fortId));
-    forts.update([], points[0].fortId, selected, 9, points);
-    const fort = renderStage('forts');
-
-    for (const name of ['camps_palisades_and_forts', 'jilin_unfinished_stonework', 'act3_jilin_beacon']) {
-      const object = world.getObjectByName(name);
-      if (!object) throw new Error(`Missing budgeted scenery: ${name}`);
-      scene.attach(object);
-    }
-    const beacon = scene.getObjectByName('act3_jilin_beacon');
-    function campaignStage(time, act) {
+    const fortCalls = renderStage('empty fort layer');
+    const landmarks = world.getObjectByName('campaign_landmarks');
+    if (!landmarks) throw new Error('Missing ground markers');
+    const retired = ['camps_palisades_and_forts', 'jilin_unfinished_stonework', 'act3_jilin_beacon', 'camp_standards', 'fords_and_night_torches'];
+    function checkStage(time, act) {
       env.update(time, act);
-      return { calls: renderStage(`act ${act}`), beaconVisible: beacon.visible };
+      if (retired.some(name => world.getObjectByName(name))) throw new Error(`Retired scenery in act ${act}`);
+      if (!world.getObjectByName('ford_gravel_bars')) throw new Error('Missing natural ford gravel');
     }
-    return {
-      sites: selected.size, points: points.length, fort,
-      act2: campaignStage(9, 2), act3: campaignStage(10, 3), reset: campaignStage(0, 1),
-    };
+    checkStage(9, 2);
+    checkStage(10, 3);
+    checkStage(0, 1);
+    env.update(9, 2, points);
+    scene.attach(landmarks);
+    const markCalls = renderStage('ground markers');
+    env.update(1, 1, points);
+    if (renderStage('first order') !== 1) throw new Error('First order must show only the ford');
+    env.update(0, 1, []);
+    if (renderStage('empty snapshot') !== 0) throw new Error('Old markers survived a reset');
+    const names = landmarks.children.map(m => m.name);
+    env.group.attach(landmarks);
+    env.dispose();
+    forts.dispose();
+    setActiveScenario('training');
+    const training = buildTrainingEnvironment(world);
+    const boundaryFlags = world.getObjectsByProperty('name', 'muster_boundary_flag').length;
+    if (world.getObjectByName('campaign_landmarks')) throw new Error('Campaign markers leaked into training');
+    training.dispose();
+    const vfx = new BattleVfxManager(world);
+    for (const scenario of ['sarhu', 'training']) {
+      setActiveScenario(scenario);
+      vfx.resetTransientState();
+      for (let i = 0; i < 15; i++) {
+        vfx.update(0.1, { scenario, paused: false, windSandIntensity: 0, nightTorchIntensity: 1, squads: [] });
+      }
+      const count = world.getObjectByName('vfx_billboard_normal').geometry.instanceCount;
+      if (count !== (scenario === 'sarhu' ? 0 : 3)) throw new Error(`${scenario}: ${count} ambient particles`);
+    }
+    vfx.dispose();
+    renderer.dispose();
+    return { sites: forts.hitTargets.length, fortCalls, markCalls, names, boundaryFlags };
+
   });
 }
 
@@ -95,18 +121,11 @@ async function measure(page) {
         errors.push(msg.text());
       }
     });
-    const { sites, points, fort, act2, act3, reset } = await measure(page);
+    const result = await measure(page);
     assert.deepEqual(errors, [], 'Browser or shader errors: ' + errors.join('\n'));
-    assert.equal(sites, 4, 'Expected four independent forts');
-    assert.equal(points, 2, 'Expected two capture points');
-    assert.ok(fort > 0 && fort <= 9, `Forts drew ${fort} calls (budget 9)`);
-    assert.ok(act2.calls > fort && act2.calls <= 13, `Act 2 drew ${act2.calls} calls (budget 13)`);
-    assert.ok(act3.calls <= 14, `Act 3 drew ${act3.calls} calls (budget 14)`);
-    assert.equal(act3.calls, act2.calls + 1, 'Lighting the beacon should add one draw call');
-    assert.equal(act2.beaconVisible, false);
-    assert.equal(act3.beaconVisible, true);
-    assert.deepEqual(reset, act2, 'Reset should extinguish the beacon and restore the pre-beacon count');
-    console.log(`Fort budget passed (WebGL2 color pass): forts ${fort}/9, act 2 ${act2.calls}/13, act 3 ${act3.calls}/14, reset ${reset.calls}/13.`);
+    assert.deepEqual(result, { sites: 0, fortCalls: 0, markCalls: 2,
+      names: ['cp_suzi_ford', 'cp_east_pass'], boundaryFlags: 2 });
+    console.log('WebGL2 passed: zero fort draws and pick targets, two ground-marker draws, two training flags.');
   } finally {
     await browser.close();
   }

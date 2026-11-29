@@ -4,7 +4,7 @@
  *  1. 战役场景 sarhu：4×4=16 块（每块 240m，64×64 分段，按块视锥裁剪）+ 1020m 渲染裙边；
  *     所有顶点与 simWorker 共享同一张 512×512 烘焙高度图与法线；铁背山/吉林崖 ≥32° 强制片麻岩崖壁；
  *  2. 阶段 2 自然地物全部采用 InstancedMesh / 合并几何体（新增 draw call <= 11，确保 7000 人同场 60 FPS）：
- *     吉林崖未完工毛石木栅、太古宙片麻岩露头与崩积碎石、河床卵石浅滩、早春辽东栎枯枝、红松/油松斑块、
+ *     太古宙片麻岩露头与崩积碎石、河床卵石浅滩、早春辽东栎枯枝、红松/油松斑块、
  *     枯黄越冬草（近距渲染防高空过绘制）、百花河与溪谷融雪细流；
  *  3. 独立训练场 training 维持原 360m/380m 小图、原程序化地形与林木围山，零回退。
  */
@@ -38,7 +38,8 @@ import {
 import { sarhuBaihuaCreekDist, sarhuTiebeiRidgeDist } from '../shared/sarhuTerrain';
 import { getAssetTextures, type AssetTextureSet } from './textures';
 
-import { batchCampProps, createJilinBeacon } from './campaignScenery';
+import { createCampaignLandmarks, type CampaignPointVisualState } from './campaignLandmarks';
+import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 
 const TRAINING_TERRAIN_SIZE = 360;
 const TRAINING_TERRAIN_HALF = 180;
@@ -57,7 +58,7 @@ export interface SceneAtmosphereLights {
 export interface BattlefieldEnv {
   terrainMesh: THREE.Object3D;
   group: THREE.Group;
-  update(timeSec: number, campaignAct?: number): void;
+  update(timeSec: number, campaignAct?: number, capturePoints?: readonly CampaignPointVisualState[]): void;
   applyStageAtmosphere(
     battleStage: number,
     windSandIntensity: number,
@@ -130,11 +131,9 @@ function writeSarhuVertexColor(
   const y = sampleTerrainHeight(x, z);
   const slope = sampleTerrainSlope(x, z);
   const snow = sampleSnowMask(x, z);
-  const inCamp = isInCampZone(x, z);
   const inForest = isInForestZone(x, z);
   const inFord = isInRiverFord(x, z);
   const riverDist = sampleRiverSignedDist(x, z);
-  const dCamp = Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z);
 
   const patch =
     Math.sin(x * 0.032 + 1.2) * Math.cos(z * 0.028 - 0.7) * 0.5 +
@@ -147,11 +146,6 @@ function writeSarhuVertexColor(
   tmp.copy(pal.colOchre).lerp(pal.colDryGrass, clamp01(patch * 0.75));
 
   if (inForest) tmp.lerp(pal.colForestHumus, 0.42);
-
-  if (inCamp) {
-    const campBlend = clamp01(1 - dCamp / (WORLD.campRadius + 8));
-    tmp.lerp(pal.colCampEarth, 0.58 * campBlend + 0.14);
-  }
 
   // 军行车辙土径（抚顺关来路、撤离轴、先锋进军轴中心线）
   const roadDist = Math.min(
@@ -364,7 +358,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
   return terrainGroup;
 }
 
-// 阶段 2 已移除阶段 1 五段白盒方块地标，改为辽东早春真实自然地貌与军事遗构实例化铺装（buildSarhuStage2Scenery）
+// 阶段 2 已移除阶段 1 五段白盒方块地标，改为辽东早春自然地貌实例化铺装（buildSarhuStage2Scenery）
 
 function createTerrainStandardMaterial(
   textures: AssetTextureSet,
@@ -579,370 +573,6 @@ function buildHunSuziRiverAndIceFloes(
   group.add(floeMesh);
 
   return { group, waterMat, waterBump, floeMesh, floes };
-}
-
-function createSharpenedLogGeometry(): THREE.LatheGeometry {
-  const logPts = [
-    new THREE.Vector2(0.14, -0.35),
-    new THREE.Vector2(0.135, 0.0),
-    new THREE.Vector2(0.125, 1.3),
-    new THREE.Vector2(0.115, 1.95),
-    new THREE.Vector2(0.06, 2.28),
-    new THREE.Vector2(0.0, 2.45),
-  ];
-  return new THREE.LatheGeometry(logPts, 7);
-}
-
-function createCampTentGeometry(): THREE.ExtrudeGeometry {
-  const tentShape = new THREE.Shape();
-  tentShape.moveTo(-1.85, 0);
-  tentShape.lineTo(-1.75, 0.85);
-  tentShape.quadraticCurveTo(-0.8, 1.55, 0, 2.35);
-  tentShape.quadraticCurveTo(0.8, 1.55, 1.75, 0.85);
-  tentShape.lineTo(1.85, 0);
-  tentShape.closePath();
-  const tentGeo = new THREE.ExtrudeGeometry(tentShape, {
-    depth: 4.5,
-    bevelEnabled: false,
-    curveSegments: 6,
-  });
-  tentGeo.translate(0, 0, -2.25);
-  return tentGeo;
-}
-
-/** 3. 浑河南岸萨尔浒山大营木栅、帐幕与苏子河界藩山吉林崖要塞墙 */
-function buildPalisadesAndCampProps(
-  textures: AssetTextureSet,
-  rng: () => number,
-): {
-  group: THREE.Group;
-  flagUniforms: {
-    uFlagTime: { value: number };
-    uFlagWind: { value: number };
-  };
-} {
-  const group = new THREE.Group();
-  group.name = 'camps_palisades_and_forts';
-
-  const logGeo = createSharpenedLogGeometry();
-  const logMat = new THREE.MeshStandardMaterial({
-    color: 0xbcb09c,
-    map: textures.woodBark.map,
-    roughness: 0.92,
-  });
-
-  const logMatrices: THREE.Matrix4[] = [];
-  const logColors: THREE.Color[] = [];
-  const dummy = new THREE.Object3D();
-  const baseCol = new THREE.Color();
-
-  // A. 萨尔浒山大营木栅弧段 (-275, 210) —— 避让交互式东垣 (-244,196) 与北敌台 (-282,174)
-  for (const arc of WORLD.palisadeArcs) {
-    const arcLen = Math.abs(arc.endAngle - arc.startAngle) * arc.radius;
-    const count = Math.max(18, Math.floor(arcLen / 0.46));
-    for (let i = 0; i <= count; i++) {
-      const t = i / count;
-      const angle = THREE.MathUtils.lerp(arc.startAngle, arc.endAngle, t);
-      const r = arc.radius + (rng() - 0.5) * 0.55;
-      const x = WORLD.campCenter.x + Math.cos(angle) * r;
-      const z = WORLD.campCenter.z + Math.sin(angle) * r;
-      if (Math.hypot(x + 234, z - 192) < 26 || Math.hypot(x + 282, z - 168) < 16) {
-        continue;
-      }
-      const y = sampleTerrainHeight(x, z);
-
-      dummy.position.set(x, y - 0.1, z);
-      dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
-      const th = 0.85 + rng() * 0.35;
-      const h = 0.88 + rng() * 0.32;
-      dummy.scale.set(th, h, th);
-      dummy.updateMatrix();
-      logMatrices.push(dummy.matrix.clone());
-      const shade = 0.78 + rng() * 0.28;
-      baseCol.setRGB(shade, shade * 0.96, shade * 0.9);
-      logColors.push(baseCol.clone());
-    }
-  }
-
-  // B. 铁背山西端吉林崖 (-76, -90) 1619 战时未完工筑城木栅与脚手架木料（非竣工石城）
-  for (let i = 0; i <= 34; i++) {
-    const t = i / 34;
-    const ang = THREE.MathUtils.lerp(Math.PI * 0.58, Math.PI * 1.55, t);
-    const r = 13.5 + Math.sin(ang * 4) * 1.1;
-    const x = WORLD.jilinCliffCenter.x + Math.cos(ang) * r;
-    const z = WORLD.jilinCliffCenter.z + Math.sin(ang) * r;
-    const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y - 0.15, z);
-    dummy.rotation.set((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22);
-    dummy.scale.set(0.95 + rng() * 0.25, 0.82 + rng() * 0.35, 0.95 + rng() * 0.25);
-    dummy.updateMatrix();
-    logMatrices.push(dummy.matrix.clone());
-    baseCol.setRGB(0.74, 0.68, 0.58);
-    logColors.push(baseCol.clone());
-  }
-  // 崖顶工地旁散放采石/筑垒木料堆
-  for (let i = 0; i < 10; i++) {
-    const x = WORLD.jilinCliffCenter.x + (rng() - 0.5) * 14;
-    const z = WORLD.jilinCliffCenter.z + (rng() - 0.5) * 14;
-    const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y + 0.18, z);
-    dummy.rotation.set(Math.PI * 0.48, rng() * Math.PI, (rng() - 0.5) * 0.18);
-    dummy.scale.set(0.9, 1.15, 0.9);
-    dummy.updateMatrix();
-    logMatrices.push(dummy.matrix.clone());
-    baseCol.setRGB(0.72, 0.65, 0.54);
-    logColors.push(baseCol.clone());
-  }
-
-  const logInst = new THREE.InstancedMesh(logGeo, logMat, logMatrices.length);
-  logInst.castShadow = true;
-  logInst.receiveShadow = true;
-  for (let i = 0; i < logMatrices.length; i++) {
-    logInst.setMatrixAt(i, logMatrices[i]);
-    logInst.setColorAt(i, logColors[i]);
-  }
-  logInst.instanceMatrix.needsUpdate = true;
-  if (logInst.instanceColor) logInst.instanceColor.needsUpdate = true;
-  group.add(logInst);
-
-  // C0. 正西抚顺关关城门槛牌坊 (-154, 18)
-  const gateStoneMat = new THREE.MeshStandardMaterial({ color: 0x6c6860, roughness: 0.92 });
-  const gateBeamMat = new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.88 });
-  const gx = WORLD.fushunGateCenter.x;
-  const gz = WORLD.fushunGateCenter.z;
-  const gy = sampleTerrainHeight(gx, gz);
-  const gateGroup = new THREE.Group();
-  gateGroup.position.set(gx, gy, gz);
-  gateGroup.rotation.y = 0.08;
-  const plinthGeo = new THREE.BoxGeometry(2.6, 2.2, 2.6);
-  const colGeo = new THREE.BoxGeometry(1.1, 6.2, 1.1);
-  const roofGeo = new THREE.BoxGeometry(2.4, 1.4, 15.6);
-  const plinthL = new THREE.Mesh(plinthGeo, gateStoneMat);
-  plinthL.position.set(0, 1.0, -5.8);
-  const plinthR = new THREE.Mesh(plinthGeo, gateStoneMat);
-  plinthR.position.set(0, 1.0, 5.8);
-  const colL = new THREE.Mesh(colGeo, gateBeamMat);
-  colL.position.set(0, 4.2, -5.8);
-  const colR = new THREE.Mesh(colGeo, gateBeamMat);
-  colR.position.set(0, 4.2, 5.8);
-  const roof = new THREE.Mesh(roofGeo, gateStoneMat);
-  roof.position.set(0, 7.3, 0);
-  gateGroup.add(plinthL, plinthR, colL, colR, roof);
-  group.add(gateGroup);
-
-  // 河西泥滩的静态叙事车营，由 WORLD.strandedWagonsCenter 定位。
-  const panels: THREE.BufferGeometry[] = [];
-  function board(w: number, h: number, d: number, x: number, y: number, z: number) {
-    panels.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z));
-  }
-  board(2.9, 0.40, 1.58, 0, 0, 0);
-  // 偏厢护板一侧高、另一侧敞开，缺口露出厢内横档与堆叠物资。
-  for (let k=0; k<7; k++) board(.38, k===4 ? .65 : 1.34, .16, (k-3)*.40, k===4 ? .46 : .80, -.76);
-  for (const x of [-1.12, .96]) board(.15, 1.45, .24, x, .76, -.68);
-  board(2.9, .25, .16, 0, .34, .72);
-  board(.84, .55, .72, -.64, .47, .08);
-  board(1.35, .17, .18, 1.98, -.10, .40);
-  board(1.35, .17, .18, 1.98, -.10, -.40);
-  const wagonBodyGeo = mergeGeometries(panels, false);
-  panels.forEach(g => g.dispose());
-  const wheelParts: THREE.BufferGeometry[] = [
-    new THREE.TorusGeometry(0.49, 0.075, 4, 12),
-    new THREE.CylinderGeometry(0.12, 0.12, 0.23, 8).rotateX(Math.PI / 2),
-  ];
-  for (let k = 0; k < 4; k++) wheelParts.push(new THREE.BoxGeometry(0.94, 0.08, 0.09).rotateZ(k * Math.PI / 4));
-  const wheelGeo = mergeGeometries(wheelParts, false);
-  wheelParts.forEach(g => g.dispose());
-  const ironParts = [new THREE.CylinderGeometry(.17,.23,2.35,10).rotateZ(Math.PI/2),
-    new THREE.CylinderGeometry(.19,.22,.70,8).rotateZ(Math.PI/2).translate(-1.18,-.04,.03),
-    new THREE.CylinderGeometry(.17,.18,.57,8).rotateZ(Math.PI/2).translate(-.54,-.24,.36),
-    new THREE.BoxGeometry(2.3,.24,.83).translate(-.14,-.30,0)];
-  for (const x of [-.72,.3,.98]) ironParts.push(new THREE.CylinderGeometry(.23,.23,.12,10).rotateZ(Math.PI/2).translate(x,0,0));
-  const barrelGeo = mergeGeometries(ironParts, false);
-  ironParts.forEach(g => g.dispose());
-  const woodMat = new THREE.MeshStandardMaterial({
-    color: 0x8a6d4b,
-    map: textures.woodPolished.map,
-    roughness: 0.88,
-  });
-  const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x45484d,
-    roughness: 0.62,
-    metalness: 0.7,
-  });
-
-  const wagonPositions: { x: number; z: number; rot: number }[] = [];
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      wagonPositions.push({
-        x: WORLD.strandedWagonsCenter.x + (c - 1.5) * 5.2 + (rng() - 0.5) * 1.4,
-        z: WORLD.strandedWagonsCenter.z + (r - 1.5) * 4.4 + (rng() - 0.5) * 1.2,
-        rot: 1.48 + (rng() - 0.5) * 0.28,
-      });
-    }
-  }
-
-  const bodyInst = new THREE.InstancedMesh(wagonBodyGeo, woodMat, wagonPositions.length);
-  const wheelInst = new THREE.InstancedMesh(wheelGeo, ironMat, wagonPositions.length * 4 + 12);
-  bodyInst.castShadow = true;
-  bodyInst.receiveShadow = true;
-  wheelInst.castShadow = true;
-
-  let wIdx = 0;
-  const rutGeo = new THREE.SphereGeometry(1, 10, 4);
-  const rutMat = new THREE.MeshStandardMaterial({ color: 0x564638, roughness: 0.98 });
-  for (let i = 0; i < wagonPositions.length; i++) {
-    const wp = wagonPositions[i];
-    const wy = sampleTerrainHeight(wp.x, wp.z);
-    dummy.position.set(wp.x, wy + 0.64, wp.z);
-    dummy.rotation.set(0, wp.rot, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    bodyInst.setMatrixAt(i, dummy.matrix);
-
-    const cos = Math.cos(wp.rot);
-    const sin = Math.sin(wp.rot);
-    for (const side of [-0.84, 0.84]) {
-      const rut = new THREE.Mesh(rutGeo, rutMat);
-      const x = wp.x - 1.2 * cos + side * sin;
-      const z = wp.z + 1.2 * sin + side * cos;
-      rut.position.set(x, sampleTerrainHeight(x, z) + 0.04, z);
-      rut.scale.set(2.7, 0.12, 0.32);
-      rut.rotation.y = wp.rot;
-      group.add(rut);
-    }
-    for (const lx of [-0.95, 0.95]) {
-      for (const lz of [-0.82, 0.82]) {
-        const wx = wp.x + lx * cos + lz * sin;
-        const wz = wp.z - lx * sin + lz * cos;
-        dummy.position.set(wx, wy + 0.29, wz);
-        dummy.rotation.set(0, wp.rot, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        wheelInst.setMatrixAt(wIdx++, dummy.matrix);
-      }
-    }
-  }
-
-  // 6 门西岸滞留火器占位（具体炮型未定，非红夷炮）
-  const cannonInst = new THREE.InstancedMesh(barrelGeo, ironMat, 6);
-  cannonInst.castShadow = true;
-  for (let i = 0; i < 6; i++) {
-    const cx = WORLD.strandedWagonsCenter.x + 12 + (i % 2) * 4.8 + (rng() - 0.5) * 1.2;
-    const cz = WORLD.strandedWagonsCenter.z - 6 + Math.floor(i / 2) * 5.2;
-    const cy = sampleTerrainHeight(cx, cz);
-    const rot = 0.08 + (rng() - 0.5) * 0.25;
-    dummy.position.set(cx, cy + 0.82, cz);
-    dummy.rotation.set(0, rot, 0.08);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    cannonInst.setMatrixAt(i, dummy.matrix);
-
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    for (const lz of [-0.65, 0.65]) {
-      dummy.position.set(cx - lz * sin, cy + 0.54, cz + lz * cos);
-      dummy.rotation.set(0, rot, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      wheelInst.setMatrixAt(wIdx++, dummy.matrix);
-    }
-  }
-  bodyInst.instanceMatrix.needsUpdate = true;
-  wheelInst.instanceMatrix.needsUpdate = true;
-  cannonInst.instanceMatrix.needsUpdate = true;
-  group.add(bodyInst, wheelInst, cannonInst);
-
-  // D. 萨尔浒山南岸大营 6 座脊顶帐幕
-  const canvasMat = new THREE.MeshStandardMaterial({
-    color: 0xd6cebc,
-    map: textures.canvasTent.map,
-    roughness: 0.94,
-    side: THREE.DoubleSide,
-  });
-  const tentGeo = createCampTentGeometry();
-
-  const tentOffsets = [
-    { dx: -11, dz: -8, rot: 0.65 },
-    { dx: -14, dz: 6, rot: 1.35 },
-    { dx: -4, dz: 13, rot: 2.4 },
-    { dx: 8, dz: 11, rot: -2.1 },
-    { dx: 12, dz: -6, rot: -0.9 },
-    { dx: -2, dz: -13, rot: 0.15 },
-  ];
-  const tentInst = new THREE.InstancedMesh(tentGeo, canvasMat, tentOffsets.length);
-  tentInst.castShadow = true;
-  tentInst.receiveShadow = true;
-  for (let i = 0; i < tentOffsets.length; i++) {
-    const tp = tentOffsets[i];
-    const tx = WORLD.campCenter.x + tp.dx;
-    const tz = WORLD.campCenter.z + tp.dz;
-    dummy.position.set(tx, sampleTerrainHeight(tx, tz) - 0.15, tz);
-    dummy.rotation.set(0, tp.rot, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    tentInst.setMatrixAt(i, dummy.matrix);
-  }
-  tentInst.instanceMatrix.needsUpdate = true;
-  group.add(tentInst);
-
-  // E. 明军（萨尔浒营 + 杜松先锋台地）与后金八旗（吉林崖）飘扬主旗（GPU 顶点波浪，零每帧法线重算）
-  const flagUniforms = {
-    uFlagTime: { value: 0 },
-    uFlagWind: { value: 0.5 },
-  };
-
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
-  const mingFlagMat = new THREE.MeshStandardMaterial({
-    color: 0xba3a2a,
-    map: textures.canvasTent.map,
-    bumpMap: textures.canvasTent.bumpMap,
-    bumpScale: 0.015,
-    roughness: 0.9,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  patchMainFlagMaterial(mingFlagMat, flagUniforms);
-
-  const jinFlagMat = new THREE.MeshStandardMaterial({
-    color: 0x4b7cb3,
-    map: textures.canvasTent.map,
-    bumpMap: textures.canvasTent.bumpMap,
-    bumpScale: 0.015,
-    roughness: 0.9,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  patchMainFlagMaterial(jinFlagMat, flagUniforms);
-
-  const bannerSpecs = [
-    { x: WORLD.vanguardCenter.x - 4, z: WORLD.vanguardCenter.z - 2, rot: 0.3, phase: 0.0, mat: mingFlagMat },
-    { x: WORLD.campCenter.x - 2, z: WORLD.campCenter.z - 3, rot: 0.5, phase: 1.4, mat: mingFlagMat },
-    { x: WORLD.jilinCliffCenter.x - 8, z: WORLD.jilinCliffCenter.z + 5, rot: 2.3, phase: 2.8, mat: jinFlagMat },
-    { x: WORLD.jilinCliffCenter.x + 6, z: WORLD.jilinCliffCenter.z - 6, rot: 2.1, phase: 3.9, mat: jinFlagMat },
-  ];
-
-  const poleGeo = new THREE.CylinderGeometry(0.04, 0.06, 5.2, 8);
-  const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, bannerSpecs.length);
-  poleInst.castShadow = true;
-  for (let i = 0; i < bannerSpecs.length; i++) {
-    const b = bannerSpecs[i];
-    const by = sampleTerrainHeight(b.x, b.z);
-    dummy.position.set(b.x, by + 2.55, b.z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    poleInst.setMatrixAt(i, dummy.matrix);
-
-    const flagMesh = createWavingFlagMesh(b.phase, b.mat);
-    flagMesh.position.set(b.x + 0.04, by + 4.35, b.z);
-    flagMesh.rotation.y = b.rot;
-    group.add(flagMesh);
-  }
-  poleInst.instanceMatrix.needsUpdate = true;
-  group.add(poleInst);
-
-  batchCampProps(group, logInst, mingFlagMat);
-  return { group, flagUniforms };
 }
 
 /** 4. 训练场专属围山林木与山石（仅用于 training 独立校场，第一关阶段 1 暂不铺成片草木） */
@@ -1425,33 +1055,6 @@ function createDryGrassTuftGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-function createJilinDryStoneGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(1.55, 0.82, 1.05, 2, 1, 2);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const n = Math.sin(v.x * 3.7 + v.z * 2.9) * Math.cos(v.y * 4.1) * 0.14;
-    v.x += n;
-    v.z -= n * 0.8;
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function createFordRoadStakeGeometry(): THREE.BufferGeometry {
-  const post = new THREE.CylinderGeometry(0.075, 0.105, 2.15, 5);
-  post.translate(0, 1.02, 0);
-  const pennant = new THREE.BoxGeometry(0.54, 0.2, 0.06);
-  pennant.translate(0.28, 1.78, 0);
-  const merged = mergeGeometries([post, pennant], false);
-  post.dispose();
-  pennant.dispose();
-  if (!merged) throw new Error('Failed to merge ford stake geometry.');
-  return merged;
-}
-
 function buildPolylineWaterStrip(
   pts: readonly { x: number; z: number }[],
   halfWidth: number,
@@ -1508,22 +1111,8 @@ function buildPolylineWaterStrip(
   return geo;
 }
 
-function isNearSarhuFortificationOrClearZone(x: number, z: number): boolean {
-  // 避让四座交互式明军营垒坐标，保证炮台射界与马道通畅
-  if (Math.hypot(x + 234, z - 192) < 26) return true; // sarhu_east_palisade
-  if (Math.hypot(x + 282, z - 168) < 16) return true; // sarhu_north_watchtower
-  if (Math.hypot(x + 130, z + 24) < 24) return true; // suzi_ford_redoubt (-130, -24)
-  if (Math.hypot(x - 36, z - 56) < 20) return true; // east_slope_redoubt
-  if (Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z) < WORLD.campRadius + 10) {
-    return true;
-  }
-  if (Math.hypot(x - WORLD.strandedWagonsCenter.x, z - WORLD.strandedWagonsCenter.z) < 28) {
-    return true;
-  }
-  if (Math.hypot(x - WORLD.fushunGateCenter.x, z - WORLD.fushunGateCenter.z) < 22) {
-    return true;
-  }
-  return false;
+function isInCampaignPointClearing(x: number, z: number): boolean {
+  return LEVEL1_CAPTURE_POINTS.some(point => Math.hypot(x - point.x, z - point.z) < point.radius + 2);
 }
 
 function buildSarhuStage2Scenery(
@@ -1554,7 +1143,7 @@ function buildSarhuStage2Scenery(
     const onTiebei = sarhuTiebeiRidgeDist(x, z) < 34;
     if (!onJilin && !onTiebei && slope < 0.44) continue;
     if (slope < 0.34 && !onJilin) continue;
-    if (isNearSarhuFortificationOrClearZone(x, z)) continue;
+    if (isInCampaignPointClearing(x, z)) continue;
 
     const y = sampleTerrainHeight(x, z);
     const sc = onJilin ? 1.8 + rng() * 2.8 : 1.3 + rng() * 2.6;
@@ -1597,7 +1186,7 @@ function buildSarhuStage2Scenery(
     const x = (rng() - 0.5) * (WORLD.size - 32);
     const z = (rng() - 0.5) * (WORLD.size - 32);
     if (sampleRiverSignedDist(x, z) < 3.5) continue;
-    if (isOnVanguardApproach(x, z) || isNearSarhuFortificationOrClearZone(x, z)) continue;
+    if (isOnVanguardApproach(x, z) || isInCampaignPointClearing(x, z)) continue;
     const slope = sampleTerrainSlope(x, z);
     const nearSlope = slope >= 0.28 && slope <= 0.65;
     const nearMidFlank = Math.hypot(x - WORLD.southFlankMidSlopeCenter.x, z - WORLD.southFlankMidSlopeCenter.z) < 48;
@@ -1695,6 +1284,7 @@ function buildSarhuStage2Scenery(
       roughness: 0.84,
     });
     const cobInst = new THREE.InstancedMesh(cobGeo, cobMat, cobbleMatrices.length);
+    cobInst.name = 'ford_gravel_bars';
     cobInst.receiveShadow = true;
     for (let i = 0; i < cobbleMatrices.length; i++) {
       cobInst.setMatrixAt(i, cobbleMatrices[i]);
@@ -1714,7 +1304,7 @@ function buildSarhuStage2Scenery(
     if (sampleRiverSignedDist(x, z) < 13.0) continue;
     if (sarhuBaihuaCreekDist(x, z) < 5.0) continue;
     if (isOnVanguardApproach(x, z)) continue;
-    if (isNearSarhuFortificationOrClearZone(x, z)) continue;
+    if (isInCampaignPointClearing(x, z)) continue;
     if (
       distToPath(x, z, WORLD.fushunNorthRoad) < 15 ||
       distToPath(x, z, WORLD.fushunSouthRoad) < 15 ||
@@ -1824,7 +1414,7 @@ function buildSarhuStage2Scenery(
     const slope = sampleTerrainSlope(x, z);
     if (slope >= CLIFF_ROCK_SLOPE) continue;
     if (isOnJilinCliff(x, z)) continue;
-    if (isNearSarhuFortificationOrClearZone(x, z) && rng() > 0.12) continue;
+    if (isInCampaignPointClearing(x, z) && rng() > 0.12) continue;
     if (
       distToPath(x, z, WORLD.fushunNorthRoad) < 6.5 ||
       distToPath(x, z, WORLD.fushunSouthRoad) < 6.5
@@ -1875,132 +1465,6 @@ transformed *= gFade;`,
     group.add(grassInst);
   }
 
-  // 7. 吉林崖顶 1619 战时未完工干砌毛石胸墙基段与采石块堆 (DC 9)
-  const stoneMatrices: THREE.Matrix4[] = [];
-  const jx = WORLD.jilinCliffCenter.x;
-  const jz = WORLD.jilinCliffCenter.z;
-  for (let i = 0; i < 32; i++) {
-    const t = i / 31;
-    const ang = THREE.MathUtils.lerp(Math.PI * 0.48, Math.PI * 1.48, t);
-    // 断续未完工干砌胸墙（留出缺口体现正在修筑中）
-    if (i % 7 === 3) continue;
-    const rad = 14.8 + (rng() - 0.5) * 0.9;
-    const x = jx + Math.cos(ang) * rad;
-    const z = jz + Math.sin(ang) * rad;
-    const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y + 0.34, z);
-    dummy.rotation.set((rng() - 0.5) * 0.14, -ang + Math.PI * 0.5, (rng() - 0.5) * 0.12);
-    dummy.scale.set(0.95 + rng() * 0.35, 0.85 + rng() * 0.55, 0.9 + rng() * 0.3);
-    dummy.updateMatrix();
-    stoneMatrices.push(dummy.matrix.clone());
-    // 错缝上一层只沿部分基段延伸，保留豁口与散石。
-    if (i % 9 < 5) {
-      dummy.position.y += 0.61;
-      dummy.position.z += 0.28 * Math.cos(ang);
-      dummy.scale.multiplyScalar(0.86);
-      dummy.updateMatrix();
-      stoneMatrices.push(dummy.matrix.clone());
-    }
-  }
-  for (let i = 0; i < 18; i++) {
-    const x = jx + (rng() - 0.5) * 16;
-    const z = jz + (rng() - 0.5) * 16;
-    const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y + 0.25, z);
-    dummy.rotation.set((rng() - 0.5) * 0.4, rng() * Math.PI * 2, (rng() - 0.5) * 0.4);
-    dummy.scale.set(0.65 + rng() * 0.5, 0.5 + rng() * 0.4, 0.65 + rng() * 0.5);
-    dummy.updateMatrix();
-    stoneMatrices.push(dummy.matrix.clone());
-  }
-  if (stoneMatrices.length > 0) {
-    const stoneGeo = createJilinDryStoneGeometry();
-    const stoneMat = new THREE.MeshStandardMaterial({
-      color: 0x7b756b,
-      map: textures.gneissRock.map,
-      bumpMap: textures.gneissRock.bumpMap,
-      bumpScale: 0.28,
-      roughness: 0.94,
-    });
-    const stoneInst = new THREE.InstancedMesh(stoneGeo, stoneMat, stoneMatrices.length);
-    stoneInst.name = 'jilin_unfinished_stonework';
-    stoneInst.castShadow = true;
-    stoneInst.receiveShadow = true;
-    for (let i = 0; i < stoneMatrices.length; i++) {
-      stoneInst.setMatrixAt(i, stoneMatrices[i]);
-    }
-    stoneInst.instanceMatrix.needsUpdate = true;
-    group.add(stoneInst);
-  }
-
-  // 8. 明军先锋军道标木桩、三处涉渡浅滩路标与军营界桩 (DC 10，替代原 24 个零散 Mesh)
-  const stakeMatrices: THREE.Matrix4[] = [];
-  const stakeColors: THREE.Color[] = [];
-  const pushStake = (x: number, z: number, rotY: number, isFord: boolean) => {
-    const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, Math.max(WORLD.waterLevel - 0.1, y) - 0.08, z);
-    dummy.rotation.set((rng() - 0.5) * 0.08, rotY, (rng() - 0.5) * 0.08);
-    dummy.scale.setScalar(isFord ? 1.08 : 0.86);
-    dummy.updateMatrix();
-    stakeMatrices.push(dummy.matrix.clone());
-    if (isFord) {
-      colTmp.setHex(0xd9ad5b);
-    } else {
-      colTmp.setHex(0xa34334);
-    }
-    stakeColors.push(colTmp.clone());
-  };
-
-  for (const fc of [
-    { ...getConfluenceFordCenter(), r: WORLD.suziConfluenceFord.radius },
-    { ...getSouthSuziFordCenter(), r: WORLD.suziSouthFord.radius },
-    { ...getHunNorthFordCenter(), r: WORLD.hunNorthFord.radius },
-  ]) {
-    for (let k = 0; k < 4; k++) {
-      const ang = (k / 4) * Math.PI * 2 + 0.4;
-      pushStake(fc.x + Math.cos(ang) * (fc.r * 0.82), fc.z + Math.sin(ang) * (fc.r * 0.82), ang, true);
-    }
-  }
-  const roadPaths = [WORLD.fushunNorthRoad, WORLD.fushunSouthRoad];
-  for (const rp of roadPaths) {
-    for (let i = 0; i < rp.length - 1; i++) {
-      const a = rp[i];
-      const b = rp[i + 1];
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const len = Math.hypot(dx, dz) || 1;
-      const nx = -dz / len;
-      const nz = dx / len;
-      const mx = (a.x + b.x) * 0.5;
-      const mz = (a.z + b.z) * 0.5;
-      const yaw = Math.atan2(dx, dz);
-      for (const side of [-1, 1]) {
-        const sx = mx + nx * side * 7.2;
-        const sz = mz + nz * side * 7.2;
-        if (sampleRiverSignedDist(sx, sz) > 2.5) {
-          pushStake(sx, sz, yaw + (side > 0 ? 0.4 : -0.4), false);
-        }
-      }
-    }
-  }
-  if (stakeMatrices.length > 0) {
-    const stakeGeo = createFordRoadStakeGeometry();
-    const stakeMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.woodBark.map,
-      roughness: 0.9,
-    });
-    const stakeInst = new THREE.InstancedMesh(stakeGeo, stakeMat, stakeMatrices.length);
-    stakeInst.castShadow = true;
-    stakeInst.receiveShadow = true;
-    for (let i = 0; i < stakeMatrices.length; i++) {
-      stakeInst.setMatrixAt(i, stakeMatrices[i]);
-      stakeInst.setColorAt(i, stakeColors[i]);
-    }
-    stakeInst.instanceMatrix.needsUpdate = true;
-    if (stakeInst.instanceColor) stakeInst.instanceColor.needsUpdate = true;
-    group.add(stakeInst);
-  }
-
   // 9. 百花河（萨尔浒河）与中段融雪浅溪细流带 (DC 11，【审美复原变体·玩法改编】)
   const baihuaStrip = buildPolylineWaterStrip(WORLD.baihuaCreek, 1.45, 8, 0.08);
   const midCreekStrip = buildPolylineWaterStrip(WORLD.midValleyCreek, 0.95, 6, 0.07);
@@ -2023,99 +1487,6 @@ transformed *= gFade;`,
   }
 
   return group;
-}
-
-/** 6. 阶段四/五「明兵举火」火炬光晕与南岸萨尔浒大火（渡口标桩已合入 Stage 2 实例化地物） */
-function buildFordsAndNightTorches(textures: AssetTextureSet): {
-  group: THREE.Group;
-  vanguardTorches: THREE.Sprite[];
-  sarhuFireSprites: THREE.Sprite[];
-  torchLight: THREE.PointLight;
-  campFireLight: THREE.PointLight;
-} {
-  const group = new THREE.Group();
-  group.name = 'fords_and_night_torches';
-
-  // 「明兵举火」脉冲火光精灵（阶段四入夜时亮起）
-  const vanguardTorches: THREE.Sprite[] = [];
-  const torchOffsets = [
-    [-12, -26],
-    [4, -18],
-    [-6, -4],
-    [10, 12],
-    [-14, 18],
-    [18, -10],
-    [16, 4],
-    [0, 28],
-    [2, -40],
-  ];
-  for (const [ox, oz] of torchOffsets) {
-    const tx = WORLD.vanguardCenter.x + ox;
-    const tz = WORLD.vanguardCenter.z + oz;
-    const ty = sampleTerrainHeight(tx, tz) + 2.4;
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: textures.glowSprite,
-        color: 0xff8c2b,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    );
-    sp.position.set(tx, ty, tz);
-    sp.scale.setScalar(5.5);
-    sp.visible = false;
-    group.add(sp);
-    vanguardTorches.push(sp);
-  }
-
-  // 南岸萨尔浒山大营陷落冲天火光（阶段四后期亮起）
-  const sarhuFireSprites: THREE.Sprite[] = [];
-  const campOffsets = [
-    [-6, -6],
-    [6, 4],
-    [0, -10],
-    [-10, 8],
-  ];
-  for (const [ox, oz] of campOffsets) {
-    const sx = WORLD.campCenter.x + ox;
-    const sz = WORLD.campCenter.z + oz;
-    const sy = sampleTerrainHeight(sx, sz) + 3.2;
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: textures.glowSprite,
-        color: 0xff6218,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    );
-    sp.position.set(sx, sy, sz);
-    sp.scale.setScalar(14.0);
-    sp.visible = false;
-    group.add(sp);
-    sarhuFireSprites.push(sp);
-  }
-
-  const torchLight = new THREE.PointLight(0xff8e36, 0, 145, 1.35);
-  torchLight.position.set(
-    WORLD.vanguardCenter.x,
-    sampleTerrainHeight(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z) + 12,
-    WORLD.vanguardCenter.z,
-  );
-  group.add(torchLight);
-
-  const campFireLight = new THREE.PointLight(0xff5b1a, 0, 165, 1.25);
-  campFireLight.position.set(
-    WORLD.campCenter.x,
-    sampleTerrainHeight(WORLD.campCenter.x, WORLD.campCenter.z) + 14,
-    WORLD.campCenter.z,
-  );
-  group.add(campFireLight);
-
-  return { group, vanguardTorches, sarhuFireSprites, torchLight, campFireLight };
 }
 
 function disposeGroupResources(scene: THREE.Scene, root: THREE.Group): void {
@@ -2165,21 +1536,14 @@ export function buildBattlefieldEnvironment(
   const river = buildHunSuziRiverAndIceFloes(tex, rng);
   root.add(river.group);
 
-  const beacon = createJilinBeacon(tex.smokeSprite, tex.glowSprite);
-  const cliff = WORLD.jilinCliffCenter;
-  beacon.position.set(cliff.x, sampleTerrainHeight(cliff.x, cliff.z), cliff.z);
-  root.add(beacon);
-  const camps = buildPalisadesAndCampProps(tex, rng);
-  root.add(camps.group);
+  const landmarks = createCampaignLandmarks();
+  root.add(landmarks.group);
 
   const stage2Scenery = buildSarhuStage2Scenery(tex, rng);
   root.add(stage2Scenery);
 
   const mountains = buildDistantMountainRing(WORLD.half);
   root.add(mountains);
-
-  const torches = buildFordsAndNightTorches(tex);
-  root.add(torches.group);
 
   scene.add(root);
 
@@ -2192,9 +1556,8 @@ export function buildBattlefieldEnvironment(
   const colSunNight = new THREE.Color('#6b82aa');
   const tmpColor = new THREE.Color();
 
-  const update = (timeSec: number, campaignAct = 1): void => {
-    beacon.visible = campaignAct >= 3;
-    beacon.material.uniforms.clock.value = timeSec;
+  const update = (timeSec: number, campaignAct = 1, capturePoints: readonly CampaignPointVisualState[] = []): void => {
+    landmarks.update(capturePoints, campaignAct);
     // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];
@@ -2222,23 +1585,7 @@ export function buildBattlefieldEnvironment(
     }
     river.floeMesh.instanceMatrix.needsUpdate = true;
 
-    // 2. GPU 主旗波浪 + 水面细波顺浑河西流漂移
     river.waterBump.offset.set(-timeSec * 0.018, timeSec * 0.014);
-    camps.flagUniforms.uFlagTime.value = timeSec;
-
-    // 3. 火炬轻微摇曳
-    if (torches.vanguardTorches[0]?.visible) {
-      for (let i = 0; i < torches.vanguardTorches.length; i++) {
-        const sp = torches.vanguardTorches[i];
-        const pulse = 0.88 + Math.sin(timeSec * 8.5 + i * 1.7) * 0.14;
-        sp.scale.setScalar(5.8 * pulse);
-      }
-      for (let i = 0; i < torches.sarhuFireSprites.length; i++) {
-        const sp = torches.sarhuFireSprites[i];
-        const pulse = 0.9 + Math.sin(timeSec * 6.2 + i * 2.1) * 0.18;
-        sp.scale.setScalar(15.5 * pulse);
-      }
-    }
   };
 
   const applyStageAtmosphere = (
@@ -2292,19 +1639,6 @@ export function buildBattlefieldEnvironment(
     );
     lights.setNightGradeMix?.(nightTorchIntensity);
 
-    camps.flagUniforms.uFlagWind.value = 0.45 + windSandIntensity * 0.95;
-
-    const torchVisible = nightTorchIntensity > 0.05;
-    for (const sp of torches.vanguardTorches) {
-      sp.visible = torchVisible;
-      sp.material.opacity = nightTorchIntensity * 0.82;
-    }
-    for (const sp of torches.sarhuFireSprites) {
-      sp.visible = torchVisible;
-      sp.material.opacity = nightTorchIntensity * 0.9;
-    }
-    torches.torchLight.intensity = nightTorchIntensity * 4.2;
-    torches.campFireLight.intensity = nightTorchIntensity * 6.0;
   };
 
   const dispose = (): void => {

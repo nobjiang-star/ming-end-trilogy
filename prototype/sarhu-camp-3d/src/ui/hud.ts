@@ -1,11 +1,10 @@
-import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
+import { getLevel1Cutscene } from '../shared/level1Campaign';
 import * as THREE from 'three';
 import { inspectionButton, inspectionSlots, showSelectedModels } from './unitModelInspection';
 import { FIELD_GUIDE } from '../shared/trainingRoster';
 import { getScenarioConfig } from '../engine/scenarioRegistry';
 import {
   CLIFF_ROCK_SLOPE,
-  SARHU_CORRIDOR_SEGMENTS,
   TACTICAL_FLAG,
   TRAINING_WORLD,
   WORLD,
@@ -27,19 +26,12 @@ import {
 } from '../shared/contracts';
 import { OUTCOME_COPY, UNIT_LORE_LABELS } from '../shared/dispatches';
 import { UNIT_COUNTER_PROFILES, evaluateTacticalMatchup } from '../shared/unitCounters';
-import {
-  getFortificationsForScenario,
-  type FortificationKind,
-  type FortificationRuntimeState,
-} from '../shared/fortifications';
 
 export interface HudCallbacks {
   onSelectSquad: (squadId: string, additive: boolean, focusCamera?: boolean) => void;
   onSelectSameType: (unitType: UnitType) => void;
   onSelectAllVanguard: () => void;
   onCommand: (cmd: SquadCommand) => void;
-  onSelectFort?: (fortId: string, focusCamera?: boolean) => void;
-  onGarrisonFort?: (fortId: string) => void;
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
   onToggleFireMode: () => void;
@@ -79,8 +71,6 @@ export interface HudPerfInfo {
   inspectedEnemy?: SquadSnapshot | null;
   finaleActive?: boolean;
   hoveredSquadId?: string | null;
-  hoveredFortId?: string | null;
-  selectedFortId?: string | null;
   attackMoveMode?: boolean;
   groundFireMode?: boolean;
   lockFormationMode?: boolean;
@@ -88,21 +78,11 @@ export interface HudPerfInfo {
 }
 
 const TF_MAP = TACTICAL_FLAG as Record<string, number>;
-const TF_ON_RAMPART = TF_MAP.ON_RAMPART ?? 1 << 10;
-const TF_FORT_COVER = TF_MAP.FORT_COVER ?? 1 << 11;
-const TF_GATE_SYNERGY = TF_MAP.GATE_SYNERGY ?? 1 << 12;
 const TF_FORD_VULNERABLE = TF_MAP.FORD_VULNERABLE ?? 1 << 13;
 const TF_FOREST_COVER = TF_MAP.FOREST_COVER ?? 1 << 14;
 const TF_LOS_OBSTRUCTED = TF_MAP.LOS_OBSTRUCTED ?? 1 << 15;
 const TF_EXPOSED_ALERT = TF_MAP.EXPOSED_ALERT ?? 1 << 16;
 const TF_SCREENED_COVER = TF_MAP.SCREENED_COVER ?? 1 << 17;
-
-const FORT_KIND_LABEL: Record<FortificationKind, string> = {
-  earth_palisade: '土垣',
-  watchtower: '敌台',
-  earthwork_redoubt: '护垒',
-  gatehouse: '关门',
-};
 
 const ORDER_TEXT: Record<OrderState, string> = {
   STEADY: '阵脚稳固',
@@ -113,7 +93,6 @@ const ORDER_TEXT: Record<OrderState, string> = {
 
 const COMMAND_TEXT: Record<string, string> = {
   HOLD_FORMATION: '守阵',
-  GARRISON: '登墙守垒',
   MOVE: '行军',
   ATTACK: '集火',
   CHARGE: '冲锋',
@@ -141,7 +120,7 @@ function getStageLabel(state: HudSimulationState): string {
   if (state.scenario === 'training') {
     return '千总校场·会操';
   }
-  return state.campaignAct === 3 ? '第三幕·烽火惊变' : state.campaignAct === 2 ? '第二幕·先锋抢关' : '第一幕·强渡浑河';
+  return getLevel1Cutscene(state.campaignAct === 3 ? 'act3_jilin_beacon' : state.campaignAct === 2 ? 'act2_seize_pass' : 'intro_crossing')?.title ?? '先锋渡浑河';
 }
 
 function unitEmblemSvg(unitType: UnitType): string {
@@ -213,11 +192,6 @@ function cmdIconSvg(cmd: string): string {
         <path d="M5 4 H19 V12 C19 16.5 12 20 12 20 C12 20 5 16.5 5 12 Z" fill="none" stroke="currentColor" stroke-width="1.8"/>
         <line x1="12" y1="6" x2="12" y2="17" stroke="currentColor" stroke-width="1.6"/>
       </svg>`;
-    case 'GARRISON':
-      return `<svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4 20 V11 H8 V14 H10 V11 H14 V14 H16 V11 H20 V20 Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
-        <path d="M12 3 V10 M9 6 L12 3 L15 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>`;
     case 'CHARGE':
       return `<svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M4 17 L16 7 L19 10 L10 19 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
@@ -285,21 +259,6 @@ interface WorldBannerNode {
   moraleFillEl: HTMLElement;
   stateEl: HTMLElement;
   badgesEl: HTMLElement;
-  downX: number;
-  downY: number;
-  wasDragged: boolean;
-  lastSummary: string;
-  lastPx: number;
-  lastPy: number;
-  lastVisible: boolean;
-}
-
-interface FortBannerNode {
-  el: HTMLButtonElement;
-  fortId: string;
-  hpFillEl: HTMLElement;
-  gateEl: HTMLElement;
-  garrisonEl: HTMLElement;
   downX: number;
   downY: number;
   wasDragged: boolean;
@@ -388,7 +347,7 @@ export class HudController {
   private readonly elOutcomeOverlay: HTMLElement;
   private readonly elOutcomeModal: HTMLElement;
   private readonly cmdButtons: Record<
-    'HOLD_FORMATION' | 'GARRISON' | 'CHARGE' | 'ATTACK' | 'STOP' | 'WITHDRAW',
+    'HOLD_FORMATION' | 'CHARGE' | 'ATTACK' | 'STOP' | 'WITHDRAW',
     HTMLButtonElement
   >;
   private readonly shapeButtons: Record<FormationShape, HTMLButtonElement>;
@@ -400,11 +359,8 @@ export class HudController {
 
   private readonly squadCardEls = new Map<string, HTMLButtonElement>();
   private readonly worldBannerEls = new Map<string, WorldBannerNode>();
-  private readonly fortBannerEls = new Map<string, FortBannerNode>();
   private readonly attackFlashTimers = new Map<string, number>();
-  private readonly fortFlashTimers = new Map<string, number>();
   private readonly activeBannerIdsScratch = new Set<string>();
-  private readonly activeFortIdsScratch = new Set<string>();
   private readonly bannerLayoutScratch: BannerLayoutSlot[] = [];
   private renderedReportIds = new Set<string>();
   private reportToastTimer: number | null = null;
@@ -459,10 +415,10 @@ export class HudController {
         </div>
 
         <div class="topbar-controls">
-          <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位东半岛先锋 [F]">先锋F</button>
+          <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位河西先锋 [F]">先锋F</button>
           <button type="button" class="hud-btn" data-action="tactical-map" title="打开战役态势舆图">舆图</button>
           <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]">河口</button>
-          <button type="button" class="hud-btn" data-action="focus-camp" title="定位西南萨尔浒山大营 [B]">大营B</button>
+          <button type="button" class="hud-btn" data-action="focus-camp" title="定位西撤浅滩 [B]">退路B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋营队 [Ctrl+A]">全选</button>
           <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
           <button type="button" class="hud-btn" data-action="pause" title="暂停/继续 [Space]">暂停</button>
@@ -544,12 +500,6 @@ export class HudController {
             <span class="cmd-label">守阵拒骑</span>
             <span class="cmd-subkey">拒骑·叠盾·稳阵</span>
           </button>
-          <button type="button" class="cmd-btn garrison-cmd" data-cmd="GARRISON" title="指令所选弓手/火铳登墙俯射，长枪/刀盾护门协同（自动择近友军营垒）[G]">
-            <span class="cmd-hotkey">G</span>
-            <span class="cmd-icon">${cmdIconSvg('GARRISON')}</span>
-            <span class="cmd-label">登墙守垒</span>
-            <span class="cmd-subkey">弓铳登墙·步营护门</span>
-          </button>
           <button type="button" class="cmd-btn charge-cmd" data-cmd="CHARGE">
             <span class="cmd-hotkey">C</span>
             <span class="cmd-icon">${cmdIconSvg('CHARGE')}</span>
@@ -576,7 +526,7 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点兵/框选 · 右键营垒/G登墙守垒 · 右键空地行军/拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停
+          左键点兵/框选 · 右键地面行军 · C 加速 · 右键拖动拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停
         </div>
       </nav>
 
@@ -652,21 +602,21 @@ export class HudController {
             <section class="mode-card campaign" data-mode-card="sarhu">
               <div class="mode-card-badges">
                 <span class="seal-badge filled">第一关战役</span>
-                <span class="seal-badge">【玩法改编】可破围 / 可西渡</span>
+                <span class="seal-badge">【玩法改编】渡河接应 · 东岸集结</span>
               </div>
               <h3 class="mode-card-title">第一关 · 先锋渡浑河</h3>
-              <div class="mode-card-meta">河西先遣二百人待令。夺渡口接后队，抢东坡候烽报。</div>
+              <div class="mode-card-meta">河西先遣二百人待令。过浅滩接应后队，在东岸集结候报。</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>明军五兵种协同</strong>：圆牌刀盾遮矢、长枪 2.35× 拒马、火绳鸟铳分层轮放/齐射、<strong>步营弓手</strong>高抛越阵曲射、游骑护翼。</li>
-                <li><strong>抢占两关</strong>：率先锋进入渡口堡和东坡要隘的占领圈。换旗后留兵守关，留意后金援军反扑。</li>
-                <li><strong>双线破局抉择</strong>：坚守破围立功，或按 <strong>R 键西渡抚顺关</strong>保存残部。</li>
+                <li><strong>浅滩与东岸</strong>：选中先锋，右键渡口地面涉水。后队跟上后，在东岸拖出阵线，留意侧翼敌军。</li>
+                <li><strong>远报西撤</strong>：吉林崖军报到后，选中各队，按 <strong>R</strong> 沿浅滩西撤，掩护残部。</li>
               </ul>
               <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
             </section>
           </div>
 
           <div class="briefing-note">
-            注：辽东山野初春覆雪与半封冻浅滩属【审美复原变体 · 玩法改编】；东岸战术破围与西渡撤避均不改变 1619 年西路杜松军历史总败局。
+            注：辽东山野初春覆雪与半封冻浅滩属【审美复原变体 · 玩法改编】；西渡保存局部兵力不改变 1619 年西路杜松军历史总败局。
           </div>
         </div>
       </div>
@@ -690,8 +640,7 @@ export class HudController {
     this.elObjectivesBar = this.q('[data-el="objectives-bar"]');
     this.elObjectivesBar.addEventListener('click', event => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-point]');
-      const point = LEVEL1_CAPTURE_POINTS.find(cp => cp.id === button?.dataset.point);
-      if (point) this.callbacks.onMinimapLandmark(point.x, point.z, 72);
+      if (button) this.callbacks.onMinimapLandmark(Number(button.dataset.x), Number(button.dataset.z), 72);
     });
     this.elObjective = this.q('[data-el="objective"]');
     this.elMingLabel = this.q('[data-el="ming-label"]');
@@ -767,7 +716,6 @@ export class HudController {
 
     this.cmdButtons = {
       HOLD_FORMATION: this.q<HTMLButtonElement>('[data-cmd="HOLD_FORMATION"]'),
-      GARRISON: this.q<HTMLButtonElement>('[data-cmd="GARRISON"]'),
       CHARGE: this.q<HTMLButtonElement>('[data-cmd="CHARGE"]'),
       ATTACK: this.q<HTMLButtonElement>('[data-cmd="ATTACK"]'),
       STOP: this.q<HTMLButtonElement>('[data-cmd="STOP"]'),
@@ -967,22 +915,6 @@ export class HudController {
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // 2. 西南萨尔浒山大营木栅轮廓 (-34, 102)
-    const campP = worldToMinimapPx(WORLD.campCenter.x, WORLD.campCenter.z, size);
-    const campR = (WORLD.campRadius / WORLD.size) * size;
-    ctx.fillStyle = 'rgba(157, 43, 34, 0.08)';
-    ctx.beginPath();
-    ctx.arc(campP.x, campP.y, campR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#5a3f28';
-    ctx.lineWidth = 2;
-    for (const arc of WORLD.palisadeArcs) {
-      const rPx = (arc.radius / WORLD.size) * size;
-      ctx.beginPath();
-      ctx.arc(campP.x, campP.y, rPx, arc.startAngle, arc.endAngle);
-      ctx.stroke();
-    }
-
     // 3. 河西岸泥滩滞留重车/重炮标识 (-50, 14)
     const wagonP = worldToMinimapPx(
       WORLD.strandedWagonsCenter.x,
@@ -995,11 +927,6 @@ export class HudController {
         ctx.fillRect(wagonP.x + c * 4 - 1.2, wagonP.y + r * 3.2 - 1, 2.4, 2);
       }
     }
-
-    // 4. 正西抚顺关关门小标 (-154, 18)
-    const gateP = worldToMinimapPx(WORLD.fushunGateCenter.x, WORLD.fushunGateCenter.z, size);
-    ctx.fillStyle = '#5c3c28';
-    ctx.fillRect(gateP.x - 3, gateP.y - 4, 6, 8);
 
     // 5. 正东两河夹角半岛 · 吉林崖远方地标轮廓
     const jilinP = worldToMinimapPx(
@@ -1014,31 +941,11 @@ export class HudController {
     ctx.arc(jilinP.x, jilinP.y, jilinR, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 5b. 阶段 1 五段走廊纵深白盒地标编号点（1–5）
-    for (const seg of SARHU_CORRIDOR_SEGMENTS) {
-      const sp = worldToMinimapPx(seg.center.x, seg.center.z, size);
-      ctx.fillStyle = 'rgba(250, 244, 232, 0.92)';
-      ctx.strokeStyle = '#7c2e22';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.font = 'bold 7.5px monospace';
-      ctx.fillStyle = '#5c2017';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${seg.index}`, sp.x, sp.y + 0.3);
-    }
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-
     // 6. 单一清晰中文地标标注
     ctx.font = 'bold 9px "PingFang SC", "Noto Serif SC", serif';
     ctx.fillStyle = 'rgba(38, 28, 18, 0.92)';
-    ctx.fillText('抚顺关', Math.max(3, gateP.x - 2), gateP.y - 8);
+    ctx.fillText('西撤浅滩', Math.max(3, evacP.x - 2), evacP.y - 8);
     ctx.fillText('重炮', Math.max(4, wagonP.x - 10), wagonP.y - 7);
-    ctx.fillText('萨尔浒营', Math.max(4, campP.x - 18), Math.min(size - 5, campP.y + campR + 10));
     ctx.fillText('吉林崖', Math.min(size - 32, jilinP.x - 14), Math.max(11, jilinP.y - jilinR - 3));
     const conP = worldToMinimapPx(WORLD.suziConfluenceFord.x, WORLD.suziConfluenceFord.z, size);
     ctx.fillStyle = 'rgba(66, 50, 32, 0.92)';
@@ -1279,23 +1186,6 @@ export class HudController {
     this.attackFlashTimers.set(squadId, timerId);
   }
 
-  public flashFortTarget(fortId: string): void {
-    const node = this.fortBannerEls.get(fortId);
-    if (!node) return;
-    const prevTimer = this.fortFlashTimers.get(fortId);
-    if (prevTimer !== undefined) {
-      window.clearTimeout(prevTimer);
-    }
-    node.el.classList.remove('fort-garrison-ordered');
-    void node.el.offsetWidth;
-    node.el.classList.add('fort-garrison-ordered');
-    const timerId = window.setTimeout(() => {
-      node.el.classList.remove('fort-garrison-ordered');
-      this.fortFlashTimers.delete(fortId);
-    }, 850);
-    this.fortFlashTimers.set(fortId, timerId);
-  }
-
   public showBriefing(visible: boolean): void {
     this.showModeSelect(visible, false);
   }
@@ -1317,7 +1207,7 @@ export class HudController {
     this.root.dataset.scenario = scenario;
     this.q('.control-hint-bar').textContent = isTraining
       ? '1–0 点阵 · Ctrl+A 全选后点防御可合阵 · 右键行军 · 弓炮选「指定地面」后左键点射 · Esc 取消'
-      : '左键点兵/框选 · 右键营垒/G登墙守垒 · 右键空地行军/拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停';
+      : '左键点兵/框选 · 右键地面行军 · C 加速 · 右键拖动拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停';
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
 
     this.elTopbarTitle.textContent = cfg.title;
@@ -1327,12 +1217,13 @@ export class HudController {
     this.elJinLabel.textContent = isTraining ? '靶队' : '八旗';
 
     this.elFocusVanguardBtn.textContent = isTraining ? '我军F' : '先锋F';
-    this.elFocusVanguardBtn.title = isTraining ? '定位西侧我军方阵 [F]' : '定位东半岛先锋 [F]';
+    this.elFocusVanguardBtn.title = isTraining ? '定位西侧我军方阵 [F]' : '定位河西先锋 [F]';
     this.elFocusFordsBtn.textContent = isTraining ? '会操旗' : '河口';
     this.elFocusFordsBtn.title = isTraining
       ? '定位东侧会操界旗 [Alt+G]'
       : '定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]';
     this.q('[data-action="tactical-map"]').classList.toggle('hidden', isTraining);
+    this.cmdButtons.CHARGE.title = isTraining ? '冲锋 [C]' : '行军中按 C 加速；待命且无近敌时，也可先按 C 再右键地面冲刺。有箭的弓手和有火器的部队仍行军到指定点。';
     this.elFocusCampBtn.classList.toggle('hidden', isTraining);
     this.elEnterBattleBtn.classList.toggle('hidden', !cfg.showEnterBattleBtn);
 
@@ -1396,18 +1287,10 @@ export class HudController {
       window.clearTimeout(timerId);
     }
     this.attackFlashTimers.clear();
-    for (const timerId of this.fortFlashTimers.values()) {
-      window.clearTimeout(timerId);
-    }
-    this.fortFlashTimers.clear();
     for (const node of this.worldBannerEls.values()) {
       node.el.remove();
     }
     this.worldBannerEls.clear();
-    for (const node of this.fortBannerEls.values()) {
-      node.el.remove();
-    }
-    this.fortBannerEls.clear();
     const header = this.elSquadRail.querySelector('.rail-header');
     this.elSquadRail.innerHTML = '';
     if (header) this.elSquadRail.appendChild(header);
@@ -1504,7 +1387,7 @@ export class HudController {
       this.elPlayerLocale.textContent = '玩家所在：辽东演武校场';
       this.elPlayerLocale.classList.add('training');
     } else {
-      this.elPlayerLocale.textContent = state.campaignAct === 1 ? '军令：从河西浅滩渡河，右键①渡口堡' : state.campaignAct === 2 ? '军令：后队到岸，右键②东坡要隘' : '军令：守住要隘，或鸣金西撤';
+      this.elPlayerLocale.textContent = state.campaignAct === 1 ? '选中先锋，右键渡口浅滩地面' : state.campaignAct === 2 ? '后队到岸，重新选队并右键东岸集结地面' : '吉林崖远报已至，选队按 R 沿浅滩西撤';
       this.elPlayerLocale.classList.remove('training');
     }
     // S5：存在已避出兵力时清晰拆分「在场 · 已撤 / 初始」，避免撤出被误读为阵亡
@@ -1550,9 +1433,9 @@ export class HudController {
   private updateObjectivesBar(state: HudSimulationState): void {
     this.elObjectivesBar.innerHTML = state.objectives
       .map((obj, index) => {
-        const point = state.scenario === 'sarhu' ? LEVEL1_CAPTURE_POINTS[index] : undefined;
+        const point = state.scenario === 'sarhu' ? state.capturePoints?.[index] : undefined;
         const mark = obj.status === 'done' ? '✓' : obj.status === 'failed' ? '✕' : '○';
-        return `<${point ? `button type="button" data-point="${point.id}"` : 'div'} class="obj-pill ${obj.status}" title="${obj.detail}${point ? '（点击定位）' : ''}">
+        return `<${point ? `button type="button" data-point="${point.id}" data-x="${point.x}" data-z="${point.z}"` : 'div'} class="obj-pill ${obj.status}" title="${obj.detail}${point ? '（点击定位）' : ''}">
           <span class="obj-pill-mark">${mark}</span>
           <span class="obj-pill-title">${obj.title}</span>
           <span class="obj-pill-progress">${obj.progressText}</span>
@@ -1565,7 +1448,7 @@ export class HudController {
     sq: SquadSnapshot,
     matchupHint: string,
   ): string {
-    // C5：严格按优先级排序：克制提示 > 侧背 > 孤立预警 > 半渡/举火/风沙 > 射界受阻 > 营垒/地形/掩护等正向增益，最多 3 枚
+    // C5：严格按优先级排序：克制提示 > 侧背 > 孤立预警 > 半渡/举火/风沙 > 射界受阻 > 地形/掩护等正向增益，最多 3 枚
     const tags: string[] = [];
     const f = sq.tacticalFlags;
     if (matchupHint) {
@@ -1586,15 +1469,6 @@ export class HudController {
     if (f & TACTICAL_FLAG.WIND_PENALTY) tags.push('<span class="wb-tag warn">💨风沙</span>');
     if (f & TF_LOS_OBSTRUCTED) tags.push('<span class="wb-tag warn">⛔射界受阻</span>');
 
-    if (tags.length < 3 && (f & TF_ON_RAMPART)) {
-      tags.push('<span class="wb-tag synergy">🏯登墙俯射</span>');
-    }
-    if (tags.length < 3 && (f & TF_FORT_COVER)) {
-      tags.push('<span class="wb-tag synergy">🧱女墙掩护</span>');
-    }
-    if (tags.length < 3 && (f & TF_GATE_SYNERGY)) {
-      tags.push('<span class="wb-tag synergy">⛩守门协同</span>');
-    }
     if (tags.length < 3 && (f & TACTICAL_FLAG.HIGH_GROUND)) {
       tags.push('<span class="wb-tag synergy">⛰居高临下</span>');
     }
@@ -1671,9 +1545,7 @@ export class HudController {
       else if (s.unitType === 'ming_wagon_artillery') hasWagon = true;
     }
     const anyMingSel = hasSpear || hasMatchlock || hasArcher || hasCav || hasShield || hasWagon;
-    const anyMingInfantrySel = hasSpear || hasMatchlock || hasArcher || hasShield;
     this.root.classList.toggle('has-ming-sel', anyMingSel);
-    this.root.classList.toggle('has-ming-infantry-sel', anyMingInfantrySel);
 
     for (const sq of state.squads) {
       if (sq.evacuated || sq.aliveCount <= 0 || sq.isAmbient) continue;
@@ -1828,9 +1700,7 @@ export class HudController {
 
       const stateText = isRouted
         ? '溃散'
-        : (sq.tacticalFlags & TF_ON_RAMPART)
-          ? '登墙守垒'
-          : sq.inFord
+        : sq.inFord
             ? '涉渡'
             : sq.faction === 'ming' && !sq.isVanguardPlayer
               ? '友军'
@@ -1862,153 +1732,6 @@ export class HudController {
             : actualRole === 'ming'
               ? `左键选中【${sq.name}】· 双击全选同类`
               : sq.name;
-      }
-    }
-
-    // 世界空间营垒悬浮旗牌（名称、城门耐久条、登墙人数、可左/右键点击目标）
-    const activeFortIds = this.activeFortIdsScratch;
-    activeFortIds.clear();
-    const forts = getFortificationsForScenario(state.scenario);
-    const fortStates =
-      (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
-
-    for (let i = 0; i < forts.length; i++) {
-      const fort = forts[i];
-      activeFortIds.add(fort.id);
-      const rt = fortStates.find((fs) => fs.id === fort.id);
-      const maxHp = rt?.maxHp ?? fort.maxHp;
-      const hp = rt?.hp ?? fort.maxHp;
-      const hpPct = Math.max(0, Math.min(100, Math.round((hp / Math.max(1, maxHp)) * 100)));
-      const breached = rt?.gateBreached ?? false;
-      const garrisonCount = rt?.garrisonUnitCount ?? 0;
-
-      let fNode = this.fortBannerEls.get(fort.id);
-      if (!fNode) {
-        const el = document.createElement('button');
-        el.type = 'button';
-        el.className = 'world-banner fort';
-        el.dataset.fortId = fort.id;
-        el.dataset.role = 'fort';
-        el.innerHTML = `
-          <div class="wb-top">
-            <span class="wb-name"><span class="wb-fort-kind">${FORT_KIND_LABEL[fort.kind]}</span>${fort.name}</span>
-          </div>
-          <div class="wb-bars">
-            <div class="wb-bar-track"><div class="wb-fort-hp-fill"></div></div>
-          </div>
-          <div class="wb-fort-meta">
-            <span class="wb-fort-gate"></span>
-            <span class="wb-fort-garrison"></span>
-          </div>
-        `;
-        const createdFort: FortBannerNode = {
-          el,
-          fortId: fort.id,
-          hpFillEl: el.querySelector('.wb-fort-hp-fill') as HTMLElement,
-          gateEl: el.querySelector('.wb-fort-gate') as HTMLElement,
-          garrisonEl: el.querySelector('.wb-fort-garrison') as HTMLElement,
-          downX: 0,
-          downY: 0,
-          wasDragged: false,
-          lastSummary: '',
-          lastPx: Number.NaN,
-          lastPy: Number.NaN,
-          lastVisible: true,
-        };
-        el.addEventListener('pointerdown', (ev) => {
-          createdFort.downX = ev.clientX;
-          createdFort.downY = ev.clientY;
-          createdFort.wasDragged = false;
-        });
-        el.addEventListener('pointerup', (ev) => {
-          createdFort.wasDragged =
-            Math.hypot(ev.clientX - createdFort.downX, ev.clientY - createdFort.downY) > 10;
-        });
-        el.addEventListener('click', (ev) => {
-          if (createdFort.wasDragged) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.callbacks.onSelectFort?.(fort.id, false);
-        });
-        el.addEventListener('dblclick', (ev) => {
-          if (createdFort.wasDragged) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.callbacks.onSelectFort?.(fort.id, true);
-        });
-        el.addEventListener('contextmenu', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (!ev.isTrusted) {
-            this.callbacks.onGarrisonFort?.(fort.id);
-          }
-        });
-        fNode = createdFort;
-        this.fortBannerEls.set(fort.id, fNode);
-        this.elWorldBanners.appendChild(el);
-      }
-
-      const wy = sampleTerrainHeight(fort.center.x, fort.center.z) + fort.wallHeight + 2.8;
-      this.tmpProj.set(fort.center.x, wy, fort.center.z).project(camera);
-      const nx = this.tmpProj.x * 0.5 + 0.5;
-      const ny = -this.tmpProj.y * 0.5 + 0.5;
-      if (
-        this.tmpProj.z < -1 ||
-        this.tmpProj.z > 1 ||
-        nx < -0.05 ||
-        nx > 1.05 ||
-        ny < -0.02 ||
-        ny > 1.05
-      ) {
-        if (fNode.lastVisible) {
-          fNode.lastVisible = false;
-          fNode.el.style.display = 'none';
-        }
-        continue;
-      }
-
-      if (!fNode.lastVisible) {
-        fNode.lastVisible = true;
-        fNode.el.style.display = '';
-      }
-      const fortHalfW = 58;
-      const px = Math.max(leftSafeX + fortHalfW, Math.min(vw - fortHalfW - 10, Math.round(nx * vw)));
-      const py = Math.max(88, Math.min(vh - 118, Math.round(ny * vh)));
-      this.bannerLayoutScratch.push({
-        node: fNode,
-        px,
-        py,
-        halfW: fortHalfW,
-        height: 44,
-        priority: 2,
-      });
-
-      const isHovered = perfInfo.hoveredFortId === fort.id;
-      const isSelected = perfInfo.selectedFortId === fort.id;
-      const garrisonHover = anyMingInfantrySel && isHovered && fort.faction === 'ming';
-      const gateText = breached ? '城门已破' : `城门完整 ${hpPct}%`;
-      const garrisonSquadCount = rt?.garrisonSquadIds.length ?? 0;
-      const garrisonText =
-        garrisonCount > 0
-          ? `登墙 ${garrisonCount} 人`
-          : garrisonSquadCount > 0
-            ? `集结守垒 (${garrisonSquadCount} 营)`
-            : '可登墙守垒';
-      const summary = `${hpPct}|${breached ? 1 : 0}|${garrisonCount}|${garrisonSquadCount}|${isHovered ? 1 : 0}|${isSelected ? 1 : 0}|${garrisonHover ? 1 : 0}`;
-      if (summary !== fNode.lastSummary) {
-        fNode.lastSummary = summary;
-        fNode.hpFillEl.style.width = `${hpPct}%`;
-        fNode.gateEl.textContent = gateText;
-        fNode.garrisonEl.textContent = garrisonText;
-        fNode.el.classList.toggle('breached', breached);
-        fNode.el.classList.toggle('hovered', isHovered);
-        fNode.el.classList.toggle('selected', isSelected);
-        fNode.el.classList.toggle('fort-garrison-hover', garrisonHover);
-        fNode.el.classList.toggle('garrisoned', garrisonCount > 0);
-        fNode.el.title =
-          fort.faction === 'ming' && anyMingInfantrySel
-            ? `右键【${fort.name}】指令步营登墙守垒 · 左键聚焦`
-            : `${fort.name}（${fort.description}）`;
       }
     }
 
@@ -2058,12 +1781,6 @@ export class HudController {
       if (!activeIds.has(id) && node.lastVisible) {
         node.lastVisible = false;
         node.el.style.display = 'none';
-      }
-    }
-    for (const [id, fNode] of this.fortBannerEls.entries()) {
-      if (!activeFortIds.has(id) && fNode.lastVisible) {
-        fNode.lastVisible = false;
-        fNode.el.style.display = 'none';
       }
     }
   }
@@ -2157,7 +1874,7 @@ export class HudController {
       } else {
         pillEl.className = `order-pill ${sq.orderState}`;
         pillEl.textContent =
-          scenario === 'sarhu' && sq.inCamp ? '守营' : ORDER_TEXT[sq.orderState];
+          ORDER_TEXT[sq.orderState];
       }
     });
   }
@@ -2282,29 +1999,8 @@ export class HudController {
     if (f & TACTICAL_FLAG.WIND_PENALTY) statusTags.push({ text: '狂风降效', tone: 'warn' });
     if (f & TACTICAL_FLAG.NIGHT_TORCH) statusTags.push({ text: '举火暴露', tone: 'warn' });
 
-    // Plus 兵种 × 营垒 × 地形协同胶囊（选中面板显性展示）
+    // Plus 兵种 × 地形协同胶囊（选中面板显性展示）
     const synergyPills: Array<{ label: string; tone: 'good' | 'warn'; tip: string }> = [];
-    if (f & TF_ON_RAMPART) {
-      synergyPills.push({
-        label: '登墙俯射',
-        tone: 'good',
-        tip: '登墙射程 +28%（敌台 +38%）、伤害 +20%、免骑兵正面践踏',
-      });
-    }
-    if (f & TF_FORT_COVER) {
-      synergyPills.push({
-        label: '女墙掩护',
-        tone: 'good',
-        tip: '墙上依托女墙垛口，正面来袭远程伤害 -55%',
-      });
-    }
-    if (f & TF_GATE_SYNERGY) {
-      synergyPills.push({
-        label: '守门协同',
-        tone: 'good',
-        tip: '城门未破16m内步营士气与抗冲 +20%，墙上集火攻门敌军 +15%',
-      });
-    }
     if (f & TACTICAL_FLAG.HIGH_GROUND) {
       synergyPills.push({
         label: '居高临下',
@@ -2505,21 +2201,13 @@ export class HudController {
         ? selectedMing[0].formationShape
         : null;
 
-    const hasFriendlyFort = getFortificationsForScenario(scenario).some(
-      (f) => f.faction === 'ming',
-    );
-    const hasInfantry = selectedMing.some(
-      (s) => !s.isCavalry && s.unitType !== 'ming_wagon_artillery',
-    );
-
     (Object.keys(this.cmdButtons) as (keyof typeof this.cmdButtons)[]).forEach((cmd) => {
       const btn = this.cmdButtons[cmd];
       const disabledInScenario = cmd === 'WITHDRAW' && scenario === 'training';
-      const disabledGarrison = cmd === 'GARRISON' && (!hasInfantry || !hasFriendlyFort);
-      btn.disabled = !hasSelection || disabledInScenario || disabledGarrison;
+      btn.disabled = !hasSelection || disabledInScenario;
       btn.classList.toggle(
         'active',
-        hasSelection && !disabledInScenario && !disabledGarrison && (activeCmd as string) === cmd,
+        hasSelection && !disabledInScenario && (activeCmd as string) === cmd,
       );
     });
 
@@ -2696,67 +2384,14 @@ export class HudController {
     if (state.scenario === 'sarhu' && state.nightTorchIntensity > 0.05) {
       ctx.fillStyle = `rgba(18, 24, 38, ${state.nightTorchIntensity * 0.36})`;
       ctx.fillRect(0, 0, size, size);
-      const campP = worldToMinimapPx(WORLD.campCenter.x, WORLD.campCenter.z, size, mapHalf);
-      ctx.fillStyle = `rgba(255, 110, 32, ${state.nightTorchIntensity * 0.6})`;
-      ctx.beginPath();
-      ctx.arc(campP.x, campP.y, 12, 0, Math.PI * 2);
-      ctx.fill();
     }
-
-    // 第一关先锋抢占据点进度环（ADR-054）
-    if (state.scenario === 'sarhu' && state.capturePoints && state.capturePoints.length > 0) {
-      for (const cp of state.capturePoints) {
-        const cpPx = worldToMinimapPx(cp.x, cp.z, size, mapHalf);
-        const capR = Math.max(7, (cp.radius / (mapHalf * 2)) * size);
-        ctx.strokeStyle = 'rgba(248, 232, 198, 0.35)';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(cpPx.x, cpPx.y, capR, 0, Math.PI * 2);
-        ctx.stroke();
-
-        if (cp.progress > 0.01) {
-          ctx.strokeStyle = cp.contested ? '#f59e0b' : cp.owner === 'ming' ? '#cf4938' : '#e0aa3e';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.arc(
-            cpPx.x,
-            cpPx.y,
-            capR,
-            -Math.PI * 0.5,
-            -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, cp.progress),
-          );
-          ctx.stroke();
-        }
+    if (state.scenario === 'sarhu') {
+      for (const point of state.capturePoints ?? []) {
+        const p = worldToMinimapPx(point.x, point.z, size, mapHalf);
+        ctx.fillStyle = '#332720';
+        ctx.font = 'bold 12px serif';
+        ctx.fillText(point.shortLabel.split(' ')[0], p.x - 5, p.y - 3);
       }
-    }
-
-    // 营垒与敌台实时态势叠加
-    const miniForts = getFortificationsForScenario(state.scenario);
-    const miniFortStates =
-      (state as { fortifications?: FortificationRuntimeState[] }).fortifications ?? [];
-    for (const fort of miniForts) {
-      const fp = worldToMinimapPx(fort.center.x, fort.center.z, size, mapHalf);
-      const rt = miniFortStates.find((fs) => fs.id === fort.id);
-      const breached = rt?.gateBreached ?? false;
-      const garrisoned = (rt?.garrisonUnitCount ?? 0) > 0;
-      ctx.save();
-      ctx.translate(fp.x, fp.y);
-      ctx.rotate(-fort.facing);
-      ctx.fillStyle = breached
-        ? 'rgba(186, 54, 42, 0.85)'
-        : garrisoned
-          ? '#4fc76c'
-          : '#d6a44b';
-      ctx.strokeStyle = '#2d1e12';
-      ctx.lineWidth = 1;
-      if (fort.kind === 'watchtower') {
-        ctx.fillRect(-3.5, -3.5, 7, 7);
-        ctx.strokeRect(-3.5, -3.5, 7, 7);
-      } else {
-        ctx.fillRect(-6, -2.5, 12, 5);
-        ctx.strokeRect(-6, -2.5, 12, 5);
-      }
-      ctx.restore();
     }
 
     for (const sq of state.squads) {

@@ -12,7 +12,6 @@ export type TutorialAction =
   | 'formation_shape'
   | 'tactical_cmd'
   | 'fire_mode_toggled'
-  | 'garrison_order'
   | 'los_cleared'
   | 'wagon_fired'
   | 'attack_order'
@@ -149,7 +148,7 @@ const KEY_REF_GROUPS: readonly {
       ['W A S D / 方向键', '平移战场视角'],
       ['滚轮 / Q · E', '缩放远近 / 旋转朝向'],
       ['中键 / Alt+左键拖', '自由旋转与俯仰'],
-      ['F / B · Alt+G · 舆图', '跳前线 / 大营 / 河口'],
+      ['F / B · Alt+G · 舆图', '定位先锋 / 退路 / 河口'],
     ],
   },
   {
@@ -171,10 +170,10 @@ const KEY_REF_GROUPS: readonly {
     ],
   },
   {
-    title: '军令与守垒',
+    title: '地面军令',
     items: [
       ['H / C / T / X', '守阵 / 冲锋 / 集火 / 止步'],
-      ['G / 右键营垒·旗牌', '弓铳登墙守垒·步营护门'],
+      ['第一关 · 地面冲刺', '右键地面后按 C 加速；待命且无近敌时可先 C 再右键。有箭的弓手和有火器的部队仍行军到点。'],
       ['R', '西渡抚顺关【正式战场】'],
       ['Space · [ / ] · F1', '暂停 / 1×–4× / 克制图谱'],
     ],
@@ -818,7 +817,7 @@ export class TutorialController {
         ).join('')}
       </div>
       <div class="tut-synergy-rules">
-        <span><strong>⛔ 射界受阻</strong>：鸟铳被密阵友军正挡输出锐减，须拉侧翼或占 Δh≥1.8m 高地/登墙。</span>
+        <span><strong>⛔ 射界受阻</strong>：鸟铳被密阵友军正挡输出锐减，须拉侧翼或占 Δh≥1.8m 高地。</span>
         <span><strong>🛡 前排掩护</strong>：刀盾/长枪/战骑护在前方可稳住鸟铳/步弓/炮车士气，避免孤立遭骑冲崩溃。</span>
       </div>
     `;

@@ -958,18 +958,12 @@ export function isInForestZone(x: number, z: number): boolean {
 }
 
 export function isInCampZone(x: number, z: number): boolean {
+  if (activeScenario === 'sarhu') return false;
   const c = getActiveCampCenter();
   const r = getActiveCampRadius();
   const dx = x - c.x;
   const dz = z - c.z;
   return dx * dx + dz * dz <= r * r;
-}
-
-export function isInWagonCover(x: number, z: number): boolean {
-  if (activeScenario !== 'sarhu') return false;
-  const dx = x - WORLD.strandedWagonsCenter.x;
-  const dz = z - WORLD.strandedWagonsCenter.z;
-  return dx * dx + dz * dz <= 24.0 * 24.0;
 }
 
 export function isOnWithdrawalPath(x: number, z: number): boolean {

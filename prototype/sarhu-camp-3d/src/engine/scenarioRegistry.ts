@@ -1,4 +1,4 @@
-import { SARHU_CORRIDOR_SEGMENTS, TRAINING_WORLD, WORLD, type ScenarioId } from '../shared/contracts';
+import { TRAINING_WORLD, WORLD, type ScenarioId } from '../shared/contracts';
 
 export interface CameraBookmark {
   readonly x: number;
@@ -84,49 +84,13 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
     focusBookmarks: {
       vanguard: { x: -215, z: 25, dist: 86 },
       fords: { x: WORLD.suziConfluenceFord.x, z: WORLD.suziConfluenceFord.z, dist: 136 },
-      camp: { x: WORLD.campCenter.x, z: WORLD.campCenter.z, dist: 120 },
+      camp: { ...WORLD.evacZone, dist: 110 },
     },
     minimapLandmarks: [
-      {
-        id: 'ford_assembly',
-        label: '渡口',
-        title: `${SARHU_CORRIDOR_SEGMENTS[0].label} (${SARHU_CORRIDOR_SEGMENTS[0].rangeText})`,
-        x: WORLD.suziConfluenceFord.x + 28,
-        z: WORLD.suziConfluenceFord.z - 4,
-        dist: 136,
-      },
-      {
-        id: 'outpost_contact',
-        label: '前哨',
-        title: `${SARHU_CORRIDOR_SEGMENTS[1].label} (${SARHU_CORRIDOR_SEGMENTS[1].rangeText})`,
-        x: WORLD.outpostCenter.x - 24,
-        z: WORLD.outpostCenter.z,
-        dist: 132,
-      },
-      {
-        id: 'mid_valley',
-        label: '溪谷',
-        title: `${SARHU_CORRIDOR_SEGMENTS[2].label} (${SARHU_CORRIDOR_SEGMENTS[2].rangeText})`,
-        x: WORLD.midValleyCenter.x,
-        z: WORLD.midValleyCenter.z,
-        dist: 158,
-      },
-      {
-        id: 'highland_flanks',
-        label: '高地',
-        title: `${SARHU_CORRIDOR_SEGMENTS[3].label} (${SARHU_CORRIDOR_SEGMENTS[3].rangeText}) · 远望吉林崖`,
-        x: WORLD.highlandCenter.x + 12,
-        z: WORLD.highlandCenter.z - 14,
-        dist: 170,
-      },
-      {
-        id: 'camp_withdrawal',
-        label: '大营',
-        title: `${SARHU_CORRIDOR_SEGMENTS[4].label} (${SARHU_CORRIDOR_SEGMENTS[4].rangeText}) · 萨尔浒营与西渡轴`,
-        x: WORLD.campCenter.x - 10,
-        z: WORLD.campCenter.z - 40,
-        dist: 165,
-      },
+      { id: 'ford', label: '河口', title: '定位浑河浅滩', ...WORLD.suziConfluenceFord, dist: 125 },
+      { id: 'valley', label: '溪谷', title: '定位东岸溪谷', ...WORLD.midValleyCenter, dist: 135 },
+      { id: 'jilin', label: '吉林崖', title: '远望吉林崖', ...WORLD.jilinCliffCenter, dist: 165 },
+      { id: 'withdrawal', label: '退路', title: '定位西撤浅滩', ...WORLD.evacZone, dist: 110 },
     ],
     // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md）：开局默认框选第1线刀盾与第2线左/中长枪核心
     defaultSelectedSquadIds: ['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2'],

@@ -33,7 +33,6 @@ import {
   isInCampZone,
   isInForestZone,
   isInRiverFord,
-  isInWagonCover,
   isOnJilinCliff,
   isOnWithdrawalPath,
   sampleRiverSignedDist,
@@ -134,6 +133,7 @@ import {
   type SquadMoveTarget,
 } from './formations';
 import { DEPLOYMENT_HINT, POSTURE_GUIDE, DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
+import { CampaignRoutes } from './campaignRoutes';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
@@ -219,6 +219,7 @@ interface InternalSquad {
   fireAtWill: boolean;
   chargeReadyRatio: number;
   chargeSurgeTimer: number;
+  awaitingChargeDestination?: boolean;
   orderState: OrderState;
   orderStateLockTimer: number;
   routedDurationSec: number;
@@ -341,6 +342,17 @@ const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
 const CAV_CHARGE_EVENT_CD = 10.0;
 const UPHILL_SLOPE_THRESHOLD = Math.tan((10 * Math.PI) / 180); // ~0.1763 (10°)
 
+// First two campaign orders are sustained muster checks. IDs remain stable for
+// saved camera/UI bindings. Neither location has a garrison or a gate.
+const FIELD_ORDERS = LEVEL1_CAPTURE_POINTS.map(point => ({
+  ...point,
+  required: point.id === 'cp_suzi_ford' ? 60 : 96,
+  rearRequired: point.id === 'cp_suzi_ford' ? 0 : 24,
+}));
+const CROSSING_ORDER = '选中先遣三队，经浅滩前往①渡河接应';
+const MUSTER_ORDER = '后队已到河西，重新全选并前往②东岸集结';
+const WITHDRAW_ORDER = '吉林崖远报已至，选中各队按 R 沿浅滩西撤';
+
 export class BattleSimulation {
   private readonly dispatchSource: DispatchReport[];
   private activeDispatches: DispatchReport[];
@@ -375,6 +387,9 @@ export class BattleSimulation {
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
   private capturePoints: CapturePointState[] = [];
+  private readonly fieldCounts = FIELD_ORDERS.map(() => ({ ming: 0, rear: 0, jin: 0 }));
+  private readonly arrivedOnEastBank = new Set<InternalSoldier>();
+  private returnedAfterReport = 0;
   private campaignAct = 1;
   private triggeredCutscenes = new Set<string>();
   private openingAmbushTriggered = false;
@@ -430,6 +445,7 @@ export class BattleSimulation {
   };
   private simTick = 0;
 
+  private campaignRoutes?: CampaignRoutes;
   private rngState = 16190301;
 
   constructor(
@@ -465,6 +481,7 @@ export class BattleSimulation {
     }
 
     setActiveScenario(this.scenario);
+    this.campaignRoutes = this.scenario === 'sarhu' && this.deployment === 'campaign' ? new CampaignRoutes() : undefined;
     invalidateTerrainCache();
 
     this.timeSec = 0;
@@ -494,6 +511,9 @@ export class BattleSimulation {
     this.jilinReinforcementTriggered = false;
     this.campaignAct = 1;
     this.triggeredCutscenes.clear();
+    this.arrivedOnEastBank.clear();
+    this.returnedAfterReport = 0;
+    for (const counts of this.fieldCounts) counts.ming = counts.rear = counts.jin = 0;
     this.capturePoints =
       this.scenario === 'sarhu'
         ? LEVEL1_CAPTURE_POINTS.map((cp) => ({
@@ -548,8 +568,8 @@ export class BattleSimulation {
     } else if (this.deployment === 'campaign') {
       this.activeDispatches = [{ id: 'ford-orders', timeSec: 0, tag: '渡口军令', theater: 'player',
         title: '【玩法改编】重车留在河西，先遣三队候令',
-        body: '选中先遣队，右键浅滩对岸的渡口占领圈。立足东岸后接应鸟铳与游骑，再转向东坡关门。' }];
-      this.objectiveText = '渡河军令：率先遣三队从河西经浅滩抢占①渡口堡';
+        body: `${CROSSING_ORDER}。站稳后，鸟铳与游骑将在河西候令。` }];
+      this.objectiveText = CROSSING_ORDER;
       const reinforcementScale = .25;
       this.ai.reset(reinforcementScale);
       this.spawnCrossingEchelon(false);
@@ -930,7 +950,8 @@ export class BattleSimulation {
       const sq = obeying[i];
       const tgt = targets[i];
       sq.groundFireTarget = undefined;
-      sq.command = 'MOVE';
+      sq.command = sq.awaitingChargeDestination ? 'CHARGE' : 'MOVE';
+      sq.awaitingChargeDestination = false;
       sq.resumeWithdrawAfterRally = false;
       sq.targetX = tgt.x;
       sq.targetZ = tgt.z;
@@ -956,7 +977,7 @@ export class BattleSimulation {
         y: sampleTerrainHeight(tgt.x, tgt.z),
         z: tgt.z,
         faction: 'ming',
-        command: 'MOVE',
+        command: sq.command,
         squadId: sq.id,
       });
     }
@@ -1010,6 +1031,7 @@ export class BattleSimulation {
     if (this.scenario === 'training') this.trainingOrdered = true;
 
     for (const sq of obeying) {
+      sq.awaitingChargeDestination = false;
       sq.groundFireTarget = undefined;
       const isRangedMing =
         sq.unitType === 'ming_matchlock' ||
@@ -1209,6 +1231,7 @@ export class BattleSimulation {
       sq.attackMove = false;
       sq.attackMoveResumePt = null;
       sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
+      sq.awaitingChargeDestination = false;
       sq.resumeWithdrawAfterRally = cmd === 'WITHDRAW';
 
       if (cmd === 'GARRISON') {
@@ -1326,7 +1349,9 @@ export class BattleSimulation {
         const effectiveCmd: SquadCommand =
           cmd === 'CHARGE' && isRangedMing ? 'ATTACK' : cmd;
         const curTgt = sq.attackTargetSquadId ? this.squadMap.get(sq.attackTargetSquadId) : null;
-        const threat =
+        const groundCharge = this.campaignRoutes && cmd === 'CHARGE' && !curTgt &&
+          (sq.command === 'MOVE' || sq.command === 'CHARGE');
+        const threat = groundCharge ? null :
           curTgt && !curTgt.evacuated && curTgt.aliveCount > 0
             ? curTgt
             : this.findNearestEnemySquad(sq, 150);
@@ -1350,6 +1375,9 @@ export class BattleSimulation {
             sq.targetX = threat.centerX;
             sq.targetZ = threat.centerZ;
           }
+        } else if (this.campaignRoutes && cmd === 'CHARGE') {
+          sq.awaitingChargeDestination = !groundCharge && !isRangedMing;
+          sq.command = groundCharge ? (isRangedMing ? 'MOVE' : 'CHARGE') : 'HOLD_FORMATION';
         } else {
           sq.command = 'MOVE';
         }
@@ -1413,12 +1441,51 @@ export class BattleSimulation {
     return this.getState();
   }
 
+  private updateFieldOrder(index: number, cp: CapturePointState, dt: number): void {
+    const counts = this.fieldCounts[index];
+    counts.ming = counts.rear = counts.jin = 0;
+    for (const sq of this.squads) {
+      if (sq.evacuated || sq.isAmbient || sq.orderState === 'ROUTED' || sq.command === 'WITHDRAW') continue;
+      if (sq.faction === 'ming' && !sq.isVanguardPlayer) continue;
+      let inside = 0;
+      for (const s of sq.members) {
+        if (!s.alive || (s.x - cp.x) ** 2 + (s.z - cp.z) ** 2 > cp.radius ** 2) continue;
+        inside++;
+        if (sq.faction === 'ming') this.arrivedOnEastBank.add(s);
+      }
+      if (sq.faction === 'laterjin') counts.jin += inside;
+      else {
+        counts.ming += inside;
+        if (sq.id === 'ming-fire-1' || sq.id === 'ming-cav-1') counts.rear += inside;
+      }
+    }
+    const rule = FIELD_ORDERS[index];
+    cp.contested = counts.ming > 0 && counts.jin > 0;
+    // Holding at least 2:1 against local opposition can complete a muster.
+    // A lone pursuer cannot pin the army or reclaim the crossing after it leaves.
+    if (counts.ming >= rule.required && counts.rear >= rule.rearRequired && counts.ming >= 2 * counts.jin) {
+      cp.progress = Math.min(1, cp.progress + dt / rule.captureDurationSec);
+      if (cp.progress === 1) cp.owner = 'ming';
+    } else if (cp.owner === 'ming') {
+      if (counts.jin >= 10 && counts.jin > counts.ming) {
+        cp.progress = Math.max(0, cp.progress - dt / rule.captureDurationSec);
+        if (cp.progress === 0) cp.owner = 'laterjin';
+      }
+    } else {
+      cp.progress = 0;
+    }
+  }
+
   private updateLevel1CapturePoints(dt: number): void {
     if (this.scenario !== 'sarhu' || this.capturePoints.length === 0) return;
 
     for (let i = 0; i < this.capturePoints.length; i++) {
       const cp = this.capturePoints[i];
       if (this.deployment === 'campaign' && i === 1 && this.campaignAct < 2) continue;
+      if (this.deployment === 'campaign') {
+        this.updateFieldOrder(i, cp, dt);
+        continue;
+      }
       const def = LEVEL1_CAPTURE_POINTS[i];
       const rSq = cp.radius * cp.radius;
       let mingCount = 0;
@@ -1438,9 +1505,7 @@ export class BattleSimulation {
 
       cp.contested = mingCount > 0 && jinCount > 0;
       const dur = def ? def.captureDurationSec : 8;
-      // A flag changes hands when a section has arrived, not the first straggler.
-      const minOccupants = this.deployment === 'campaign' ? 8 : 1;
-      if (mingCount >= minOccupants && jinCount === 0) {
+      if (mingCount > 0 && jinCount === 0) {
         cp.progress = Math.min(1, cp.progress + dt / dur);
         if (cp.progress >= 1) {
           cp.owner = 'ming';
@@ -1469,9 +1534,9 @@ export class BattleSimulation {
       this.frameEvents.push({
         type: 'story_cutscene',
         cutsceneId: 'act2_seize_pass',
-        x: 36,
+        x: this.capturePoints[1].x,
         y: 0,
-        z: 56,
+        z: this.capturePoints[1].z,
         faction: 'ming',
       });
     }
@@ -1483,6 +1548,8 @@ export class BattleSimulation {
       if (this.deployment === 'campaign') {
         this.obj2Done = this.jilinReinforcementTriggered = true;
         this.beaconTime = this.timeSec;
+        this.activeDispatches.push({ id: 'westward-orders', timeSec: this.timeSec, tag: '吉林崖远报',
+          title: '远报传至，先锋奉令西撤', theater: 'distant-jilin', urgent: true, body: WITHDRAW_ORDER });
       }
       this.triggeredCutscenes.add('act3_jilin_beacon');
       this.campaignAct = Math.max(this.campaignAct, 3);
@@ -1506,13 +1573,11 @@ export class BattleSimulation {
       const sinceBeacon = this.timeSec - this.beaconTime;
       this.battleStage = this.campaignAct + 1;
       if (this.campaignAct === 3) {
-        this.forceWave3 = sinceBeacon >= 80;
-        this.forceWave4 = sinceBeacon >= 155;
+        this.forceWave3 = sinceBeacon >= 175;
+        this.forceWave4 = sinceBeacon >= 260;
         this.nightTorchIntensity = smoothStep(60, 155, sinceBeacon);
       }
-      this.objectiveText = this.campaignAct === 1 ? '渡河军令：率先遣队经浅滩前往①渡口堡，占稳桥头'
-        : this.campaignAct === 2 ? '东坡军令：后队已抵西岸。调兵抢占②东坡要隘'
-        : '吉林崖烽报：固守要隘击退援军，或按 R 掩护残部西撤';
+      this.objectiveText = this.campaignAct === 1 ? CROSSING_ORDER : this.campaignAct === 2 ? MUSTER_ORDER : WITHDRAW_ORDER;
       this.advanceField(safeDt);
       return;
     }
@@ -1836,6 +1901,26 @@ export class BattleSimulation {
       if (this.outcome === 'TRAINING_VICTORY') {
         battleRating = mingAlive / Math.max(1, this.mingInitial) >= 0.65 ? '甲' : '乙';
       }
+    } else if (this.deployment === 'campaign') {
+      for (const [i, rule] of FIELD_ORDERS.entries()) {
+        const o = this.objectivesCache[i];
+        const count = this.fieldCounts[i];
+        const done = i === 0 ? this.obj1Done : this.obj2Done;
+        o.title = rule.name;
+        o.detail = `到场至少${rule.required}人${rule.rearRequired ? `（含后队${rule.rearRequired}人）` : ''}，保持${rule.captureDurationSec}秒，兵力至少为圈内敌军两倍`;
+        o.status = done ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
+        o.progressText = done ? '已完成' : this.campaignAct < i + 1 ? '待渡河接应'
+          : `到场${count.ming}/${rule.required}${rule.rearRequired ? ` 后队${count.rear}/${rule.rearRequired}` : ''} 敌${count.jin} · ${Math.floor(this.capturePoints[i].progress * rule.captureDurationSec)}秒`;
+      }
+      const afterReport = this.returnedAfterReport;
+      const required = Math.ceil(this.mingInitial * 0.3);
+      const complete = this.campaignAct === 3 && this.outcome === 'EVACUATED_PARTIAL' && afterReport >= required;
+      o3.title = '远报西撤';
+      o3.detail = '随时可按 R。远报后须撤回到过接应或集结区的兵员，占已投入兵力30%，余队撤离或断后至最后';
+      o3.status = complete ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
+      o3.progressText = this.campaignAct === 3 ? `远报后撤出 ${afterReport}/${required}人`
+        : this.outcome === 'ONGOING' ? '待吉林崖远报' : `提前撤回 ${this.evacuatedSoldiers}人`;
+      battleRating = complete ? '甲' : this.evacuatedSoldiers >= required ? '乙' : '丙';
     } else {
       const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
       const obj2KillTarget = Math.max(1, Math.ceil(this.totalExpectedJin * 0.45));
@@ -1871,15 +1956,6 @@ export class BattleSimulation {
         ? '已达成'
         : `${clkStr}/19:00 · ${Math.min(this.jinKills, obj2KillTarget)}/${obj2KillTarget}`;
 
-      if (this.deployment === 'campaign') {
-        o1.title = '渡河立足';
-        o1.detail = '先遣队从河西浅滩渡河，进入渡口堡圈内';
-        o1.progressText = this.obj1Done ? '桥头已定' : `渡口 ${fordPct}%`;
-        o2.title = '夺东坡关';
-        o2.detail = '接应鸟铳与游骑，东进占关';
-        o2.status = this.obj2Done ? 'done' : 'active';
-        o2.progressText = this.obj2Done ? '关口已夺' : this.obj1Done ? `东坡 ${passPct}%` : '待渡河';
-      }
       o3.title = '破围或西渡';
       o3.detail = '击溃全部八旗主力 或 按R撤出≥30%先锋';
       o3.status =
@@ -1896,7 +1972,6 @@ export class BattleSimulation {
             : `西渡${Math.round(evacRatio * 100)}%`
           : `余敌${jinAlive} · 撤${Math.round(evacRatio * 100)}%`;
 
-      if (this.deployment === 'campaign' && this.campaignAct < 3 && this.outcome === 'ONGOING') o3.progressText = '待烽报';
       const doneCount =
         (o1.status === 'done' ? 1 : 0) +
         (o2.status === 'done' ? 1 : 0) +
@@ -3224,7 +3299,7 @@ export class BattleSimulation {
               sq.targetZ = tgt.centerZ;
             }
           }
-        } else if (sq.command === 'MOVE') {
+        } else if (sq.command === 'MOVE' || (this.campaignRoutes && sq.command === 'CHARGE')) {
           if (sq.attackMove && this.trainingDrillId !== 'final_assault') {
             const detectRange =
               sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer'
@@ -3302,7 +3377,10 @@ export class BattleSimulation {
           if (s.alive && hypot(s.x - evac.x, s.z - evac.z) <= evac.radius) inEvac++;
         }
         const halfAlive = (sq.aliveCount + 1) >> 1;
-        if (hypot(sq.centerX - evac.x, sq.centerZ - evac.z) <= evac.radius * 0.92 || inEvac >= halfAlive) {
+        const hasArrived = this.campaignRoutes && sq.isVanguardPlayer
+          ? inEvac === sq.aliveCount
+          : hypot(sq.centerX - evac.x, sq.centerZ - evac.z) <= evac.radius * 0.92 || inEvac >= halfAlive;
+        if (hasArrived) {
           if (!sq.isVanguardPlayer || sq.isAmbient) {
             sq.command = 'STOP';
             sq.targetX = sq.centerX;
@@ -3579,6 +3657,7 @@ export class BattleSimulation {
       const shouldRecomputeSlots =
         slotPeriod === 4 ? (tickMod & 3) === 0 : tickMod % slotPeriod === 0;
       if (shouldRecomputeSlots) {
+        const individualRoute = this.campaignRoutes && sq.isVanguardPlayer;
         let refX = sq.centerX;
         let refZ = sq.centerZ;
         if (
@@ -3586,7 +3665,7 @@ export class BattleSimulation {
             sq.command === 'WITHDRAW' ||
             sq.command === 'ATTACK' ||
             sq.command === 'CHARGE') &&
-          !sq.trainingPosture && aliveList.length > 0
+          !individualRoute && !sq.trainingPosture && aliveList.length > 0
         ) {
           const cnt = aliveList.length;
           const stride = cnt > 48 ? (cnt >> 5) : 1;
@@ -3632,19 +3711,15 @@ export class BattleSimulation {
           }
         }
 
-        const steerPt = steerAroundTerrain(refX, refZ, sq.targetX, sq.targetZ, sq.isCavalry);
-        const distToSteer = hypot(steerPt.x - refX, steerPt.z - refZ);
 
         let anchorX = sq.targetX;
         let anchorZ = sq.targetZ;
         let moveFacing = sq.facing;
 
-        if (
-          sq.command === 'MOVE' ||
-          sq.command === 'WITHDRAW' ||
-          sq.command === 'ATTACK' ||
-          sq.command === 'CHARGE'
-        ) {
+        if (!individualRoute && (sq.command === 'MOVE' || sq.command === 'WITHDRAW' ||
+          sq.command === 'ATTACK' || sq.command === 'CHARGE')) {
+          const steerPt = steerAroundTerrain(refX, refZ, sq.targetX, sq.targetZ, sq.isCavalry);
+          const distToSteer = hypot(steerPt.x - refX, steerPt.z - refZ);
           if (distToSteer > 0.9) {
             const leadDist = Math.min(distToSteer, sq.isCavalry ? 12.0 : 8.5);
             const invDist = 1 / distToSteer;
@@ -3678,8 +3753,11 @@ export class BattleSimulation {
         for (let j = 0; j < aliveList.length; j++) {
           const m = aliveList[j];
           const index = wagonCrews ? m.simIndex - sq.members[0].simIndex : j;
-          m.slotX = this.formationSlotsScratch[index].x;
-          m.slotZ = this.formationSlotsScratch[index].z;
+          const slot = this.formationSlotsScratch[index];
+          const next = individualRoute ? this.campaignRoutes!.waypoint(m.x, m.z, slot.x, slot.z,
+            sq.targetX, sq.targetZ, m.isCavalry) : slot;
+          m.slotX = next.x;
+          m.slotZ = next.z;
         }
       }
     }
@@ -5409,7 +5487,7 @@ export class BattleSimulation {
 
       const holdCover = targetSq.command === 'HOLD_FORMATION' ? 0.78 : 1.0;
       const wagonCoverMul =
-        isInWagonCover(targetSq.centerX, targetSq.centerZ) || this.hasDynamicWagonCover(targetSq)
+        this.hasDynamicWagonCover(targetSq)
           ? 0.75
           : 1.0;
       const nightTorchBonus =
@@ -5693,7 +5771,7 @@ export class BattleSimulation {
         defSq.faction === 'ming' &&
         !defSq.isCavalry &&
         defSq.unitType !== 'ming_wagon_artillery' &&
-        (isInWagonCover(defSq.centerX, defSq.centerZ) || this.hasDynamicWagonCover(defSq))
+        (this.hasDynamicWagonCover(defSq))
           ? 0.78
           : 1.0;
       dmg +=
@@ -6035,19 +6113,13 @@ export class BattleSimulation {
                   sq.centerZ - TRAINING_WORLD.mingBaseCenter.z,
                 ) <= 26
               : sq.inCamp
-            : sq.inCamp ||
-              hypot(sq.centerX - WORLD.vanguardCenter.x, sq.centerZ - WORLD.vanguardCenter.z) <=
-                64 ||
-              hypot(
-                sq.centerX - WORLD.strandedWagonsCenter.x,
-                sq.centerZ - WORLD.strandedWagonsCenter.z,
-              ) <= 36;
+            : false;
         if (sq.faction === 'ming' && nearBanner && sq.morale < 85 && sq.flankPressureThisStep <= 0) {
           this.applyMoraleDelta(sq, 0.45 * recoveryMul * dt);
         }
         if (
           sq.faction === 'ming' &&
-          (isInWagonCover(sq.centerX, sq.centerZ) || this.hasDynamicWagonCover(sq)) &&
+          (this.hasDynamicWagonCover(sq)) &&
           sq.morale < 88 &&
           sq.flankPressureThisStep <= 0
         ) {
@@ -6396,7 +6468,7 @@ export class BattleSimulation {
       if (isOnJilinCliff(sq.centerX, sq.centerZ) || sq.centerY >= highGroundY || hasHeightAdvantage) {
         flags |= TACTICAL_FLAG.HIGH_GROUND;
       }
-      if (isInWagonCover(sq.centerX, sq.centerZ) || this.hasDynamicWagonCover(sq)) {
+      if (this.hasDynamicWagonCover(sq)) {
         flags |= TACTICAL_FLAG.WAGON_COVER;
       }
       if (sq.hadFlankPressure) {
@@ -6627,6 +6699,23 @@ export class BattleSimulation {
       }
     }
 
+    if (this.deployment === 'campaign') {
+      if (this.campaignAct === 3) {
+        for (const event of this.frameEvents) {
+          if (event.type !== 'squad_evacuated' || !event.squadId) continue;
+          const squad = this.squadMap.get(event.squadId);
+          if (!squad) continue;
+          for (const s of squad.members) {
+            if (s.alive && this.arrivedOnEastBank.delete(s)) this.returnedAfterReport++;
+          }
+        }
+      }
+      const saved = this.campaignAct === 3 ? this.returnedAfterReport : this.evacuatedSoldiers;
+      if (vanguardAlive === 0 || (vanguardNonWithdrawingActive === 0 && saved >= Math.ceil(0.3 * this.mingInitial))) {
+        this.outcome = this.evacuatedSoldiers > 0 ? 'EVACUATED_PARTIAL' : 'OVERRUN';
+      }
+      return;
+    }
     if (this.waveIndex >= 4 && (jinAlive === 0 || jinFighting === 0)) {
       this.outcome = 'TACTICAL_BREAKTHROUGH';
       return;

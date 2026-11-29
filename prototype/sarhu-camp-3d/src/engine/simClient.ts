@@ -63,8 +63,7 @@ export interface ISimulationClient {
   startTrainingOpposition(): void;
   setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
-  issueCommand(cmd: SquadCommand, targetFortId?: string): void;
-  issueGarrison(targetFortId?: string): void;
+  issueCommand(cmd: SquadCommand): void;
   issueAttackSquad(targetSquadId: string, forceCharge?: boolean): void;
   setFormationShape(shape: FormationShape): void;
   toggleFireAtWill(): boolean;
@@ -298,13 +297,8 @@ export class SyncSimulationClient implements ISimulationClient {
     this.flushCommandEvents();
   }
 
-  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
-    this.sim.issueCommand(cmd, targetFortId);
-    this.flushCommandEvents();
-  }
-
-  public issueGarrison(targetFortId?: string): void {
-    this.sim.issueCommand('GARRISON', targetFortId);
+  public issueCommand(cmd: SquadCommand): void {
+    this.sim.issueCommand(cmd);
     this.flushCommandEvents();
   }
 
@@ -725,12 +719,8 @@ export class WorkerSimulationClient implements ISimulationClient {
     this.postAction({ kind: 'issueMoveLine', start, end });
   }
 
-  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
-    this.postAction({ kind: 'issueCommand', cmd, targetFortId });
-  }
-
-  public issueGarrison(targetFortId?: string): void {
-    this.postAction({ kind: 'issueGarrison', targetFortId });
+  public issueCommand(cmd: SquadCommand): void {
+    this.postAction({ kind: 'issueCommand', cmd });
   }
 
   public issueAttackSquad(targetSquadId: string, forceCharge = false): void {

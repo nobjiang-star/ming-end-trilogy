@@ -28,7 +28,6 @@ import {
   type BattleEvent,
   isDeepWater,
   isInRiverFord,
-  isInWagonCover,
   isMidSlopeForUnit,
   sampleRiverSignedDist,
   sampleTerrainHeight,
@@ -402,13 +401,6 @@ test('ADR-041: mixed line auto-layering, preserve-formation move, waypoints, att
   );
   assert.ok(preserved[0].x - preserved[1].x > 7.5);
   assert.ok(preserved[1].z - preserved[0].z > 8.5);
-
-  // 3. 河西滞留重车掩体判定（960m 统一坐标）
-  assert.equal(
-    isInWagonCover(WORLD.strandedWagonsCenter.x, WORLD.strandedWagonsCenter.z),
-    true,
-  );
-  assert.equal(isInWagonCover(WORLD.vanguardCenter.x, WORLD.vanguardCenter.z), false);
 
   // 4. 演武校场：分层轮放鸟铳 (<5s 开火)、路径点队列、推进接敌 & tacticalFlags 导出
   const train = doctrineArena();
@@ -1502,31 +1494,16 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
   setActiveScenario('sarhu');
   invalidateTerrainCache();
 
-  const mingForts = getFortificationsForScenario('sarhu').filter((f) => f.faction === 'ming');
-  assert.ok(mingForts.length >= 2, 'Expected multiple Ming forts on sarhu map');
-
-  const eastFort = mingForts.find((f) => f.id === 'east_slope_redoubt')!;
-  const westFort = mingForts.find((f) => f.id === 'sarhu_east_palisade')!;
-  assert.ok(eastFort && westFort, 'Expected east_slope_redoubt and sarhu_east_palisade');
-
-  // 构造东半岛靠近苏子河东岸的点（z=120 处苏子河中心约 x=-99，故 x=-40 为苏子河东岸干地）
+  assert.deepEqual(getFortificationsForScenario('sarhu'), []);
   const probeEast = { x: -40, z: 120 };
-  const crossesToWest = doesPathCrossRiver(probeEast.x, probeEast.z, westFort.center.x, westFort.center.z, 'sarhu');
-  const crossesToEast = doesPathCrossRiver(probeEast.x, probeEast.z, eastFort.center.x, eastFort.center.z, 'sarhu');
-  assert.equal(crossesToWest, true, 'Expected path from east bank to west camp palisade to cross river');
-  assert.equal(crossesToEast, false, 'Expected path on east bank to east slope redoubt not to cross river');
-
-  // 构造一个模拟场景：对岸营垒更近（110m，位于河西 x=-150），同岸营垒稍远（180m，位于河东 x=140）
-  const nearCrossFort = {
-    ...westFort,
-    id: 'mock_near_cross_river',
-    center: { x: -150, z: 120 },
+  assert.equal(selectBestFriendlyFortForGarrison('sarhu', probeEast.x, probeEast.z), null);
+  // Exercise the generic selector on synthetic candidates only.
+  const nearCrossFort: import('../src/shared/fortifications').FortificationDef = {
+    id: 'mock_near_cross_river', center: { x: -150, z: 120 }, name: 'fixture', scenario: 'sarhu',
+    faction: 'ming', kind: 'watchtower', radius: 1, wallHeight: 1, facing: 0, maxHp: 1,
+    rampPoints: [], wallSegments: [], rampartSlots: [], description: '',
   };
-  const farSameBankFort = {
-    ...eastFort,
-    id: 'mock_far_same_bank',
-    center: { x: 140, z: 120 },
-  };
+  const farSameBankFort = { ...nearCrossFort, id: 'mock_far_same_bank', center: { x: 140, z: 120 } };
   assert.equal(
     doesPathCrossRiver(probeEast.x, probeEast.z, nearCrossFort.center.x, nearCrossFort.center.z, 'sarhu'),
     true,
@@ -1564,64 +1541,19 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
   assert.equal(pickedFallback!.crossesRiver, true);
 });
 
-test('Garrison fixes: Shift+Move dismounts cleanly, wall archers keep garrison on focus-fire/HOLD, and report SCREENED', () => {
-  setActiveScenario('sarhu');
-  invalidateTerrainCache();
+test('Hold and queued move orders keep troops on open ground', () => {
   const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
-  const fort = getFortificationsForScenario('sarhu').find(f => f.id === 'sarhu_east_palisade')!;
-  sim['createSquad']('test-wall-arch', '守垒回归', 'ming', 'ming_archer', 20, fort.center.x, fort.center.z, fort.facing, 'HOLD_FORMATION', 1, true);
-  sim.setPaused(false);
-  sim.selectSquads(['test-wall-arch'], false);
-  sim.issueCommand('GARRISON', fort.id);
-
-  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
-    sim.stepOnly(0.05);
-  }
-  const mounted = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
-  assert.equal(mounted.garrisonFortId, fort.id);
-  assert.ok((mounted.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0);
-  assert.equal(mounted.screenState, 'SCREENED', 'Mounted fort garrison must not report EXPOSED');
-
-  // 1. Focus-firing an enemy within rampart range keeps the squad mounted on the wall
-  const jinTarget = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.faction === 'laterjin' && s.aliveCount > 0)!;
-  const internals = sim as unknown as {
-    squadMap: Map<string, { centerX: number; centerZ: number; members: Array<{ x: number; z: number; alive: boolean }> }>;
-    halfCrossingInitial: number;
-    mingInitial: number;
-    waveIndex: number;
-    jilinReinforcementTriggered: boolean;
-    forceWave3: boolean;
-  };
-  const jinRaw = internals.squadMap.get(jinTarget.id)!;
-  jinRaw.centerX = fort.center.x + 35;
-  jinRaw.centerZ = fort.center.z;
-  for (const m of jinRaw.members) {
-    if (!m.alive) continue;
-    m.x = jinRaw.centerX;
-    m.z = jinRaw.centerZ;
-  }
-  sim.selectSquads(['test-wall-arch'], false);
-  sim.issueAttackSquad(jinTarget.id);
-  const afterAttack = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
-  assert.equal(afterAttack.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned when focus-firing in range');
-  assert.equal(afterAttack.attackTargetSquadId, jinTarget.id);
-
-  // 2. Pressing H (HOLD_FORMATION) while mounted keeps wall garrison intact
+  sim.selectSquads(['ming-arch-1'], false);
   sim.issueCommand('HOLD_FORMATION');
-  const afterHold = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
-  assert.equal(afterHold.garrisonFortId, fort.id, 'Wall ranged squad must stay garrisoned on HOLD_FORMATION');
-
-  // 3. Shift+Right-click (appendWaypoint: true) clears garrison and dismounts smoothly without levitating
-  sim.issueMove(fort.center.x + 30, fort.center.z + 5, undefined, { appendWaypoint: true });
-  const afterShiftMove = sim.getMetaStateWithoutSoldiers().squads.find((s) => s.id === 'test-wall-arch')!;
-  assert.equal(afterShiftMove.garrisonFortId, null, 'Shift+Move must clear garrisonFortId');
-  assert.equal(afterShiftMove.command, 'MOVE');
-  for (let i = 0; i < Math.ceil(16 / 0.05); i++) {
-    sim.stepOnly(0.05);
-  }
-  const fullAfter = sim.getState();
-  const stillOnWall = fullAfter.soldiers.filter((s) => s.squadId === 'test-wall-arch' && s.alive && s.onWall);
-  assert.equal(stillOnWall.length, 0, 'Shift+Move off wall must dismount all soldiers');
+  const arch = sim.getMetaStateWithoutSoldiers().squads.find(s => s.id === 'ming-arch-1')!;
+  assert.equal(arch.garrisonFortId, null);
+  assert.equal(arch.command, 'HOLD_FORMATION');
+  sim.issueMove(arch.centerX + 8, arch.centerZ, undefined, { appendWaypoint: true });
+  sim.setPaused(false);
+  sim.stepOnly(0.05);
+  const state = sim.getState();
+  assert.equal(state.squads.find(s => s.id === arch.id)!.command, 'MOVE');
+  assert.ok(state.soldiers.filter(s => s.squadId === arch.id).every(s => !s.onWall));
 });
 
 test('Sarhu wave early-trigger ignores routed stragglers and half-crossing rescue updates halfCrossingInitial', () => {

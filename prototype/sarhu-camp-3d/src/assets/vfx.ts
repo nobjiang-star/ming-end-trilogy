@@ -2299,32 +2299,16 @@ transformed.y -= fx * fx * 0.055;`,
     this.flagShaderUniforms.uTime.value = this.clock;
     this.flagShaderUniforms.uWind.value = 0.65 + state.windSandIntensity * 1.1;
 
-    // 0. 萨尔浒大营与先锋台地篝火/战火黑烟
-    if (!state.paused) {
+    // 校场环境烟，只在演武地图生成。
+    if (state.scenario === 'training' && !state.paused) {
       this.campfireTimer += safeDt;
       if (this.campfireTimer >= 0.45) {
         this.campfireTimer = 0;
-        const spots =
-          state.scenario === 'training'
-            ? [
-                {
-                  x: TRAINING_WORLD.enemyCampCenter.x - 21,
-                  z: TRAINING_WORLD.enemyCampCenter.z - 8,
-                },
-                {
-                  x: TRAINING_WORLD.enemyCampCenter.x + 7,
-                  z: TRAINING_WORLD.enemyCampCenter.z + 7,
-                },
-                {
-                  x: TRAINING_WORLD.mingBaseCenter.x + 5,
-                  z: TRAINING_WORLD.mingBaseCenter.z - 7,
-                },
-              ]
-            : [
-                { x: WORLD.campCenter.x - 10, z: WORLD.campCenter.z - 5 },
-                { x: WORLD.campCenter.x + 6, z: WORLD.campCenter.z + 8 },
-                { x: WORLD.vanguardCenter.x - 12, z: WORLD.vanguardCenter.z - 6 },
-              ];
+        const spots = [
+          { x: TRAINING_WORLD.enemyCampCenter.x - 21, z: TRAINING_WORLD.enemyCampCenter.z - 8 },
+          { x: TRAINING_WORLD.enemyCampCenter.x + 7, z: TRAINING_WORLD.enemyCampCenter.z + 7 },
+          { x: TRAINING_WORLD.mingBaseCenter.x + 5, z: TRAINING_WORLD.mingBaseCenter.z - 7 },
+        ];
         const sp = spots[this.campfireCursor++ % spots.length];
         const darkBurn = state.nightTorchIntensity > 0.3 ? 0x4b433a : 0xb2b6bc;
         this.spawnNormalParticle({

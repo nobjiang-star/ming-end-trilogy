@@ -1525,12 +1525,6 @@ body {
   cursor: cell;
 }
 
-#scene-canvas.cursor-garrison,
-#hud-root.has-ming-infantry-sel .world-banner.fort:hover,
-.world-banner.fort.fort-garrison-hover {
-  cursor: pointer;
-}
-
 .formation-strip {
   pointer-events: auto;
   display: flex;
@@ -3213,19 +3207,7 @@ body {
   }
 }
 
-/* ==========================================================================
- * 营垒悬浮旗牌、登墙守垒高亮、Plus 地形营垒协同胶囊
- * ========================================================================== */
-
-.cmd-btn.garrison-cmd .cmd-icon {
-  color: #2f6b3d;
-}
-
-.cmd-btn.garrison-cmd.active {
-  border-color: #2f7d44;
-  background: rgba(82, 186, 108, 0.2);
-}
-
+/* 地形协同 */
 .wb-tag.synergy {
   background: rgba(68, 152, 92, 0.3);
   color: #c8f7d3;
@@ -3260,94 +3242,6 @@ body {
   background: rgba(186, 56, 42, 0.14);
   border: 1px solid rgba(186, 56, 42, 0.52);
   color: #8c2319;
-}
-
-.world-banner.fort {
-  min-width: 110px;
-  border-top: 2.5px solid #c89f54;
-  background: rgba(31, 26, 20, 0.86);
-}
-
-.world-banner.fort.garrisoned {
-  border-top-color: #64d682;
-}
-
-.world-banner.fort.breached {
-  border-top-color: #df5444;
-}
-
-.world-banner.fort.fort-garrison-hover,
-#hud-root.has-ming-infantry-sel .world-banner.fort:hover {
-  background: rgba(24, 62, 34, 0.94);
-  border-color: #6ee88e;
-  box-shadow: 0 0 0 1.5px rgba(110, 232, 142, 0.7), 0 0 14px rgba(72, 198, 108, 0.52);
-  z-index: 5;
-}
-
-@keyframes fortGarrisonFlash {
-  0% {
-    box-shadow: 0 0 0 2px rgba(110, 232, 142, 0.95), 0 0 18px rgba(72, 198, 108, 0.85);
-    border-color: #8ff5a8;
-    background: rgba(28, 86, 42, 0.96);
-  }
-  55% {
-    box-shadow: 0 0 0 5px rgba(110, 232, 142, 0.45), 0 0 24px rgba(72, 198, 108, 0.6);
-    border-color: #a9f9bc;
-    background: rgba(24, 70, 35, 0.94);
-  }
-  100% {
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
-    border-color: rgba(214, 186, 134, 0.68);
-  }
-}
-
-.world-banner.fort.fort-garrison-ordered {
-  animation: fortGarrisonFlash 780ms ease-out;
-  z-index: 6;
-}
-
-.wb-fort-kind {
-  display: inline-block;
-  margin-right: 4px;
-  padding: 0 3px;
-  font-size: 9px;
-  font-weight: 700;
-  color: #f6df9d;
-  background: rgba(200, 159, 84, 0.25);
-  border: 0.5px solid rgba(200, 159, 84, 0.55);
-}
-
-.wb-fort-hp-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #6cc977, #d6b65a);
-}
-
-.world-banner.fort.breached .wb-fort-hp-fill {
-  background: #d94c3d;
-}
-
-.wb-fort-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 2px;
-  font-size: 9.5px;
-  white-space: nowrap;
-}
-
-.wb-fort-gate {
-  color: #e6d8bd;
-}
-
-.world-banner.fort.breached .wb-fort-gate {
-  color: #ff9c8e;
-  font-weight: 700;
-}
-
-.wb-fort-garrison {
-  color: #9ae8ad;
-  font-weight: 700;
 }
 
 .tut-synergy-box {
@@ -3403,7 +3297,6 @@ body {
 [data-scenario="sarhu"] [data-posture],
 [data-scenario="sarhu"] [data-action="ground-fire"],
 [data-scenario="training"] [data-shape],
-[data-scenario="training"] [data-cmd="GARRISON"],
 [data-scenario="training"] [data-cmd="WITHDRAW"] { display: none; }
 [data-scenario="training"] .formation-strip { flex-wrap: wrap; }
 [data-scenario="training"] .shape-btn[aria-pressed="true"] { background: #694326; color: #fff4d8; }
@@ -3427,13 +3320,15 @@ body {
   position: fixed;
   inset: 0;
   z-index: 950;
-  background: #0a0b0e;
+  background: transparent;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   color: #f3e9d6;
   font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
 }
+
+body:has(.cutscene-overlay) #hud-root { visibility: hidden; }
 
 .cutscene-letterbox-top {
   display: flex;
@@ -3492,35 +3387,6 @@ body {
 .tactical-map-close:hover {
   background: rgba(163, 38, 32, 0.85);
   border-color: #f4d28b;
-}
-
-.cutscene-stage {
-  position: relative;
-  flex: 1;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #0d0e12;
-}
-
-.cutscene-art {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  animation: cutsceneKenBurns 16s ease-out forwards;
-}
-
-@keyframes cutsceneKenBurns {
-  0% { transform: scale(1.0); }
-  100% { transform: scale(1.07); }
-}
-
-.cutscene-vignette {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 42%, rgba(8, 9, 12, 0.72) 100%);
 }
 
 .cutscene-letterbox-bottom {

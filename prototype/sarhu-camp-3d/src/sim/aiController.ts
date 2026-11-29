@@ -544,6 +544,7 @@ export class LaterJinAIController {
     const retakes = new Map<string, CapturePointState>();
     const heldPoints = capturePoints.filter(cp => cp.owner === 'ming' &&
       (cp.id === 'cp_east_pass' || cp.id === 'cp_suzi_ford'));
+    const bridgeheadEstablished = storySchedule && heldPoints.some(cp => cp.id === 'cp_suzi_ford');
     if (heldPoints.length) {
       const available = jinActive.filter(sq => {
         const mem = this.memories.get(sq.id);
@@ -615,6 +616,9 @@ export class LaterJinAIController {
         continue;
       }
 
+      // The campaign lookout stays put until the crossing is established.
+      // Then its usual skirmish AI puts pressure on the arriving rear ranks.
+      if (bridgeheadEstablished && mem.activationTimeSec === Infinity) mem.activationTimeSec = timeSec;
       if (timeSec < mem.activationTimeSec) {
         mem.mode = 'HOLD_IN_FOREST';
         const nearestMing = this.pickNearest(jin, mingActive);

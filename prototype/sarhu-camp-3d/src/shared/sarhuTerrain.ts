@@ -345,11 +345,7 @@ export const SARHU_WORLD_CONFIG = {
     { x: 122, z: 128 },
   ] as TerrainVec2[],
 
-  palisadeArcs: [
-    { startAngle: -2.45, endAngle: -1.18, radius: 34.8 },
-    { startAngle: -0.72, endAngle: 0.34, radius: 36.0 },
-    { startAngle: 0.78, endAngle: 1.82, radius: 34.5 },
-  ],
+  palisadeArcs: [] as { startAngle: number; endAngle: number; radius: number }[],
 };
 
 /**

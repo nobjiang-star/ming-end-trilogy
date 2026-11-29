@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "scenario": "sarhu",
   "title": "1619 萨尔浒之战 · 第一关《先锋渡浑河》过场与素材清单",
   "historicalAnchor": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）· 明军西路杜松部",
@@ -12,37 +12,37 @@
   },
   "tacticalMap": {
     "id": "level1_tactical_map",
-    "file": "./cutscenes/level1_tactical_map.png",
-    "worldSizeMeters": 960,
-    "label": "第一关战役态势舆图（960×960m 坐标系）"
+    "source": "src/shared/level1Campaign.ts#LEVEL1_TACTICAL_MAP_URL",
+    "label": "河西待渡、渡河接应、东岸集结与西撤行程示意（不计比例）",
+    "display": "顶栏舆图"
   },
   "cutscenes": [
     {
       "id": "intro_crossing",
       "act": 1,
-      "title": "第一幕 · 强渡浑河",
-      "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）· 辰时",
-      "image": "./cutscenes/act1_hun_river_crossing.jpg",
+      "title": "第一幕 · 渡河接应",
+      "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）",
       "audioSlot": "cutscenes.intro_crossing.bed",
-      "historicalTag": "【史实框架 · 玩法改编】"
+      "historicalTag": "【玩法改编】",
+      "visual": "live-battlefield"
     },
     {
       "id": "act2_seize_pass",
       "act": 2,
-      "title": "第二幕 · 先锋抢关",
-      "subtitle": "渡口初定 · 东坡要隘争夺",
-      "image": "./cutscenes/act2_vanguard_seize_pass.jpg",
+      "title": "第二幕 · 东岸集结",
+      "subtitle": "浅滩已有接应 · 后队抵达西岸",
       "audioSlot": "cutscenes.act2_seize_pass.bed",
-      "historicalTag": "【玩法改编】"
+      "historicalTag": "【玩法改编】",
+      "visual": "live-battlefield"
     },
     {
       "id": "act3_jilin_beacon",
       "act": 3,
-      "title": "第三幕 · 烽火惊变",
-      "subtitle": "吉林崖急报 · 八旗六旗合围",
-      "image": "./cutscenes/act3_jilin_beacon_encirclement.jpg",
+      "title": "第三幕 · 远报西撤",
+      "subtitle": "吉林崖来报 · 河口听令",
       "audioSlot": "cutscenes.act3_jilin_beacon.bed",
-      "historicalTag": "【史实节点 · 玩法改编】"
+      "historicalTag": "【玩法改编】",
+      "visual": "live-battlefield"
     }
   ]
 }

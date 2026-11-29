@@ -29,43 +29,142 @@ async function checkContext(page) {
     return gl && !gl.isContextLost() && gl.getError() === gl.NO_ERROR;
   }), true);
 }
-async function campaign(page, width, height) {
-  await page.goto(base + '?tier=smooth');
-  await page.locator(action('start-campaign')).click();
-  const title = page.locator('.cutscene-act-title');
-  await title.filter({hasText:'强渡浑河'}).waitFor();
-  await page.keyboard.press('Space');
+// Only observe snapshots. All selection, orders, camera positioning and speed changes use the HUD.
+async function readBattle(page) {
+  return page.evaluate(() => {
+    const s = window.__SARHU_DEMO__?.getState();
+    if (!s) return null;
+    return {
+      time: Math.round(s.timeSec), act: s.campaignAct, outcome: s.outcome,
+      objectives: s.objectives, points: s.capturePoints, evacuated: s.evacuatedSoldiers,
+      evacuatedSquads: s.evacuatedSquads, strength: s.mingInitial,
+      squads: s.squads.filter(q => q.faction === 'ming' && q.isVanguardPlayer).map(q => ({
+        id: q.id, x: Math.round(q.centerX), z: Math.round(q.centerZ), command: q.command,
+        enemy: q.attackTargetSquadId,
+        selected: q.selected, alive: q.aliveCount, evacuated: q.evacuated,
+        target: [Math.round(q.targetX), Math.round(q.targetZ)],
+      })),
+    };
+  });
+}
+async function selectForce(page) {
+  await page.locator(action('select-all')).click();
+  await page.waitForFunction(() => {
+    const force = window.__SARHU_DEMO__.getState().squads.filter(q =>
+      q.faction === 'ming' && q.isVanguardPlayer && q.aliveCount && !q.evacuated);
+    return force.length > 0 && force.every(q => q.selected);
+  });
+  return (await readBattle(page)).squads.filter(q => q.selected);
+}
+async function record(page, phase) {
+  const state = await readBattle(page);
+  const {width, height} = page.viewportSize();
+  console.log(`${width}×${height} ${phase}`, JSON.stringify(state));
+  if (process.env.SARHU_SCREENSHOTS) {
+    fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
+    await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `${phase}-${width}x${height}.png`)});
+  }
+  return state;
+}
+async function closeAct(page, number) {
+  const title = page.locator('.cutscene-act-title').filter({hasText:['渡河接应','东岸集结','远报西撤'][number - 1]});
+  await title.waitFor({timeout:180000});
+  assert.equal((await readBattle(page)).act, number);
+  if (number === 1) await page.keyboard.press('Space');
   await page.keyboard.press('Escape');
   await page.locator('.cutscene-overlay').waitFor({state:'detached'});
-  const initial = await page.evaluate(() => window.__SARHU_DEMO__.getState());
-  assert.equal(initial.mingInitial, 200);
-  assert.equal(initial.jinInitial, 20);
-  assert.ok(initial.capturePoints.every(point => point.progress === 0));
-  await page.evaluate(() => window.__SARHU_DEMO__.setSimSpeed(4));
-  const marchToPoint = async id => {
-    await page.keyboard.press('Control+a');
-    await page.locator(`button[data-point="${id}"]`).click();
-    await page.waitForTimeout(1800); // let the player-facing camera pan settle
-    await page.mouse.click(width / 2, height / 2, {button:'right'});
-  };
-  await marchToPoint('cp_suzi_ford');
-  await title.filter({hasText:'先锋抢关'}).waitFor({timeout:90000});
-  const ford = await page.evaluate(() => window.__SARHU_DEMO__.getState().capturePoints.find(p => p.id === 'cp_suzi_ford'));
-  assert.equal(ford.progress, 1);
-  assert.equal(ford.owner, 'ming');
-  await page.keyboard.press('Escape');
+}
+async function groundOrder(page, id) {
+  const squads = await selectForce(page);
+  const snapshot = await readBattle(page);
+  const point = snapshot.points.find(p => p.id === id);
+  assert.ok(point, `missing ground objective ${id}`);
+  await page.locator(`button[data-point="${id}"]`).click();
+  // Let the HUD camera finish its pan, then issue the order through the terrain hit test.
+  await page.waitForTimeout(1800);
+  const canvas = page.locator('#scene-canvas');
+  const box = await canvas.boundingBox();
+  await canvas.click({button:'right', position:{x:box.width / 2, y:box.height / 2}});
+  await page.waitForFunction(ids => {
+    const force = window.__SARHU_DEMO__.getState().squads.filter(q => ids.includes(q.id));
+    return force.every(q => q.command === 'MOVE');
+  }, squads.map(q => q.id), {timeout:10000});
+  const moving = (await readBattle(page)).squads.filter(q => q.selected);
+  const mean = i => moving.reduce((sum, q) => sum + q.target[i], 0) / moving.length;
+  assert.ok(Math.hypot(mean(0) - point.x, mean(1) - point.z) < 20,
+    `HUD orders target (${mean(0)}, ${mean(1)}), expected ground at (${point.x}, ${point.z})`);
+  await page.locator('[data-cmd="CHARGE"]').click();
+  await page.waitForFunction(ids => {
+    const force = window.__SARHU_DEMO__.getState().squads.filter(q => ids.includes(q.id));
+    return force.length === ids.length && force.some(q => q.command === 'CHARGE') &&
+      force.every(q => !q.attackTargetSquadId && q.command ===
+        (['ming_archer', 'ming_matchlock', 'ming_wagon_artillery'].includes(q.unitType) ? 'MOVE' : 'CHARGE'));
+  }, squads.map(q => q.id), {timeout:10000});
+  console.log(`${page.viewportSize().width} ${point.name} 全队地面加速`, JSON.stringify((await readBattle(page)).squads));
+}
+async function countCrossing(page, initial) {
+  // Use the same riverbanks as the running checkout; apply the geometry only to observed positions.
+  const source = require('esbuild').buildSync({
+    stdin:{contents:`export { getMapRegion, isDeepWater } from './src/shared/contracts'`, resolveDir:path.resolve(__dirname, '..')},
+    bundle:true, format:'esm', platform:'node', write:false,
+  }).outputFiles[0].text;
+  const terrain = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const ids = initial.squads.map(q => q.id);
+  const deadline = Date.now() + 90000;
+  let result;
+  do {
+    const {time, soldiers} = await page.evaluate(ids => {
+      const state = window.__SARHU_DEMO__.getState();
+      return {time:state.timeSec, soldiers:state.soldiers.filter(s => ids.includes(s.squadId)).map(s => [s.x,s.z,s.alive])};
+    }, ids);
+    const east = soldiers.filter(([x,z,alive]) => alive && terrain.getMapRegion(x,z) === 'east_peninsula' && !terrain.isDeepWater(x,z)).length;
+    result = {east, expected:initial.strength, observed:soldiers.length, time:Math.round(time)};
+    if (east === initial.strength || time >= 150) break;
+    await page.waitForTimeout(750);
+  } while (Date.now() < deadline);
+  return result;
+}
+async function campaign(page) {
+  await page.goto(base + '?tier=smooth');
+  await page.locator(action('start-campaign')).click();
+  await closeAct(page, 1);
+  const initial = await record(page, 'start');
+  assert.match(initial.objectives[0].title + initial.objectives[0].detail, /接应/);
+  const speed = page.locator(action('sim-speed'));
+  for (let i = 0; i < 3 && (await speed.textContent()).trim() !== '4×'; i++) {
+    const old = await speed.textContent();
+    await speed.click();
+    await page.waitForFunction(old => document.querySelector('[data-action="sim-speed"]').textContent !== old, old);
+  }
+  assert.equal((await speed.textContent()).trim(), '4×');
+  await groundOrder(page, 'cp_suzi_ford');
+  await closeAct(page, 2);
+  const across = await record(page, 'relief');
+  assert.equal(across.objectives[0].status, 'done');
+  assert.ok(across.squads.length > initial.squads.length, 'relief should bring the rear echelon under command');
+  const crossing = await countCrossing(page, initial);
+  console.log(`${page.viewportSize().width} 先遣逐兵渡河`, JSON.stringify(crossing));
+  assert.match(across.objectives[1].title + across.objectives[1].detail, /集结/);
   await page.locator(action('tactical-map')).click();
-  await page.waitForFunction(() => document.querySelector('.tactical-map-body img')?.naturalWidth > 0);
+  const routeWidth = await page.waitForFunction(() => document.querySelector('.tactical-map-body img')?.naturalWidth);
+  console.log(`${page.viewportSize().width} 路线图 naturalWidth=${await routeWidth.jsonValue()}`);
   await page.keyboard.press('Escape');
   await page.locator('.tactical-map-overlay').waitFor({state:'detached'});
   await checkHud(page);
-  if (process.env.SARHU_SCREENSHOTS) {
-    fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
-    await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `ford-${width}x${height}.png`)});
-  }
-  await marchToPoint('cp_east_pass');
-  await title.filter({hasText:'烽火惊变'}).waitFor({timeout:240000});
-  await page.keyboard.press('Escape');
+  await groundOrder(page, 'cp_east_pass');
+  await closeAct(page, 3);
+  const rallied = await record(page, 'rally');
+  assert.equal(rallied.objectives[1].status, 'done');
+  const withdrawing = await selectForce(page);
+  await page.locator('[data-cmd="WITHDRAW"]').click();
+  await page.waitForFunction(ids => window.__SARHU_DEMO__.getState().squads
+    .filter(q => ids.includes(q.id)).every(q => q.command === 'WITHDRAW' || q.evacuated), withdrawing.map(q => q.id));
+  await page.locator('.outcome-title').waitFor({timeout:240000});
+  const finish = await record(page, 'west');
+  assert.equal(crossing.east, initial.strength, `crossing: ${JSON.stringify(crossing)}`);
+  assert.equal(finish.outcome, 'EVACUATED_PARTIAL');
+  assert.equal(finish.objectives[2].status, 'done');
+  assert.ok(finish.evacuated - rallied.evacuated >= Math.ceil(finish.strength * 0.3) && finish.evacuatedSquads > 0);
   await checkContext(page);
 }
 async function alternateEntries(page) {
@@ -85,12 +184,20 @@ async function alternateEntries(page) {
   await page.locator('#bench-overlay').filter({hasText:'[DONE]'}).waitFor();
   assert.equal(await page.locator('.cutscene-overlay').count(), 0);
   await checkContext(page);
+}
+async function training(page) {
   await page.goto(base + '?scenario=training');
   await page.waitForFunction(() => window.__SARHU_DEMO__?.getState().mingInitial === 1000);
   assert.equal(await page.locator(action('tactical-map')).isVisible(), false);
   assert.equal(await page.evaluate(() => window.__SARHU_DEMO__.getState().jinInitial), 0);
   await page.locator(action('select-all')).click();
-  for (const posture of ['march','attack','defend']) await page.locator(`[data-posture="${posture}"]`).click();
+  for (const posture of ['march','attack','defend']) {
+    await page.locator(`[data-posture="${posture}"]`).click();
+    await page.waitForFunction(expected => {
+      const selected = window.__SARHU_DEMO__.getState().squads.filter(q => q.selected);
+      return selected.length === 10 && selected.every(q => q.trainingPosture === expected && q.initialCount === 100);
+    }, posture);
+  }
   await page.locator(action('start-opposition')).click();
   await page.waitForFunction(() => window.__SARHU_DEMO__.getState().jinInitial === 1000);
   assert.equal(await page.evaluate(() => window.__SARHU_DEMO__.getState().capturePoints?.length || 0), 0);
@@ -98,18 +205,30 @@ async function alternateEntries(page) {
 }
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:process.platform === 'darwin' ? ['--use-angle=metal'] : []});
+  const failures = [];
+  console.log(`Chromium ${browser.version()} · ${base}`);
   try {
-    for (const [width, height] of [[1440,900],[1280,720]]) {
-      const page = await browser.newPage({viewport:{width,height}});
-      const errors = [];
-      page.on('pageerror', e => errors.push(e.message));
-      page.on('console', m => { if (m.type() === 'error' || /webgl.*(?:error|invalid)|shader.*error/i.test(m.text())) errors.push(m.text()); });
-      try {
-        await campaign(page, width, height);
-        await alternateEntries(page);
-        assert.deepEqual(errors, []);
-        console.log(`${width}×${height} · 三幕、舆图、HUD、WebGL2、跳过过场、定镜与演武通过`);
-      } catch (e) { console.error(errors); throw e; } finally { await page.close(); }
+    for (const check of [campaign, training, alternateEntries]) {
+      for (const [width, height] of [[1440,900],[1280,720]]) {
+        const page = await browser.newPage({viewport:{width,height}});
+        const errors = [];
+        const label = `${width}×${height} ${check.name}`;
+        page.on('pageerror', e => errors.push(e.message));
+        page.on('console', m => { if (m.type() === 'error' || /webgl.*(?:error|invalid)|shader.*error/i.test(m.text())) errors.push(m.text()); });
+        try {
+          await check(page);
+          assert.deepEqual(errors, []);
+          console.log(`PASS ${label}`);
+        } catch (e) {
+          failures.push(label);
+          console.error(`FAIL ${label}`, e.message, errors, JSON.stringify(await readBattle(page).catch(() => null)));
+          if (process.env.SARHU_SCREENSHOTS) {
+            fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
+            await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `failed-${check.name}-${width}.png`)}).catch(() => {});
+          }
+        } finally { await page.close(); }
+      }
     }
+    assert.deepEqual(failures, []);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

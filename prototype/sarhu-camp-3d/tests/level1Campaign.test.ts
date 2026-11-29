@@ -59,32 +59,116 @@ test('ADR-054: Level 1 capture points initialize cleanly in sarhu and stay isola
   assert.equal(t0.capturePoints?.length ?? 0, 0);
 });
 
-test('ADR-054: Moving Ming vanguard into Suzi Ford Redoubt captures cp_suzi_ford and triggers act2_seize_pass cutscene', () => {
-  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
-  sim.setPaused(false);
-
-  const ford = LEVEL1_CAPTURE_POINTS[0];
-  sim.selectSquads(['ming-shield-1', 'ming-spear-1', 'ming-arch-1'], false);
-  sim.issueMove(ford.x, ford.z);
-
-  let sawAct2Event = false;
-  let captured = false;
-
-  for (let i = 0; i < 3000; i++) {
-    const state = sim.step(0.05);
-    if (state.events.some((e) => e.type === 'story_cutscene' && e.cutsceneId === 'act2_seize_pass')) {
-      sawAct2Event = true;
+test('three field orders finish by actual movement, rear echelon assembly and a westward withdrawal', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  const scenes: string[] = [];
+  const advance = (until: () => boolean, seconds: number) => {
+    for (let i = 0; i < seconds * 20 && !until(); i++) {
+      for (const event of sim.stepOnly(.05)) if (event.cutsceneId) scenes.push(event.cutsceneId);
     }
-    const cp = state.capturePoints?.find((c) => c.id === 'cp_suzi_ford');
-    if (cp && cp.owner === 'ming' && cp.progress >= 1) {
-      captured = true;
-      break;
-    }
+    assert.ok(until(), JSON.stringify(sim.getState().objectives));
+  };
+  for (const [i, point] of LEVEL1_CAPTURE_POINTS.entries()) {
+    assert.equal(point.fortId, '');
+    sim.selectAllMingSquads();
+    sim.issueMove(point.x, point.z);
+    advance(() => sim['campaignAct'] === i + 2, 240);
+    assert.equal(sim.getState().objectives[i].status, 'done');
+    assert.equal(sim.getState().mingInitial, 320);
   }
+  assert.deepEqual(scenes, ['act2_seize_pass', 'act3_jilin_beacon']);
+  assert.equal(sim.getState().reports.filter(r => r.theater === 'distant-jilin').length, 1);
+  sim.selectAllMingSquads();
+  sim.issueCommand('WITHDRAW');
+  advance(() => sim['outcome'] !== 'ONGOING', 650);
+  const end = sim.getState();
+  assert.equal(end.outcome, 'EVACUATED_PARTIAL');
+  assert.ok(end.evacuatedSoldiers >= 96);
+  assert.deepEqual(end.objectives.map(o => o.status), ['done', 'done', 'done']);
+  sim.reset(.5, 'sarhu');
+  assert.equal(sim.getState().mingInitial, 200);
+  assert.equal(sim.getState().campaignAct, 1);
+  assert.equal(sim['arrivedOnEastBank'].size, 0);
+  assert.equal(sim['returnedAfterReport'], 0);
+});
 
-  assert.equal(captured, true, 'Ming vanguard should capture cp_suzi_ford within 150s');
-  assert.equal(sawAct2Event, true, 'Capturing cp_suzi_ford should emit act2_seize_pass story_cutscene event');
-  assert.ok((sim.getState().campaignAct ?? 1) >= 2);
+test('field orders require sustained strength and rear arrivals under local enemy pressure', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  const [ford, rally] = sim['capturePoints'];
+  const place = (id: string, n: number, point = ford) => {
+    sim['squadMap'].get(id)!.members.forEach((s, i) => {
+      s.x = i < n ? point.x : -300;
+      s.z = point.z;
+    });
+  };
+  const tick = (seconds: number) => {
+    for (let i = 0; i < seconds * 20; i++) sim['updateLevel1CapturePoints'](.05);
+  };
+  place('ming-shield-1', 8);
+  tick(25);
+  assert.equal(ford.progress, 0);
+  place('ming-shield-1', 60);
+  tick(5);
+  assert.ok(ford.progress > .5);
+  place('ming-shield-1', 59);
+  tick(1);
+  assert.equal(ford.progress, 0);
+  place('ming-shield-1', 60);
+  tick(8.1);
+  assert.equal(sim['campaignAct'], 2);
+  place('ming-shield-1', 80, rally);
+  place('ming-spear-1', 30, rally);
+  place('ming-fire-1', 23, rally);
+  tick(15);
+  assert.equal(rally.progress, 0);
+  place('ming-spear-1', 0, rally);
+  place('ming-shield-1', 72, rally);
+  place('ming-fire-1', 24, rally);
+  const lookout = sim['squads'].find(s => s.faction === 'laterjin')!;
+  place(lookout.id, 20, rally);
+  // Simulate enemy reinforcements without starting the field/navigation loop.
+  sim['jilinReinforcementTriggered'] = true;
+  sim['updateAI'](.05);
+  place('jin-heavy-3', 29, rally);
+  tick(13);
+  assert.equal(rally.contested, true);
+  assert.equal(rally.progress, 0, '96:49 is insufficient');
+  place('jin-heavy-3', 28, rally);
+  tick(12.1);
+  assert.equal(sim['campaignAct'], 3, '96:48 is sufficient');
+  assert.equal(sim.getState().mingInitial, 320);
+});
+
+test('early R physically saves troops but cannot complete the three-act orders', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  sim.selectAllMingSquads();
+  sim.issueCommand('WITHDRAW');
+  for (let i = 0; i < 6000 && sim['outcome'] === 'ONGOING'; i++) sim.stepOnly(.05);
+  const end = sim.getState();
+  assert.equal(end.outcome, 'EVACUATED_PARTIAL');
+  assert.equal(end.campaignAct, 1);
+  assert.ok(end.evacuatedSoldiers >= 60);
+  assert.ok(end.objectives.every(o => o.status === 'failed'));
+});
+
+test('wiping out the last enemy wave or evacuating soldiers who never crossed cannot satisfy the westward order', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  sim['campaignAct'] = 3;
+  sim['waveIndex'] = 4;
+  for (const sq of sim['squads']) if (sq.faction === 'laterjin') sq.aliveCount = 0;
+  sim['evaluateOutcome']();
+  assert.equal(sim['outcome'], 'ONGOING');
+  sim.selectAllMingSquads();
+  sim.issueCommand('WITHDRAW');
+  for (let i = 0; i < 6000 && sim['outcome'] === 'ONGOING'; i++) sim.stepOnly(.05);
+  assert.equal(sim['outcome'], 'EVACUATED_PARTIAL');
+  assert.equal(sim['returnedAfterReport'], 0);
+  assert.equal(sim.getState().objectives[2].status, 'failed');
+
+  sim.reset(.5, 'sarhu');
+  for (const sq of sim['squads']) if (sq.isVanguardPlayer) sq.aliveCount = 0;
+  sim['evaluateOutcome']();
+  assert.equal(sim['outcome'], 'OVERRUN');
 });
 
 test('All campaign endings retain the historical outcome, including a local breakthrough or withdrawal', () => {
