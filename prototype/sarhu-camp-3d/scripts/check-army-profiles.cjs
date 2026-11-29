@@ -167,7 +167,11 @@ async function probe(page) {
     }
     check(event('matchlock_volley', ground.x, ground.z) === 36, 'Campaign smoke exceeded or underused salvo budget');
     for (let i = 0; i < 22; i++) tick();
-    check(smoke.instanceCount === 12, 'Expected only drifting smoke after the jets dissipate');
+    check(smoke.instanceCount === 36, 'Smoke wall disappeared before four seconds');
+    for (let i = 0; i < 28; i++) tick();
+    check(smoke.instanceCount <= 12 && smoke.instanceCount > 0, 'Expected drifting smoke at five seconds');
+    for (let i = 0; i < 12; i++) tick();
+    check(smoke.instanceCount === 0, 'Smoke wall survived beyond six seconds');
     const dryDust = event('cavalry_charge', ground.x, ground.z);
     check(dryDust === 6, 'Missing dry hoof trail');
     const trail = smoke.getAttribute('aPosScale');

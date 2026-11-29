@@ -1,0 +1,977 @@
+{
+  "samples": [
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "opening",
+      "gpu": "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)",
+      "frames": 362,
+      "seconds": 6.019125,
+      "fps": 60.14163188171038,
+      "p95ms": 16.670000000000073,
+      "buffer": [
+        1080,
+        675
+      ],
+      "drawCalls": 47,
+      "triangles": 538596,
+      "lod0": 400,
+      "lod1": 245,
+      "lod2": 0,
+      "culled": 15,
+      "dpr": 0.75,
+      "simHz": 20,
+      "simMode": "worker"
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "east-slope-approach",
+      "gpu": "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)",
+      "frames": 362,
+      "seconds": 6.018559999987483,
+      "fps": 60.14727775427226,
+      "p95ms": 16.67000000000553,
+      "buffer": [
+        1080,
+        675
+      ],
+      "drawCalls": 44,
+      "triangles": 404838,
+      "lod0": 160,
+      "lod1": 367,
+      "lod2": 0,
+      "culled": 1153,
+      "dpr": 0.75,
+      "simHz": 20,
+      "simMode": "worker"
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "withdrawal-under-pressure",
+      "gpu": "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)",
+      "frames": 361,
+      "seconds": 6.012040000006556,
+      "fps": 60.04617401075281,
+      "p95ms": 16.669999999998254,
+      "buffer": [
+        1080,
+        675
+      ],
+      "drawCalls": 47,
+      "triangles": 718744,
+      "lod0": 603,
+      "lod1": 280,
+      "lod2": 0,
+      "culled": 1537,
+      "dpr": 0.75,
+      "simHz": 20,
+      "simMode": "worker"
+    }
+  ],
+  "checks": [
+    {
+      "label": "1440×900 campaign",
+      "passed": false,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ [\n+   'The AudioContext encountered an error from the audio device or the WebAudio renderer.',\n+   'The AudioContext encountered an error from the audio device or the WebAudio renderer.',\n+   'The AudioContext encountered an error from the audio device or the WebAudio renderer.',\n+   'The AudioContext encountered an error from the audio device or the WebAudio renderer.'\n+ ]\n- []\n",
+      "errors": [
+        "The AudioContext encountered an error from the audio device or the WebAudio renderer.",
+        "The AudioContext encountered an error from the audio device or the WebAudio renderer.",
+        "The AudioContext encountered an error from the audio device or the WebAudio renderer.",
+        "The AudioContext encountered an error from the audio device or the WebAudio renderer."
+      ]
+    },
+    {
+      "label": "1440×900 training",
+      "passed": true
+    },
+    {
+      "label": "1440×900 alternateEntries",
+      "passed": true
+    }
+  ],
+  "stages": [
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "02-west-bank",
+      "state": {
+        "time": 0,
+        "act": 1,
+        "outcome": "ONGOING",
+        "objectives": [
+          {
+            "id": "obj-1",
+            "title": "渡河接应",
+            "detail": "先遣60人登上东岸，击溃或歼灭至少143名守军",
+            "status": "active",
+            "progressText": "到岸0/60 · 滩头守哨0人"
+          },
+          {
+            "id": "obj-2",
+            "title": "东岸集结",
+            "detail": "后队从河西开拔，至少40名后队与先遣合计100人到达东坡，累计歼敌300",
+            "status": "active",
+            "progressText": "待渡河接应"
+          },
+          {
+            "id": "obj-3",
+            "title": "远报西撤或留阵破围",
+            "detail": "远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。",
+            "status": "active",
+            "progressText": "待吉林崖远报"
+          }
+        ],
+        "points": [
+          {
+            "id": "cp_suzi_ford",
+            "fortId": "",
+            "name": "渡河接应",
+            "shortLabel": "① 渡河接应",
+            "x": -108,
+            "z": 18,
+            "radius": 36,
+            "owner": "neutral",
+            "progress": 0,
+            "contested": false
+          },
+          {
+            "id": "cp_east_pass",
+            "fortId": "",
+            "name": "东岸集结",
+            "shortLabel": "② 东岸集结",
+            "x": -34,
+            "z": 36,
+            "radius": 42,
+            "owner": "neutral",
+            "progress": 0,
+            "contested": false
+          }
+        ],
+        "evacuated": 0,
+        "evacuatedSquads": 0,
+        "strength": 400,
+        "jin": 260,
+        "jinAlive": 260,
+        "jinKills": 0,
+        "wave": 1,
+        "squads": [
+          {
+            "id": "ming-shield-1",
+            "x": -206,
+            "z": 21,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 100,
+            "evacuated": false,
+            "target": [
+              -207,
+              21
+            ]
+          },
+          {
+            "id": "ming-spear-1",
+            "x": -226,
+            "z": 26,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 120,
+            "selected": true,
+            "alive": 120,
+            "evacuated": false,
+            "target": [
+              -226,
+              26
+            ]
+          },
+          {
+            "id": "ming-arch-1",
+            "x": -242,
+            "z": 33,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 80,
+            "selected": false,
+            "alive": 80,
+            "evacuated": false,
+            "target": [
+              -242,
+              33
+            ]
+          },
+          {
+            "id": "ming-cav-front",
+            "x": -218,
+            "z": 0,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 100,
+            "selected": false,
+            "alive": 100,
+            "evacuated": false,
+            "target": [
+              -219,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "03-beachhead-and-reserves",
+      "state": {
+        "time": 118,
+        "act": 2,
+        "outcome": "ONGOING",
+        "objectives": [
+          {
+            "id": "obj-1",
+            "title": "渡河接应",
+            "detail": "先遣60人登上东岸，击溃或歼灭至少143名守军",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-2",
+            "title": "东岸集结",
+            "detail": "后队从河西开拔，至少40名后队与先遣合计100人到达东坡，累计歼敌300",
+            "status": "active",
+            "progressText": "到坡0/100 · 后队0/40"
+          },
+          {
+            "id": "obj-3",
+            "title": "远报西撤或留阵破围",
+            "detail": "远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。",
+            "status": "active",
+            "progressText": "待吉林崖远报"
+          }
+        ],
+        "points": [
+          {
+            "id": "cp_suzi_ford",
+            "fortId": "",
+            "name": "渡河接应",
+            "shortLabel": "① 渡河接应",
+            "x": -108,
+            "z": 18,
+            "radius": 36,
+            "owner": "ming",
+            "progress": 1,
+            "contested": true
+          },
+          {
+            "id": "cp_east_pass",
+            "fortId": "",
+            "name": "东岸集结",
+            "shortLabel": "② 东岸集结",
+            "x": -34,
+            "z": 36,
+            "radius": 42,
+            "owner": "neutral",
+            "progress": 0,
+            "contested": false
+          }
+        ],
+        "evacuated": 0,
+        "evacuatedSquads": 0,
+        "strength": 1000,
+        "jin": 680,
+        "jinAlive": 615,
+        "jinKills": 65,
+        "wave": 2,
+        "squads": [
+          {
+            "id": "ming-shield-1",
+            "x": -126,
+            "z": 20,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 98,
+            "evacuated": false,
+            "target": [
+              -108,
+              18
+            ]
+          },
+          {
+            "id": "ming-spear-1",
+            "x": -121,
+            "z": 15,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 120,
+            "selected": true,
+            "alive": 120,
+            "evacuated": false,
+            "target": [
+              -121,
+              16
+            ]
+          },
+          {
+            "id": "ming-arch-1",
+            "x": -132,
+            "z": 18,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 80,
+            "selected": true,
+            "alive": 80,
+            "evacuated": false,
+            "target": [
+              -132,
+              18
+            ]
+          },
+          {
+            "id": "ming-cav-front",
+            "x": -149,
+            "z": -20,
+            "command": "STOP",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 96,
+            "evacuated": false,
+            "target": [
+              -149,
+              -21
+            ]
+          },
+          {
+            "id": "ming-fire-1",
+            "x": -203,
+            "z": 34,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 200,
+            "selected": false,
+            "alive": 200,
+            "evacuated": false,
+            "target": [
+              -204,
+              34
+            ]
+          },
+          {
+            "id": "ming-cav-1",
+            "x": -221,
+            "z": 45,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 100,
+            "selected": false,
+            "alive": 100,
+            "evacuated": false,
+            "target": [
+              -222,
+              45
+            ]
+          },
+          {
+            "id": "ming-spear-2",
+            "x": -230,
+            "z": 19,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 150,
+            "selected": false,
+            "alive": 150,
+            "evacuated": false,
+            "target": [
+              -230,
+              19
+            ]
+          },
+          {
+            "id": "ming-shield-2",
+            "x": -246,
+            "z": 44,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 150,
+            "selected": false,
+            "alive": 150,
+            "evacuated": false,
+            "target": [
+              -246,
+              44
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "east-battle",
+      "state": {
+        "time": 194,
+        "act": 2,
+        "outcome": "ONGOING",
+        "objectives": [
+          {
+            "id": "obj-1",
+            "title": "渡河接应",
+            "detail": "先遣60人登上东岸，击溃或歼灭至少143名守军",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-2",
+            "title": "东岸集结",
+            "detail": "后队从河西开拔，至少40名后队与先遣合计100人到达东坡，累计歼敌300",
+            "status": "active",
+            "progressText": "到坡81/100 · 后队1/40"
+          },
+          {
+            "id": "obj-3",
+            "title": "远报西撤或留阵破围",
+            "detail": "远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。",
+            "status": "active",
+            "progressText": "待吉林崖远报"
+          }
+        ],
+        "points": [
+          {
+            "id": "cp_suzi_ford",
+            "fortId": "",
+            "name": "渡河接应",
+            "shortLabel": "① 渡河接应",
+            "x": -108,
+            "z": 18,
+            "radius": 36,
+            "owner": "ming",
+            "progress": 1,
+            "contested": true
+          },
+          {
+            "id": "cp_east_pass",
+            "fortId": "",
+            "name": "东岸集结",
+            "shortLabel": "② 东岸集结",
+            "x": -34,
+            "z": 36,
+            "radius": 42,
+            "owner": "neutral",
+            "progress": 0.025,
+            "contested": false
+          }
+        ],
+        "evacuated": 0,
+        "evacuatedSquads": 0,
+        "strength": 1000,
+        "jin": 680,
+        "jinAlive": 530,
+        "jinKills": 150,
+        "wave": 2,
+        "squads": [
+          {
+            "id": "ming-shield-1",
+            "x": -132,
+            "z": 21,
+            "command": "STOP",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 98,
+            "evacuated": false,
+            "target": [
+              -131,
+              21
+            ]
+          },
+          {
+            "id": "ming-spear-1",
+            "x": -91,
+            "z": 23,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 120,
+            "selected": true,
+            "alive": 114,
+            "evacuated": false,
+            "target": [
+              -44,
+              20
+            ]
+          },
+          {
+            "id": "ming-arch-1",
+            "x": -68,
+            "z": 28,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 80,
+            "selected": true,
+            "alive": 74,
+            "evacuated": false,
+            "target": [
+              -71,
+              33
+            ]
+          },
+          {
+            "id": "ming-cav-front",
+            "x": -53,
+            "z": -15,
+            "command": "HOLD_FORMATION",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 92,
+            "evacuated": false,
+            "target": [
+              -53,
+              -15
+            ]
+          },
+          {
+            "id": "ming-fire-1",
+            "x": -145,
+            "z": 17,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 200,
+            "selected": true,
+            "alive": 200,
+            "evacuated": false,
+            "target": [
+              -59,
+              34
+            ]
+          },
+          {
+            "id": "ming-cav-1",
+            "x": -92,
+            "z": 76,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 100,
+            "evacuated": false,
+            "target": [
+              -59,
+              83
+            ]
+          },
+          {
+            "id": "ming-spear-2",
+            "x": -152,
+            "z": 17,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 150,
+            "selected": true,
+            "alive": 150,
+            "evacuated": false,
+            "target": [
+              -47,
+              50
+            ]
+          },
+          {
+            "id": "ming-shield-2",
+            "x": -159,
+            "z": 17,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 150,
+            "selected": true,
+            "alive": 150,
+            "evacuated": false,
+            "target": [
+              -34,
+              36
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "05-east-slope",
+      "state": {
+        "time": 303,
+        "act": 3,
+        "outcome": "ONGOING",
+        "objectives": [
+          {
+            "id": "obj-1",
+            "title": "渡河接应",
+            "detail": "先遣60人登上东岸，击溃或歼灭至少143名守军",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-2",
+            "title": "东岸集结",
+            "detail": "后队从河西开拔，至少40名后队与先遣合计100人到达东坡，累计歼敌300",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-3",
+            "title": "远报西撤或留阵破围",
+            "detail": "远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。",
+            "status": "active",
+            "progressText": "远报后撤出 0/300人 · 敌援2/3波"
+          }
+        ],
+        "points": [
+          {
+            "id": "cp_suzi_ford",
+            "fortId": "",
+            "name": "渡河接应",
+            "shortLabel": "① 渡河接应",
+            "x": -108,
+            "z": 18,
+            "radius": 36,
+            "owner": "ming",
+            "progress": 1,
+            "contested": true
+          },
+          {
+            "id": "cp_east_pass",
+            "fortId": "",
+            "name": "东岸集结",
+            "shortLabel": "② 东岸集结",
+            "x": -34,
+            "z": 36,
+            "radius": 42,
+            "owner": "ming",
+            "progress": 1,
+            "contested": false
+          }
+        ],
+        "evacuated": 0,
+        "evacuatedSquads": 0,
+        "strength": 1000,
+        "jin": 900,
+        "jinAlive": 599,
+        "jinKills": 301,
+        "wave": 3,
+        "squads": [
+          {
+            "id": "ming-shield-1",
+            "x": -132,
+            "z": 21,
+            "command": "STOP",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 98,
+            "evacuated": false,
+            "target": [
+              -131,
+              21
+            ]
+          },
+          {
+            "id": "ming-spear-1",
+            "x": -133,
+            "z": 16,
+            "command": "STOP",
+            "enemy": null,
+            "initial": 120,
+            "selected": true,
+            "alive": 72,
+            "evacuated": false,
+            "target": [
+              -135,
+              16
+            ]
+          },
+          {
+            "id": "ming-arch-1",
+            "x": -118,
+            "z": 33,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 80,
+            "selected": false,
+            "alive": 0,
+            "evacuated": false,
+            "target": [
+              -71,
+              33
+            ]
+          },
+          {
+            "id": "ming-cav-front",
+            "x": -135,
+            "z": -7,
+            "command": "STOP",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 67,
+            "evacuated": false,
+            "target": [
+              -139,
+              -4
+            ]
+          },
+          {
+            "id": "ming-fire-1",
+            "x": -63,
+            "z": 33,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 200,
+            "selected": true,
+            "alive": 178,
+            "evacuated": false,
+            "target": [
+              -59,
+              34
+            ]
+          },
+          {
+            "id": "ming-cav-1",
+            "x": -63,
+            "z": 154,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 100,
+            "selected": true,
+            "alive": 83,
+            "evacuated": false,
+            "target": [
+              -62,
+              82
+            ]
+          },
+          {
+            "id": "ming-spear-2",
+            "x": -69,
+            "z": 41,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 150,
+            "selected": true,
+            "alive": 141,
+            "evacuated": false,
+            "target": [
+              -47,
+              50
+            ]
+          },
+          {
+            "id": "ming-shield-2",
+            "x": -46,
+            "z": 34,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 150,
+            "selected": true,
+            "alive": 150,
+            "evacuated": false,
+            "target": [
+              -34,
+              36
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "phase": "06-withdrawal",
+      "state": {
+        "time": 1112,
+        "act": 3,
+        "outcome": "EVACUATED_PARTIAL",
+        "objectives": [
+          {
+            "id": "obj-1",
+            "title": "渡河接应",
+            "detail": "先遣60人登上东岸，击溃或歼灭至少143名守军",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-2",
+            "title": "东岸集结",
+            "detail": "后队从河西开拔，至少40名后队与先遣合计100人到达东坡，累计歼敌300",
+            "status": "done",
+            "progressText": "已完成"
+          },
+          {
+            "id": "obj-3",
+            "title": "远报西撤或留阵破围",
+            "detail": "远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。",
+            "status": "done",
+            "progressText": "远报后撤出 335/300人 · 敌援3/3波"
+          }
+        ],
+        "points": [
+          {
+            "id": "cp_suzi_ford",
+            "fortId": "",
+            "name": "渡河接应",
+            "shortLabel": "① 渡河接应",
+            "x": -108,
+            "z": 18,
+            "radius": 36,
+            "owner": "ming",
+            "progress": 1,
+            "contested": true
+          },
+          {
+            "id": "cp_east_pass",
+            "fortId": "",
+            "name": "东岸集结",
+            "shortLabel": "② 东岸集结",
+            "x": -34,
+            "z": 36,
+            "radius": 42,
+            "owner": "ming",
+            "progress": 1,
+            "contested": false
+          }
+        ],
+        "evacuated": 335,
+        "evacuatedSquads": 7,
+        "strength": 1000,
+        "jin": 1420,
+        "jinAlive": 1102,
+        "jinKills": 318,
+        "wave": 4,
+        "squads": [
+          {
+            "id": "ming-shield-1",
+            "x": -385,
+            "z": 95,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 100,
+            "selected": false,
+            "alive": 98,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-spear-1",
+            "x": -394,
+            "z": 101,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 120,
+            "selected": false,
+            "alive": 72,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-arch-1",
+            "x": -118,
+            "z": 33,
+            "command": "MOVE",
+            "enemy": null,
+            "initial": 80,
+            "selected": false,
+            "alive": 0,
+            "evacuated": false,
+            "target": [
+              -71,
+              33
+            ]
+          },
+          {
+            "id": "ming-cav-front",
+            "x": -396,
+            "z": 102,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 100,
+            "selected": false,
+            "alive": 67,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-fire-1",
+            "x": -381,
+            "z": 89,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 200,
+            "selected": false,
+            "alive": 3,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-cav-1",
+            "x": -422,
+            "z": 79,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 100,
+            "selected": false,
+            "alive": 1,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-spear-2",
+            "x": -394,
+            "z": 100,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 150,
+            "selected": false,
+            "alive": 44,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          },
+          {
+            "id": "ming-shield-2",
+            "x": -398,
+            "z": 100,
+            "command": "WITHDRAW",
+            "enemy": null,
+            "initial": 150,
+            "selected": false,
+            "alive": 50,
+            "evacuated": true,
+            "target": [
+              -396,
+              102
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "chrome": "158.0.8127.88"
+}

@@ -1,0 +1,15 @@
+{
+  "samples": [],
+  "checks": [
+    {
+      "label": "1280×720 training",
+      "passed": true
+    },
+    {
+      "label": "1280×720 alternateEntries",
+      "passed": true
+    }
+  ],
+  "stages": [],
+  "chrome": "158.0.8127.88"
+}

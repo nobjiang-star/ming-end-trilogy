@@ -1,0 +1,41 @@
+{
+  "benchmark": "step()+getState vs stepOnly()+packRenderBuffer",
+  "results": [
+    {
+      "scaleRatio": 0.5,
+      "steps": 300,
+      "soldiers": 1041,
+      "v2PackedCount": 1041,
+      "v1TotalMs": 704.95,
+      "v1PerStepMs": 2.35,
+      "v2TotalMs": 467.36,
+      "v2PerStepMs": 1.558,
+      "speedupPct": 33.7,
+      "jinKillsV2": 0
+    },
+    {
+      "scaleRatio": 1,
+      "steps": 300,
+      "soldiers": 2080,
+      "v2PackedCount": 2080,
+      "v1TotalMs": 1167.75,
+      "v1PerStepMs": 3.893,
+      "v2TotalMs": 949.77,
+      "v2PerStepMs": 3.166,
+      "speedupPct": 18.7,
+      "jinKillsV2": 0
+    },
+    {
+      "scaleRatio": 3,
+      "steps": 200,
+      "soldiers": 7000,
+      "v2PackedCount": 7000,
+      "v1TotalMs": 2245.35,
+      "v1PerStepMs": 11.227,
+      "v2TotalMs": 2020.68,
+      "v2PerStepMs": 10.103,
+      "speedupPct": 10,
+      "jinKillsV2": 0
+    }
+  ]
+}

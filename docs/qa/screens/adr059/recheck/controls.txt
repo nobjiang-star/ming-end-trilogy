@@ -1,0 +1,1 @@
+Campaign deployment preview, cancel/release, slow speed, groups 1–5, and training isolation passed.

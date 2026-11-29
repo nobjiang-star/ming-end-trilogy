@@ -308,7 +308,7 @@ async function training(page) {
   await checkContext(page);
 }
 (async () => {
-  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--mute-audio', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])]});
+  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:process.platform === 'darwin' ? ['--use-angle=metal'] : []});
   const failures = [];
   console.log(`Chromium ${browser.version()} · ${base}`);
   evidence.chrome = browser.version();
