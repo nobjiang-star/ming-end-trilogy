@@ -51,6 +51,8 @@ export function createDistantCampaignSmoke() {
       float radius = .08 + p.y * .36;
       float edge = abs(p.x - .5 + (curl - .5) * .20);
       float body = 1. - smoothstep(radius * .15, radius, edge);
+      float glow = (1. - smoothstep(.02,.21,p.y)) * (.55 + .45 * curl);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.85,.24,.045),glow);
       diffuseColor.a *= body * smoothstep(0., .08, p.y) * (1. - smoothstep(.40, 1., p.y)) * (.24 + .54 * curl);
     `);
   };
@@ -61,7 +63,7 @@ export function createDistantCampaignSmoke() {
   mesh.userData.excludeFromAO = true;
   mesh.visible = false;
   return { mesh, update(timeSec: number, act: number) {
-    mesh.visible = act === 3;
+    mesh.visible = act >= 1;
     clock.value = timeSec;
   } };
 }

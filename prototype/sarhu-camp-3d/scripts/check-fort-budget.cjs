@@ -63,8 +63,15 @@ async function measure(page) {
       ...point, owner: i === 0 ? 'neutral' : 'ming', progress: i === 0 ? 0.4 : 1, contested: i === 0,
     }));
     const landing = world.getObjectByName('west_bank_ford_landing');
-    if (!landing?.isInstancedMesh || landing.count !== 32) throw new Error('Missing timber landing');
-    const fortCalls = renderStage('empty fort layer');
+    if (!landing?.isInstancedMesh || landing.count !== 38) throw new Error('Missing timber landing');
+    const fieldworks = world.getObjectByName('open-fieldworks-wagons-ford-slope');
+    if (!fieldworks?.isMesh) throw new Error('Missing open fieldworks');
+    const parents = [fieldworks.parent, landing.parent];
+    scene.attach(fieldworks);
+    scene.attach(landing);
+    const fortCalls = renderStage('wagons, stakes, breastworks, tower and timber landing');
+    parents[0].attach(fieldworks);
+    parents[1].attach(landing);
     const landmarks = world.getObjectByName('campaign_landmarks');
     if (!landmarks) throw new Error('Missing ground markers');
     const retired = ['camps_palisades_and_forts', 'jilin_unfinished_stonework', 'act3_jilin_beacon', 'camp_standards', 'fords_and_night_torches'];
@@ -92,6 +99,7 @@ async function measure(page) {
     const boundaryFlags = world.getObjectsByProperty('name', 'muster_boundary_flag').length;
     if (world.getObjectByName('campaign_landmarks')) throw new Error('Campaign markers leaked into training');
     if (world.getObjectByName('west_bank_ford_landing')) throw new Error('Ford landing leaked into training');
+    if (world.getObjectByName('open-fieldworks-wagons-ford-slope')) throw new Error('Fieldworks leaked into training');
     training.dispose();
     const vfx = new BattleVfxManager(world);
     for (const scenario of ['sarhu', 'training']) {
@@ -126,9 +134,9 @@ async function measure(page) {
     });
     const result = await measure(page);
     assert.deepEqual(errors, [], 'Browser or shader errors: ' + errors.join('\n'));
-    assert.deepEqual(result, { sites: 0, fortCalls: 0, markCalls: 1,
+    assert.deepEqual(result, { sites: 0, fortCalls: 2, markCalls: 1,
       names: ['cp_suzi_ford', 'cp_east_pass'], boundaryFlags: 2 });
-    console.log('WebGL2 passed: zero fort draws and pick targets, one active ground-marker draw, two training flags.');
+    console.log(JSON.stringify(result, null, 2));
   } finally {
     await browser.close();
   }

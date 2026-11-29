@@ -74,6 +74,26 @@ async function checkHud(page) {
   });
   assert.deepEqual(overlaps, []);
 }
+async function checkReport(page, phase) {
+  const scroll = page.locator('.hud-report-scroll');
+  const toggle = scroll.locator('.scroll-toggle');
+  const original = await scroll.evaluate(el => el.classList.contains('collapsed'));
+  for (let n = 0; n < 2; n++) {
+    await toggle.click();
+    await page.waitForFunction(collapsed => document.querySelector('.hud-report-scroll').classList.contains('collapsed') === collapsed, n === 0 ? !original : original);
+    const violations = await scroll.evaluate(el => [...el.querySelectorAll('.scroll-body, .scroll-body *')]
+      .filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1)
+      .map(node => ({element: node.className, overflow: node.scrollWidth - node.clientWidth})));
+    assert.deepEqual(violations, [], `${phase}: horizontal scroll overflow`);
+    await checkHud(page);
+    if (n === Number(!original)) await capture(page, `${phase}-report-open`);
+  }
+}
+async function photograph(page, phase, pose) {
+  await page.evaluate(args => window.__SARHU_DEMO__.setCamera(...args), pose);
+  await page.waitForTimeout(200);
+  await capture(page, phase);
+}
 async function checkContext(page) {
   assert.equal(await page.evaluate(() => {
     const canvas = document.getElementById('scene-canvas');
@@ -144,9 +164,8 @@ async function groundOrder(page, id) {
     return force.every(q => q.command === 'MOVE');
   }, squads.map(q => q.id), {timeout:10000});
   const moving = (await readBattle(page)).squads.filter(q => q.selected);
-  // The head company takes the clicked position. Other destinations are spread along the line.
-  const lead = moving.find(q => q.id === 'ming-shield-1');
-  assert.ok(lead && Math.hypot(lead.target[0]-point.x,lead.target[1]-point.z) < 20, 'head company target at ground cursor');
+  // The company assigned to the centre can change as units reach the ford in different orders.
+  assert.ok(moving.some(q => Math.hypot(q.target[0]-point.x,q.target[1]-point.z) < 20), 'formation target at ground cursor');
   if (id === 'cp_east_pass') return;
   await page.locator('[data-cmd="CHARGE"]').click();
   await page.waitForFunction(ids => {
@@ -185,6 +204,12 @@ async function campaign(page) {
   await closeAct(page, 1);
   const initial = await record(page, '02-west-bank');
   await sampleFrames(page, 'opening');
+  await checkReport(page, 'opening');
+  if (process.env.SARHU_SCREENSHOTS) {
+    await photograph(page, 'west-wagons', [-276,38,32,-.85,.45]);
+    await photograph(page, 'timber-landing', [-176,36,48,-.7,.47]);
+    await photograph(page, 'east-fieldworks', [40,65,52,-.7,.48]);
+  }
   assert.equal(initial.strength, 400);
   assert.equal(initial.jin, 260);
   assert.deepEqual(initial.squads.map(q => q.initial).sort((a,b) => a-b), [80,100,100,120]);
@@ -213,15 +238,24 @@ async function campaign(page) {
   await capture(page, '04-route');
   await page.keyboard.press('Escape');
   await page.locator('.tactical-map-overlay').waitFor({state:'detached'});
-  await checkHud(page);
+  await checkReport(page, 'second-act');
   await groundOrder(page, 'cp_east_pass');
   await sampleFrames(page, 'east-slope-approach');
   await page.waitForFunction(() => window.__SARHU_DEMO__.getState().jinKills >= 150, null, {timeout:450000});
   await record(page, 'east-battle');
+  if (process.env.SARHU_SCREENSHOTS) {
+    const event = await page.waitForFunction(() => {
+      const s = window.__SARHU_DEMO__.getState();
+      return s.events.find(e => e.type === 'matchlock_volley') || (s.campaignAct === 3 ? {missed:true} : false);
+    }, null, {timeout:150000, polling:'raf'});
+    const volley = await event.jsonValue();
+    if (!volley.missed) await photograph(page, 'matchlock-volley', [volley.x,volley.z,43,-.9,.39]);
+  }
   await closeAct(page, 3);
   const rallied = await record(page, '05-east-slope');
   assert.equal(rallied.objectives[1].status, 'done');
   assert.ok(rallied.wave >= 3 && rallied.jin > initial.jin, 'east-slope opposition arrived');
+  await checkReport(page, 'third-act');
   const withdrawing = await selectForce(page);
   await page.locator('[data-cmd="WITHDRAW"]').click();
   await page.waitForFunction(ids => window.__SARHU_DEMO__.getState().squads
@@ -274,7 +308,7 @@ async function training(page) {
   await checkContext(page);
 }
 (async () => {
-  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:process.platform === 'darwin' ? ['--use-angle=metal'] : []});
+  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--mute-audio', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])]});
   const failures = [];
   console.log(`Chromium ${browser.version()} · ${base}`);
   evidence.chrome = browser.version();

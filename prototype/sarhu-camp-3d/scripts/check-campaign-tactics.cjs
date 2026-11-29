@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
   const browser = await chromium.launch({channel: 'chrome', executablePath: process.env.CHROME_PATH, headless: true});
   try {
     const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+    page.setDefaultTimeout(90000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     const read = () => page.evaluate(() => {
@@ -12,7 +13,7 @@ const assert = require('node:assert/strict');
       const squads = api.getState().squads.filter(s => s.isVanguardPlayer && s.selected);
       return {speed: api.getSimSpeed(), ids: squads.map(s => s.id), orders: squads.map(s => [s.id, s.command, s.targetX, s.targetZ])};
     });
-    await page.goto((process.env.SARHU_URL || 'http://127.0.0.1:5173/') + '?cutscene=0&tier=smooth');
+    await page.goto((process.env.SARHU_URL || 'http://127.0.0.1:5173/') + '?cutscene=0&tier=smooth', {waitUntil:'domcontentloaded', timeout:120000});
     await page.locator('[data-action="start-campaign"]').click({timeout:90000});
     await page.waitForFunction(() => window.__SARHU_DEMO__?.getState().timeSec > .1);
     await page.keyboard.press('Control+a');

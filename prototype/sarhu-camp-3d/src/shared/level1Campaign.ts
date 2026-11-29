@@ -85,7 +85,7 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
         cameraPose: { x: -206, z: -24, dist: 136, yaw: -0.68, pitch: 0.64 }, historicalTag: '【史实】',
         text: '杜松所部出抚顺关。随军的李守良等人后来回忆，队伍过河才到一半，山下便有敌兵出现。' },
       { speaker: '渡河军士', roleTitle: '西岸', historicalTag: '【玩法改编】',
-        text: '水声大，隔岸喊什么都听不真。千总，到了那头，把旗举高些！' },
+        text: '四路人马都已出塞。杜总兵传令：偏厢车留在河西，先锋今日渡河！千总，过了水，把旗举高些。' },
       { speaker: '先锋千总（你）', roleTitle: '浅滩接应', historicalTag: '【玩法改编】',
         text: '先遣四队，随我抢滩！逼退滩头守哨，就在①接应点举旗。叫西岸的弟兄认准这面旗。' },
     ],
@@ -97,7 +97,7 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
     historicalTag: '【玩法改编】',
     lines: [
       { speaker: '掌旗军士', roleTitle: '东岸浅滩', cameraPose: { x: -108, z: 18, dist: 116, yaw: -0.76, pitch: 0.66 }, historicalTag: '【玩法改编】',
-        text: '千总，西岸的鸟铳手和游骑都到了，正望着咱们的旗！东坡上也见了人影。' },
+        text: '杜总兵领主力北趋吉林崖了。千总，看东坡！坡脊上都是八旗人马。咱们的鸟铳手、游骑还在西岸等旗。' },
       { speaker: '先锋千总（你）', roleTitle: '东坡集结', historicalTag: '【玩法改编】',
         text: '接后队过河，一道争东坡高地！旗立在②集结点。各队到了报数，看看还有谁在河上。' },
     ],
@@ -109,9 +109,9 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
     historicalTag: '【玩法改编】',
     lines: [
       { speaker: '报信军士', roleTitle: '吉林崖方向来人', cameraPose: { x: -34, z: 36, dist: 132, yaw: -0.76, pitch: 0.64 }, historicalTag: '【玩法改编】',
-        text: '我是从崖下回来的。路上都是散下来的弟兄。我问杜总兵在哪儿，没人答得上。' },
+        text: '崖下来报！努尔哈赤分了两旗援吉林崖，六旗正扑萨尔浒大营。暮色里举火的地方，都是咱们的营帐。' },
       { speaker: '先锋千总（你）', roleTitle: '河口西撤 · R 鸣金', historicalTag: '【玩法改编】',
-        text: '鸣金，转旗向西！来时是谁在岸上等你们，如今就去接谁。一个队过完，再收一面旗。' },
+        text: '鸣金！要撤的认西岸的旗。留下的随我断后，接应弟兄；若能破围，就把人一队队带回来！' },
     ],
   },
 ];

@@ -585,7 +585,7 @@ function buildHunSuziRiverAndIceFloes(
   const waterMat = new THREE.MeshStandardMaterial({
     color: 0x526f72,
     bumpMap: waterBump,
-    bumpScale: 0.29,
+    bumpScale: 0.085,
     roughness: 0.24,
     metalness: 0.08,
     transparent: true,
@@ -597,10 +597,13 @@ function buildHunSuziRiverAndIceFloes(
     shader.uniforms.uFlow = flow;
     shader.vertexShader = 'varying vec2 vRiverXZ;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vRiverXZ = position.xz;');
     shader.fragmentShader = 'varying vec2 vRiverXZ; uniform float uFlow;\n' + shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-      float ripple = sin(dot(vRiverXZ, vec2(.34,1.96)) + uFlow * 1.6 + 2.8*sin(vRiverXZ.y*.17 + vRiverXZ.x*.08));
-      float crossWave = cos(dot(vRiverXZ,vec2(.15,.72))-uFlow*.93);
-      normal = normalize(normal + (viewMatrix * vec4(.14*ripple,0.,.09*crossWave,0.)).xyz);
-      diffuseColor.rgb += vec3(.045,.064,.073) * pow(max(0.,ripple),10.) * (.5+.5*crossWave);`);
+      vec2 current = vRiverXZ + 1.9 * vec2(sin(vRiverXZ.y*.18+uFlow*.31), cos(vRiverXZ.x*.24-uFlow*.19));
+      float ripple = sin(dot(current, vec2(.42,1.37)) + uFlow * 1.6);
+      float crossWave = cos(dot(current,vec2(1.12,-.66))-uFlow*.93);
+      normal = normalize(normal + (viewMatrix * vec4(.065*ripple,0.,.05*crossWave,0.)).xyz);
+      float fresnel = pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
+      diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.35,.42,.43),.58*fresnel);
+      diffuseColor.rgb += vec3(.036,.045,.047) * smoothstep(.62,1.,ripple*crossWave);`);
   };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WORLD.waterLevel;
