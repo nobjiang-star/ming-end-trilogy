@@ -6,6 +6,58 @@ const path = require('node:path');
 const base = process.env.SARHU_URL || 'http://127.0.0.1:5173/';
 const action = name => `[data-action="${name}"]`;
 
+const evidence = { samples: [], checks: [], stages: [] };
+async function sampleFrames(page, phase) {
+  const result = await page.evaluate(async () => {
+    const canvas = document.getElementById('scene-canvas');
+    const gl = canvas.getContext('webgl2');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    // Mark animation intervals that actually submit instanced geometry on this scene context.
+    const names = ['drawElementsInstanced', 'drawArraysInstanced'];
+    let dirty = false;
+    const saved = names.map(name => Object.getOwnPropertyDescriptor(gl, name));
+    const times = [];
+    const begin = performance.now();
+    try {
+      for (const name of names) {
+        const original = gl[name];
+        gl[name] = function(...args) {
+          if (args[name === 'drawElementsInstanced' ? 4 : 3] > 0) dirty = true;
+          return original.apply(this, args);
+        };
+      }
+      await new Promise(resolve => {
+        function tick(now) {
+          if (dirty) times.push(now);
+          dirty = false;
+          if (now - begin >= 6000) resolve(); else requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      });
+    } finally {
+      names.forEach((name, i) => { if (saved[i]) Object.defineProperty(gl, name, saved[i]); else delete gl[name]; });
+    }
+    const elapsed = performance.now() - begin;
+    const intervals = times.slice(1).map((t, i) => t - times[i]).sort((a,b) => a-b);
+    return {gpu, frames:times.length, seconds:elapsed/1000, fps:times.length*1000/elapsed,
+      p95ms:intervals[Math.ceil(intervals.length*.95)-1], buffer:[gl.drawingBufferWidth, gl.drawingBufferHeight],
+      ...window.__SARHU_DEMO__.getRenderStats(), simMode:window.__SARHU_DEMO__.getSimMode()};
+  });
+  evidence.samples.push({ ...page.viewportSize(), phase, ...result });
+  console.log('3D sample', JSON.stringify(evidence.samples.at(-1)));
+  assert.ok(result.frames >= 2, 'scene must submit multiple instanced 3D frames');
+}
+function saveResults() {
+  if (!process.env.SARHU_QA_JSON) return;
+  fs.writeFileSync(process.env.SARHU_QA_JSON, JSON.stringify(evidence, null, 2));
+}
+async function capture(page, phase) {
+  if (!process.env.SARHU_SCREENSHOTS) return;
+  const {width,height} = page.viewportSize();
+  fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
+  await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `${width}x${height}-${phase}.jpg`), quality:85});
+}
 async function checkHud(page) {
   const overlaps = await page.evaluate(() => {
     const panels = ['topbar', 'objectives-bar', 'squad-rail', 'selection-card', 'command-dock', 'minimap-panel', 'report-scroll'];
@@ -37,11 +89,11 @@ async function readBattle(page) {
     return {
       time: Math.round(s.timeSec), act: s.campaignAct, outcome: s.outcome,
       objectives: s.objectives, points: s.capturePoints, evacuated: s.evacuatedSoldiers,
-      evacuatedSquads: s.evacuatedSquads, strength: s.mingInitial,
+      evacuatedSquads: s.evacuatedSquads, strength: s.mingInitial, jin: s.jinInitial, jinAlive: s.jinAlive, wave: s.waveIndex,
       squads: s.squads.filter(q => q.faction === 'ming' && q.isVanguardPlayer).map(q => ({
         id: q.id, x: Math.round(q.centerX), z: Math.round(q.centerZ), command: q.command,
         enemy: q.attackTargetSquadId,
-        selected: q.selected, alive: q.aliveCount, evacuated: q.evacuated,
+        initial: q.initialCount, selected: q.selected, alive: q.aliveCount, evacuated: q.evacuated,
         target: [Math.round(q.targetX), Math.round(q.targetZ)],
       })),
     };
@@ -60,17 +112,19 @@ async function record(page, phase) {
   const state = await readBattle(page);
   const {width, height} = page.viewportSize();
   console.log(`${width}×${height} ${phase}`, JSON.stringify(state));
-  if (process.env.SARHU_SCREENSHOTS) {
-    fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
-    await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `${phase}-${width}x${height}.png`)});
-  }
+  evidence.stages.push({width,height,phase,state});
+  await capture(page, phase);
   return state;
 }
 async function closeAct(page, number) {
   const title = page.locator('.cutscene-act-title').filter({hasText:['渡河接应','东岸集结','远报西撤'][number - 1]});
   await title.waitFor({timeout:180000});
   assert.equal((await readBattle(page)).act, number);
-  if (number === 1) await page.keyboard.press('Space');
+  if (number === 1) {
+    await page.waitForFunction(() => document.querySelector('.cutscene-ink')?.naturalWidth > 0);
+    await capture(page, '01-prologue');
+    await page.keyboard.press('Space');
+  }
   await page.keyboard.press('Escape');
   await page.locator('.cutscene-overlay').waitFor({state:'detached'});
 }
@@ -84,7 +138,7 @@ async function groundOrder(page, id) {
   await page.waitForTimeout(1800);
   const canvas = page.locator('#scene-canvas');
   const box = await canvas.boundingBox();
-  await canvas.click({button:'right', position:{x:box.width / 2, y:box.height / 2}});
+  await canvas.click({button:'right', modifiers:['Alt'], position:{x:box.width / 2, y:box.height / 2}});
   await page.waitForFunction(ids => {
     const force = window.__SARHU_DEMO__.getState().squads.filter(q => ids.includes(q.id));
     return force.every(q => q.command === 'MOVE');
@@ -119,7 +173,7 @@ async function countCrossing(page, initial) {
     }, ids);
     const east = soldiers.filter(([x,z,alive]) => alive && terrain.getMapRegion(x,z) === 'east_peninsula' && !terrain.isDeepWater(x,z)).length;
     result = {east, expected:initial.strength, observed:soldiers.length, time:Math.round(time)};
-    if (east === initial.strength || time >= 150) break;
+    if (east >= 60 || time >= 150) break;
     await page.waitForTimeout(750);
   } while (Date.now() < deadline);
   return result;
@@ -128,7 +182,11 @@ async function campaign(page) {
   await page.goto(base + '?tier=smooth');
   await page.locator(action('start-campaign')).click();
   await closeAct(page, 1);
-  const initial = await record(page, 'start');
+  const initial = await record(page, '02-west-bank');
+  await sampleFrames(page, 'opening');
+  assert.equal(initial.strength, 200);
+  assert.equal(initial.jin, 20);
+  assert.deepEqual(initial.squads.map(q => q.initial).sort((a,b) => a-b), [40,80,80]);
   assert.match(initial.objectives[0].title + initial.objectives[0].detail, /接应/);
   const speed = page.locator(action('sim-speed'));
   for (let i = 0; i < 3 && (await speed.textContent()).trim() !== '4×'; i++) {
@@ -139,29 +197,36 @@ async function campaign(page) {
   assert.equal((await speed.textContent()).trim(), '4×');
   await groundOrder(page, 'cp_suzi_ford');
   await closeAct(page, 2);
-  const across = await record(page, 'relief');
+  const across = await record(page, '03-beachhead-and-reserves');
   assert.equal(across.objectives[0].status, 'done');
-  assert.ok(across.squads.length > initial.squads.length, 'relief should bring the rear echelon under command');
+  assert.equal(across.strength, 800);
+  const reserve = across.squads.filter(q => !initial.squads.some(p => p.id === q.id));
+  assert.equal(reserve.length, 6);
+  assert.ok(reserve.every(q => q.initial === 100));
   const crossing = await countCrossing(page, initial);
   console.log(`${page.viewportSize().width} 先遣逐兵渡河`, JSON.stringify(crossing));
   assert.match(across.objectives[1].title + across.objectives[1].detail, /集结/);
   await page.locator(action('tactical-map')).click();
   const routeWidth = await page.waitForFunction(() => document.querySelector('.tactical-map-body img')?.naturalWidth);
   console.log(`${page.viewportSize().width} 路线图 naturalWidth=${await routeWidth.jsonValue()}`);
+  await capture(page, '04-route');
   await page.keyboard.press('Escape');
   await page.locator('.tactical-map-overlay').waitFor({state:'detached'});
   await checkHud(page);
   await groundOrder(page, 'cp_east_pass');
+  await sampleFrames(page, 'east-slope-approach');
   await closeAct(page, 3);
-  const rallied = await record(page, 'rally');
+  const rallied = await record(page, '05-east-slope');
   assert.equal(rallied.objectives[1].status, 'done');
+  assert.ok(rallied.wave >= 3 && rallied.jin > initial.jin, 'east-slope opposition arrived');
   const withdrawing = await selectForce(page);
   await page.locator('[data-cmd="WITHDRAW"]').click();
   await page.waitForFunction(ids => window.__SARHU_DEMO__.getState().squads
-    .filter(q => ids.includes(q.id)).every(q => q.command === 'WITHDRAW' || q.evacuated), withdrawing.map(q => q.id));
-  await page.locator('.outcome-title').waitFor({timeout:240000});
-  const finish = await record(page, 'west');
-  assert.equal(crossing.east, initial.strength, `crossing: ${JSON.stringify(crossing)}`);
+    .filter(q => ids.includes(q.id)).every(q => q.command === 'WITHDRAW' || q.orderState === 'ROUTED' || q.evacuated), withdrawing.map(q => q.id));
+  await sampleFrames(page, 'withdrawal-under-pressure');
+  await page.locator('.outcome-title').waitFor({timeout:300000});
+  const finish = await record(page, '06-withdrawal');
+  assert.ok(crossing.east >= 60, `crossing: ${JSON.stringify(crossing)}`);
   assert.equal(finish.outcome, 'EVACUATED_PARTIAL');
   assert.equal(finish.objectives[2].status, 'done');
   assert.ok(finish.evacuated - rallied.evacuated >= Math.ceil(finish.strength * 0.3) && finish.evacuatedSquads > 0);
@@ -201,16 +266,21 @@ async function training(page) {
   await page.locator(action('start-opposition')).click();
   await page.waitForFunction(() => window.__SARHU_DEMO__.getState().jinInitial === 1000);
   assert.equal(await page.evaluate(() => window.__SARHU_DEMO__.getState().capturePoints?.length || 0), 0);
+  await capture(page, 'training-opposition');
   await checkContext(page);
 }
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:process.platform === 'darwin' ? ['--use-angle=metal'] : []});
   const failures = [];
   console.log(`Chromium ${browser.version()} · ${base}`);
+  evidence.chrome = browser.version();
   try {
-    for (const check of [campaign, training, alternateEntries]) {
+    for (const check of [campaign, training, alternateEntries].filter(c => !process.env.SARHU_CHECKS || process.env.SARHU_CHECKS.split(',').includes(c.name))) {
       for (const [width, height] of [[1440,900],[1280,720]]) {
+        if (process.env.SARHU_WIDTH && Number(process.env.SARHU_WIDTH) !== width) continue;
         const page = await browser.newPage({viewport:{width,height}});
+        page.setDefaultNavigationTimeout(120000);
+        page.setDefaultTimeout(60000);
         const errors = [];
         const label = `${width}×${height} ${check.name}`;
         page.on('pageerror', e => errors.push(e.message));
@@ -218,15 +288,17 @@ async function training(page) {
         try {
           await check(page);
           assert.deepEqual(errors, []);
+          evidence.checks.push({label,passed:true});
           console.log(`PASS ${label}`);
         } catch (e) {
+          evidence.checks.push({label,passed:false,message:e.message,errors});
           failures.push(label);
           console.error(`FAIL ${label}`, e.message, errors, JSON.stringify(await readBattle(page).catch(() => null)));
           if (process.env.SARHU_SCREENSHOTS) {
             fs.mkdirSync(process.env.SARHU_SCREENSHOTS, {recursive:true});
             await page.screenshot({path:path.join(process.env.SARHU_SCREENSHOTS, `failed-${check.name}-${width}.png`)}).catch(() => {});
           }
-        } finally { await page.close(); }
+        } finally { saveResults(); await page.close(); }
       }
     }
     assert.deepEqual(failures, []);

@@ -1,12 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OUTCOME_COPY } from '../src/shared/dispatches';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DISPATCH_TIMELINE, makeHalfCrossingRescuedDispatch, OUTCOME_COPY } from '../src/shared/dispatches';
 import { BattleSimulation } from '../src/sim/simulation';
 import {
   LEVEL1_CAPTURE_POINTS,
   LEVEL1_CUTSCENES,
+  LEVEL1_TACTICAL_MAP_URL,
   getLevel1Cutscene,
 } from '../src/shared/level1Campaign';
+
+test('only the opening narration uses the ink plate; live camera and independent map assets resolve', () => {
+  const [intro, muster, retreat] = LEVEL1_CUTSCENES;
+  const plate = intro.lines[0].inkPlate!;
+  assert.deepEqual(LEVEL1_CUTSCENES.flatMap(act => act.lines.filter(line => line.inkPlate)), [intro.lines[0]]);
+  assert.equal(intro.subtitle, '万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）');
+  for (const act of LEVEL1_CUTSCENES) assert.ok(act.lines[0].cameraPose);
+  const publicFile = (url: string) => readFileSync(join('public', url));
+  const manifest = JSON.parse(publicFile('./cutscenes/manifest.json').toString());
+  assert.equal(plate.src, manifest.cutscenes[0].openingPlate);
+  assert.equal(publicFile(plate.src).toString('ascii', 8, 12), 'WEBP');
+  assert.equal(LEVEL1_TACTICAL_MAP_URL, manifest.tacticalMap.source);
+  assert.match(publicFile(LEVEL1_TACTICAL_MAP_URL).toString(), /抢滩接应[\s\S]+后队争高地[\s\S]+远报西撤/);
+  assert.match(intro.lines.at(-1)!.text, /抢滩/);
+  assert.match(muster.lines.at(-1)!.text, /后队.*高地/);
+  assert.match(retreat.lines.at(-1)!.text, /鸣金.*西/);
+  assert.match(DISPATCH_TIMELINE[0].title, /抢滩/);
+  assert.match(makeHalfCrossingRescuedDispatch(1, '后队').body, /高地/);
+});
 
 const FORBIDDEN_1619_TERMS = [
   '红夷炮',
@@ -62,9 +84,15 @@ test('ADR-054: Level 1 capture points initialize cleanly in sarhu and stay isola
 test('three field orders finish by actual movement, rear echelon assembly and a westward withdrawal', () => {
   const sim = new BattleSimulation(undefined, .5, 'sarhu');
   const scenes: string[] = [];
+  const waveTotals = new Map<number, number>([[1, sim.getState().jinInitial]]);
+  let beachFired = false;
   const advance = (until: () => boolean, seconds: number) => {
     for (let i = 0; i < seconds * 20 && !until(); i++) {
-      for (const event of sim.stepOnly(.05)) if (event.cutsceneId) scenes.push(event.cutsceneId);
+      for (const event of sim.stepOnly(.05)) {
+        if (event.cutsceneId) scenes.push(event.cutsceneId);
+        if (event.squadId === 'jin-arch-1' && event.type === 'arrow_volley' && sim['campaignAct'] === 1) beachFired = true;
+      }
+      if (!waveTotals.has(sim['waveIndex'])) waveTotals.set(sim['waveIndex'], sim.getState().jinInitial);
     }
     assert.ok(until(), JSON.stringify(sim.getState().objectives));
   };
@@ -74,7 +102,7 @@ test('three field orders finish by actual movement, rear echelon assembly and a 
     sim.issueMove(point.x, point.z);
     advance(() => sim['campaignAct'] === i + 2, 240);
     assert.equal(sim.getState().objectives[i].status, 'done');
-    assert.equal(sim.getState().mingInitial, 320);
+    assert.equal(sim.getState().mingInitial, 800);
   }
   assert.deepEqual(scenes, ['act2_seize_pass', 'act3_jilin_beacon']);
   assert.equal(sim.getState().reports.filter(r => r.theater === 'distant-jilin').length, 1);
@@ -83,7 +111,10 @@ test('three field orders finish by actual movement, rear echelon assembly and a 
   advance(() => sim['outcome'] !== 'ONGOING', 650);
   const end = sim.getState();
   assert.equal(end.outcome, 'EVACUATED_PARTIAL');
-  assert.ok(end.evacuatedSoldiers >= 96);
+  assert.ok(beachFired, 'the shore guard actually fired on the crossing');
+  assert.deepEqual([...waveTotals.values()], [20, 524, 932, 1220]);
+  assert.ok(end.campaignProgress!.returnedAfterReport >= 240);
+  assert.ok(end.evacuatedSoldiers >= end.campaignProgress!.returnedAfterReport);
   assert.deepEqual(end.objectives.map(o => o.status), ['done', 'done', 'done']);
   sim.reset(.5, 'sarhu');
   assert.equal(sim.getState().mingInitial, 200);
@@ -92,51 +123,60 @@ test('three field orders finish by actual movement, rear echelon assembly and a 
   assert.equal(sim['returnedAfterReport'], 0);
 });
 
-test('field orders require sustained strength and rear arrivals under local enemy pressure', () => {
+test('landing needs a clear shore and slope muster needs real rear ranks, without a dwell timer', () => {
   const sim = new BattleSimulation(undefined, .5, 'sarhu');
-  const [ford, rally] = sim['capturePoints'];
+  const [ford, slope] = sim['capturePoints'];
   const place = (id: string, n: number, point = ford) => {
     sim['squadMap'].get(id)!.members.forEach((s, i) => {
       s.x = i < n ? point.x : -300;
       s.z = point.z;
     });
   };
-  const tick = (seconds: number) => {
-    for (let i = 0; i < seconds * 20; i++) sim['updateLevel1CapturePoints'](.05);
-  };
-  place('ming-shield-1', 8);
-  tick(25);
-  assert.equal(ford.progress, 0);
-  place('ming-shield-1', 60);
-  tick(5);
-  assert.ok(ford.progress > .5);
+  const tick = () => sim['updateLevel1CapturePoints'](.05);
   place('ming-shield-1', 59);
-  tick(1);
-  assert.equal(ford.progress, 0);
+  for (let i = 0; i < 300; i++) tick();
+  assert.equal(sim['campaignAct'], 1);
+  assert.equal(sim['landingGuardYielding'], false);
   place('ming-shield-1', 60);
-  tick(8.1);
+  tick();
+  assert.equal(ford.contested, true);
+  assert.equal(sim['landingGuardYielding'], true);
+  assert.equal(sim['campaignAct'], 1, 'the guard still occupies the beach');
+  place('jin-arch-1', 20, slope);
+  tick();
   assert.equal(sim['campaignAct'], 2);
-  place('ming-shield-1', 80, rally);
-  place('ming-spear-1', 30, rally);
-  place('ming-fire-1', 23, rally);
-  tick(15);
-  assert.equal(rally.progress, 0);
-  place('ming-spear-1', 0, rally);
-  place('ming-shield-1', 72, rally);
-  place('ming-fire-1', 24, rally);
-  const lookout = sim['squads'].find(s => s.faction === 'laterjin')!;
-  place(lookout.id, 20, rally);
-  // Simulate enemy reinforcements without starting the field/navigation loop.
-  sim['jilinReinforcementTriggered'] = true;
-  sim['updateAI'](.05);
-  place('jin-heavy-3', 29, rally);
-  tick(13);
-  assert.equal(rally.contested, true);
-  assert.equal(rally.progress, 0, '96:49 is insufficient');
-  place('jin-heavy-3', 28, rally);
-  tick(12.1);
-  assert.equal(sim['campaignAct'], 3, '96:48 is sufficient');
-  assert.equal(sim.getState().mingInitial, 320);
+  place('ming-shield-1', 80, slope);
+  place('ming-spear-1', 80, slope);
+  place('ming-fire-1', 100, slope);
+  place('ming-cav-1', 19, slope);
+  for (let i = 0; i < 300; i++) tick();
+  assert.equal(sim['campaignAct'], 2);
+  assert.equal(sim.getState().campaignProgress!.rearOnSlope, 119);
+  place('ming-shield-1', 59, slope);
+  place('ming-cav-1', 20, slope);
+  tick();
+  assert.equal(sim['campaignAct'], 2, '259 total has insufficient strength');
+  place('ming-shield-1', 60, slope);
+  tick();
+  assert.equal(sim['campaignAct'], 3);
+  assert.equal(sim.getState().mingInitial, 800);
+});
+
+test('a routed squad remembers a selected recall and joins the road after rally', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  const squad = sim['squadMap'].get('ming-spear-1')!;
+  squad.orderState = 'ROUTED';
+  squad.command = 'MOVE';
+  sim.selectAllMingSquads();
+  sim.issueCommand('WITHDRAW');
+  assert.equal(squad.command, 'MOVE');
+  assert.ok(squad.resumeWithdrawAfterRally);
+  squad.routedDurationSec = 10;
+  squad.timeSinceDamage = 10;
+  squad.morale = 70;
+  sim.stepOnly(.05);
+  assert.equal(squad.command, 'WITHDRAW');
+  assert.equal(squad.withdrawWaypointIdx, sim['pickEntryWithdrawalWaypoint'](squad.centerX, squad.centerZ));
 });
 
 test('early R physically saves troops but cannot complete the three-act orders', () => {

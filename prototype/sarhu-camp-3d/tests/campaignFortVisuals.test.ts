@@ -16,48 +16,41 @@ test('neither map creates fort geometry or pick proxies', () => {
   }
 });
 
-test('open-ground markers follow the point radius, terrain and ownership independently of fort ids', () => {
+test('only the current field order has ground strokes; most of its perimeter stays open', () => {
   setActiveScenario('sarhu');
   const { group, update } = createCampaignLandmarks();
-  assert.deepEqual(group.children.map(m => m.name), ['cp_suzi_ford', 'cp_east_pass']);
-  for (const cp of LEVEL1_CAPTURE_POINTS) {
-    const ring = group.getObjectByName(cp.id) as THREE.Mesh;
-    assert.equal(ring.position.x, cp.x);
-    assert.equal(ring.position.z, cp.z);
-    const pos = ring.geometry.getAttribute('position');
-    for (let i = 0; i < pos.count; i++) {
-      const r = Math.hypot(pos.getX(i), pos.getZ(i));
-      assert.ok(r <= cp.radius + 0.001 && r >= cp.radius - 0.81);
-      const surface = Math.max(WORLD.waterLevel, sampleTerrainHeight(cp.x + pos.getX(i), cp.z + pos.getZ(i)));
-      assert.ok(Math.abs(pos.getY(i) - surface - 0.22) < 0.001);
-    }
-    group.updateMatrixWorld(true);
-    const ray = new THREE.Raycaster(new THREE.Vector3(cp.x + cp.radius - 0.4, 300, cp.z), new THREE.Vector3(0, -1, 0));
-    assert.equal(ray.intersectObject(group, true).length, 0);
+  const [ford, east] = LEVEL1_CAPTURE_POINTS.map(point => ({ ...point, owner: 'neutral' as const, progress: 0, contested: false }));
+  const [first, second] = group.children as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[];
+  update([ford, east], 1);
+  assert.ok(first.visible && !second.visible);
+  const pos = first.geometry.getAttribute('position');
+  const occupied = new Set<number>();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const radius = Math.hypot(x, z);
+    assert.ok(radius >= ford.radius - .49 && radius <= ford.radius + .001);
+    const y = Math.max(WORLD.waterLevel, sampleTerrainHeight(ford.x + x, ford.z + z));
+    assert.ok(Math.abs(pos.getY(i) - y - .13) < .001);
+    occupied.add(Math.floor((Math.atan2(x,z) + Math.PI) / (Math.PI / 36)));
   }
-  const [ford, east] = group.children.map(m => (m as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>).material.uniforms);
-  const neutral = ford.tint.value.getHex();
-  const [fordDef, eastDef] = LEVEL1_CAPTURE_POINTS;
-  update([{ ...eastDef, owner: 'laterjin', contested: false, progress: 0 },
-    { ...fordDef, x: fordDef.x + 7, radius: fordDef.radius + 5, owner: 'neutral', contested: true, progress: 0.4 }], 1);
-  assert.equal(group.getObjectByName(fordDef.id)!.visible, true);
-  assert.equal(group.getObjectByName(eastDef.id)!.visible, false);
-  const fordMesh = group.getObjectByName(fordDef.id) as THREE.Mesh<THREE.RingGeometry>;
-  assert.equal(fordMesh.position.x, fordDef.x + 7);
-  assert.equal(fordMesh.geometry.parameters.outerRadius, fordDef.radius + 5);
-  const contested = ford.tint.value.getHex();
-  assert.notEqual(contested, neutral);
-  assert.notEqual(contested, east.tint.value.getHex());
-  assert.equal(ford.progress.value, 0.4);
-  update([{ ...fordDef, owner: 'ming', contested: false, progress: 1 },
-    { ...eastDef, owner: 'neutral', contested: false, progress: 0 }], 2);
-  assert.equal(group.getObjectByName(eastDef.id)!.visible, true);
-  assert.equal(fordMesh.position.x, fordDef.x);
-  assert.equal(ford.progress.value, 1);
-  assert.notEqual(ford.tint.value.getHex(), contested);
-  assert.equal(east.tint.value.getHex(), neutral);
+  assert.ok(occupied.size < 24, 'short strokes, fewer than one third of 72 perimeter sectors');
+  const index = first.geometry.index!;
+  const a = new THREE.Vector3().fromBufferAttribute(pos, index.getX(0));
+  const b = new THREE.Vector3().fromBufferAttribute(pos, index.getX(1));
+  const c = new THREE.Vector3().fromBufferAttribute(pos, index.getX(2));
+  assert.ok(b.sub(a).cross(c.sub(a)).y > 0, 'ground cue faces the overhead camera');
+  const original = first.geometry;
+  const tint = first.material.color.getHex();
+  update([{ ...ford, contested: true, x: ford.x + 5, radius: ford.radius + 3 }, east], 1);
+  assert.notEqual(first.geometry, original);
+  assert.notEqual(first.material.color.getHex(), tint);
+  assert.equal(first.position.x, ford.x + 5);
+  update([{ ...ford, owner: 'ming', progress: 1 }, east], 2);
+  assert.ok(!first.visible && second.visible);
+  const ray = new THREE.Raycaster(new THREE.Vector3(east.x, 200, east.z), new THREE.Vector3(0,-1,0));
+  assert.deepEqual(ray.intersectObject(group, true), []);
+  update([ford, east], 3);
+  assert.ok(group.children.every(mesh => !mesh.visible));
   update([], 1);
-  assert.ok(group.children.every(marker => !marker.visible));
-  assert.equal(ford.tint.value.getHex(), neutral);
-  assert.equal(ford.progress.value, 0);
+  assert.ok(group.children.every(mesh => !mesh.visible));
 });

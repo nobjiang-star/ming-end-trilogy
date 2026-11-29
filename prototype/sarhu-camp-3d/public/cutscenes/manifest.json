@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "scenario": "sarhu",
   "title": "1619 萨尔浒之战 · 第一关《先锋渡浑河》过场与素材清单",
   "historicalAnchor": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）· 明军西路杜松部",
@@ -12,8 +12,8 @@
   },
   "tacticalMap": {
     "id": "level1_tactical_map",
-    "source": "src/shared/level1Campaign.ts#LEVEL1_TACTICAL_MAP_URL",
-    "label": "河西待渡、渡河接应、东岸集结与西撤行程示意（不计比例）",
+    "source": "./cutscenes/ford-route.svg",
+    "label": "抢滩接应、后队争高地与西撤行程示意（不计比例）",
     "display": "顶栏舆图"
   },
   "cutscenes": [
@@ -24,13 +24,15 @@
       "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）",
       "audioSlot": "cutscenes.intro_crossing.bed",
       "historicalTag": "【玩法改编】",
-      "visual": "live-battlefield"
+      "visual": "ink-to-live-battlefield",
+      "openingPlate": "./cutscenes/ford-ink-prologue.webp",
+      "artSource": "原有渡河插画涉水人马局部，水墨化处理。"
     },
     {
       "id": "act2_seize_pass",
       "act": 2,
       "title": "第二幕 · 东岸集结",
-      "subtitle": "浅滩已有接应 · 后队抵达西岸",
+      "subtitle": "后队抵达西岸 · 争东坡高地",
       "audioSlot": "cutscenes.act2_seize_pass.bed",
       "historicalTag": "【玩法改编】",
       "visual": "live-battlefield"

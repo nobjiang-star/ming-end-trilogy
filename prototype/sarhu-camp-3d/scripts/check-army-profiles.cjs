@@ -65,6 +65,12 @@ async function probe(page) {
       }
       check(categories[1] && categories[2] && categories[3] && !categories[0], 'Bow/saber geometry visibility');
       check(army.group.children.filter(m => m.name === 'campaign_qianzong_standard').length === 1 && standard().visible, 'Missing unique standard');
+      standard().geometry.computeBoundingBox();
+      check(standard().geometry.boundingBox.max.y >= 3.8, 'Missing projecting standard spearhead');
+      const finish = vats.find(m => m.name === 'army_vat_ming_spearman_w0').geometry.getAttribute('aRoughMetal');
+      const finishes = new Set();
+      for (let i = 0; i < finish.count; i++) finishes.add(`${finish.getX(i).toFixed(2)}/${finish.getY(i).toFixed(2)}`);
+      check(['0.32/0.78', '0.57/0.62', '0.94/0.00'].every(f => finishes.has(f)), 'Lost blade, armour or cloth VAT finish');
       const withStandard = draw();
       check(withStandard === 11, `Expected 10 VAT + 1 standard, got ${withStandard}`);
       buf.flags[7] = rb.encodeSoldierFlags(7, 0, true, 'ming', 1);
@@ -115,8 +121,70 @@ async function probe(page) {
     army.resetTransientState();
     check(!standard().visible, 'Standard retained at reset');
     army.dispose();
+    const vfxUrl = new URL('./vfx.ts', moduleUrl);
+    const vfxSource = await (await fetch(vfxUrl)).text();
+    // Use the Vite graph's exact URL, including any HMR timestamp on its scenario singleton.
+    const contractsPath = vfxSource.match(/from\s+["']([^"']*\/shared\/contracts\.ts[^"']*)["']/)?.[1];
+    check(contractsPath, 'Missing VFX scenario module');
+    const { BattleVfxManager } = await import(vfxUrl);
+    const { setActiveScenario, sampleTerrainHeight, sampleHunRiverCenterZ, WORLD } = await import(new URL(contractsPath, vfxUrl));
+    const vfx = new BattleVfxManager(scene);
+    const overlays = scene.getObjectByName('vfx_squad_overlays_batched').geometry;
+    const smoke = scene.getObjectByName('vfx_billboard_normal').geometry;
+    const state = { scenario: 'sarhu', paused: true, windSandIntensity: 0, nightTorchIntensity: 0, squads: [] };
+    const tick = () => vfx.update(.1, state);
+    const sq = { id: 'test', aliveCount: 120, faction: 'ming', isVanguardPlayer: true, centerX: 0, centerY: 0, centerZ: 0,
+      targetX: 0, targetZ: 0, facing: .6, cohesion: 1, orderState: 'STEADY', command: 'HOLD_FORMATION',
+      formationShape: 'special', unitType: 'ming_matchlock', selected: false };
+    state.squads = [sq];
+    function edges(selected, hover) {
+      sq.selected = selected;
+      vfx.setHoveredSquad(hover ? sq.id : null);
+      tick();
+      return overlays.drawRange.count;
+    }
+    setActiveScenario('sarhu');
+    check(edges(false, false) === 0, 'Campaign idle formation drew a perimeter');
+    for (const [sel, hover] of [[true, false], [false, true], [true, true]]) {
+      check(edges(sel, hover) === 8, 'Expected exactly four selected/hovered campaign strokes');
+      const pos = overlays.getAttribute('position');
+      for (let i = 0; i < 8; i += 2) {
+        const length = Math.hypot(pos.getX(i) - pos.getX(i + 1), pos.getZ(i) - pos.getZ(i + 1));
+        check(length >= 1 && length < 2.71, 'Formation stroke longer than a short edge');
+      }
+    }
+    draw();
+    sq.targetX = 20;
+    sq.command = 'MOVE';
+    check(edges(true, false) > 8, 'Selected movement route missing');
+    sq.command = 'HOLD_FORMATION';
+    const ground = WORLD.campCenter;
+    function event(type, x, z) {
+      vfx.resetTransientState();
+      vfx.spawnFromEvents([{ type, x, y: sampleTerrainHeight(x, z) + 1.3, z, targetX: x + 10, targetZ: z, fireMode: 'SALVO_FIRE', count: 50 }]);
+      tick();
+      return smoke.instanceCount;
+    }
+    check(event('matchlock_volley', ground.x, ground.z) === 36, 'Campaign smoke exceeded or underused salvo budget');
+    for (let i = 0; i < 22; i++) tick();
+    check(smoke.instanceCount === 12, 'Expected only drifting smoke after the jets dissipate');
+    const dryDust = event('cavalry_charge', ground.x, ground.z);
+    check(dryDust === 6, 'Missing dry hoof trail');
+    const trail = smoke.getAttribute('aPosScale');
+    for (let i = 0; i < dryDust; i++) {
+      check(trail.getX(i) < ground.x && Math.abs(trail.getZ(i) - ground.z) < 1.2, 'Dust outside hoof trail');
+    }
+    check(event('cavalry_charge', 0, sampleHunRiverCenterZ(0)) === 0, 'Dust in the river');
+    state.scenario = 'training';
+    setActiveScenario('training');
+    const trainingIdle = edges(false, false);
+    check(trainingIdle > 8 && edges(true, true) > trainingIdle, 'Lost training rings');
+    check(event('matchlock_volley', 0, 0) === 36, 'Training salvo count changed');
+    for (let i = 0; i < 22; i++) tick();
+    check(smoke.instanceCount === 36, 'Training smoke acquired campaign lifetimes');
+    vfx.dispose();
     renderer.dispose();
-    return { campaign, trainingCalls, resetCalls: reset.vatCalls };
+    return { campaign, trainingCalls, resetCalls: reset.vatCalls, trainingIdleVertices: trainingIdle, campaignSelectedVertices: 8, dryDust };
   });
 }
 

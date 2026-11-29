@@ -16,6 +16,56 @@ export const MORNING_SUN_DIR = new THREE.Vector3(154, 78, 96).normalize();
 
 let heightFogPatched = false;
 
+/** Single soft smoke column beyond the eastern slope. Its base stays on the hill as the camera orbits. */
+export function createDistantCampaignSmoke() {
+  const clock = { value: 0 };
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x645e5a, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  });
+  mat.forceSinglePass = true;
+  mat.customProgramCacheKey = () => 'distant-campaign-smoke-v1';
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uSmokeTime = clock;
+    shader.vertexShader = 'varying vec2 vPlumeUv;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+      vPlumeUv = uv;
+      vec4 mvPosition = modelViewMatrix * vec4(uv.y * uv.y * 20.0, position.y, 0., 1.);
+      mvPosition.x += position.x;
+      gl_Position = projectionMatrix * mvPosition;`);
+    shader.fragmentShader = `
+      uniform float uSmokeTime;
+      varying vec2 vPlumeUv;
+      float smokeHash(vec2 p) {
+        return fract(sin(dot(p, vec2(41.3, 73.9))) * 4375.3);
+      }
+      float smokeNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(smokeHash(i), smokeHash(i + vec2(1., 0.)), f.x),
+                   mix(smokeHash(i + vec2(0., 1.)), smokeHash(i + 1.), f.x), f.y);
+      }\n` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <alphamap_fragment>', `
+      vec2 p = vPlumeUv;
+      vec2 flow = p * vec2(5., 8.) - vec2(0.0, uSmokeTime * .20);
+      float curl = smokeNoise(flow) * .7 + smokeNoise(flow * 2.3) * .3;
+      float radius = .08 + p.y * .36;
+      float edge = abs(p.x - .5 + (curl - .5) * .20);
+      float body = 1. - smoothstep(radius * .15, radius, edge);
+      diffuseColor.a *= body * smoothstep(0., .08, p.y) * (1. - smoothstep(.40, 1., p.y)) * (.24 + .54 * curl);
+    `);
+  };
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(36, 62, 1, 8).translate(0, 31, 0), mat);
+  mesh.name = 'jilin_distant_smoke';
+  // The shader moves the top downwind beyond the CPU plane bounds.
+  mesh.frustumCulled = false;
+  mesh.userData.excludeFromAO = true;
+  mesh.visible = false;
+  return { mesh, update(timeSec: number, act: number) {
+    mesh.visible = act === 3;
+    clock.value = timeSec;
+  } };
+}
+
 /**
  * 幂等注入「距离空气透视雾 + 河谷低空轻霭」着色器补丁。
  * 前景 0–75m 保持通透清晰以保证战阵可读性，远景山岭与河谷低凹处逐层融入初春淡霭。

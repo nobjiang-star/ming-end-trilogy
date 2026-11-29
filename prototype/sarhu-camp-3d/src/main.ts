@@ -1,4 +1,6 @@
 import './ui/styles.css';
+import './ui/campaignTactics.css';
+import { CampaignDeploymentPreview, campaignDeploymentSlots } from './engine/campaignDeployment';
 import * as THREE from 'three';
 import {
   BattlePostPipeline,
@@ -27,6 +29,7 @@ import {
   SyncSimulationClient,
   WorkerSimulationClient,
   type ISimulationClient,
+  type SimulationSpeed,
   type SimClientMode,
 } from './engine/simClient';
 import {
@@ -116,7 +119,7 @@ interface DemoDebugApi {
   issueCharge: () => void;
   fastForward: (seconds: number) => SimulationState;
   setPaused: (paused: boolean) => void;
-  setSimSpeed: (speed: 1 | 2 | 4) => void;
+  setSimSpeed: (speed: SimulationSpeed) => void;
   getSimSpeed: () => number;
   restart: () => void;
   goToShot: (shotIndex: number) => boolean;
@@ -177,6 +180,10 @@ class SarhuBattleApp {
   private scenario: ScenarioId = 'sarhu';
   private readonly armyRenderer: InstancedArmyRenderer;
 
+  private readonly deploymentPreview = new CampaignDeploymentPreview();
+  private get effectiveSimSpeed(): SimulationSpeed {
+    return this.scenario === 'sarhu' && this.deploymentPreview.points.visible ? .3 : this.simSpeed;
+  }
   private readonly vfx: BattleVfxManager;
   private readonly sound: BattleSoundEngine;
   private simClient: ISimulationClient;
@@ -206,7 +213,7 @@ class SarhuBattleApp {
   private finaleCinematicTimer = 0;
   private lastSimOutcome: SimulationState['outcome'] = 'ONGOING';
   private readonly prevObjectiveDoneIds = new Set<string>();
-  private simSpeed: 1 | 2 | 4 = DEFAULT_SIM_SPEED;
+  private simSpeed: SimulationSpeed = DEFAULT_SIM_SPEED;
   private readonly substepEventsScratch: BattleEvent[] = [];
   private briefingOpen = false;
   private canResumeFromModeSelect = false;
@@ -347,6 +354,7 @@ class SarhuBattleApp {
     this.armyRenderer = new InstancedArmyRenderer(this.textures, this.scenario);
     this.scene.add(this.armyRenderer.group);
 
+    this.scene.add(this.deploymentPreview.points);
     this.vfx = new BattleVfxManager(this.scene, this.textures);
     this.sound = new BattleSoundEngine();
 
@@ -556,7 +564,10 @@ class SarhuBattleApp {
         this.tutorial.notifyAction('camera_move');
       },
       onToggleTacticalMap: () => {
-        if (this.scenario === 'sarhu') this.cutscenePlayer.toggleTacticalMap();
+        if (this.scenario === 'sarhu') {
+          this.inputCtrl.cancelGesture();
+          this.cutscenePlayer.toggleTacticalMap();
+        }
       },
       onSkipFinale: () => {
         this.finaleCinematicTimer = 0;
@@ -571,6 +582,7 @@ class SarhuBattleApp {
         this.cameraCtrl.setExplicitPose(pose.x, pose.z, getScenarioConfig(this.scenario).cameraBounds, pose.dist, pose.yaw, pose.pitch);
       },
       onCutsceneStart: () => {
+        this.inputCtrl?.cancelGesture();
         const { target, dist, yaw, pitch } = this.cameraCtrl;
         this.returnCamera = { x: target.x, z: target.z, dist, yaw, pitch };
         this.returnPaused = this.simClient.getMetaState().paused;
@@ -672,12 +684,24 @@ class SarhuBattleApp {
         );
         if (this.simClient.getMetaState().paused) this.renderDirty = true;
       },
+      isCampaignInputBlocked: () => this.cutscenePlayer.isMapOpen() || this.cutscenePlayer.isPlaying() ||
+        this.hud.isConfirmOpen() || this.simClient.getMetaState().outcome !== 'ONGOING',
       onFormationPreview: (active, start, end, facing, depthM) => {
         if (!active) {
+          this.deploymentPreview.points.visible = false;
+          this.renderDirty = true;
           this.vfx.setFormationPreview(false, start, end, facing, depthM, null);
           return;
         }
         const resolved = resolveOrderLine(start, end, this.selectedHasCavalry());
+        if (this.scenario === 'sarhu') {
+          const slots = campaignDeploymentSlots(this.simClient.getMetaState().squads, resolved.validStart, resolved.validEnd);
+          this.deploymentPreview.show(slots);
+          if (!slots.length) {
+            this.vfx.setFormationPreview(false, start, end, facing);
+            return;
+          }
+        }
         const blockedTail = resolved.truncated
           ? { from: resolved.validEnd, to: resolved.rawEnd }
           : null;
@@ -755,6 +779,7 @@ class SarhuBattleApp {
       onRightDragLine: (startWorld, endPt) => {
         if (this.checkSelectedAllRoutedAndNotify()) return;
         const hadSel = this.hasSelectedMingSquad();
+        if (this.scenario === 'sarhu' && !hadSel) return;
         const resolved = resolveOrderLine(startWorld, endPt, this.selectedHasCavalry());
         this.simClient.issueMoveLine(resolved.validStart, resolved.validEnd);
         if (resolved.truncated) {
@@ -825,7 +850,7 @@ class SarhuBattleApp {
         const sel = this.simClient
           .getMetaState()
           .squads.filter(
-            (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
+            (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && !s.evacuated && s.aliveCount > 0,
           );
         if (sel.length === 0) {
           this.sound.playCommandReject();
@@ -872,6 +897,10 @@ class SarhuBattleApp {
             }
             this.tutorial.notifyAction('select_squad');
             this.refreshHudNow();
+            return;
+          }
+          if (this.scenario === 'sarhu') {
+            this.hud.showToast(`${idx + 1} 号编组已无在场部队`, 'warn');
             return;
           }
         }
@@ -976,6 +1005,7 @@ class SarhuBattleApp {
     }
     this.cutscenePlayer.dispose();
     this.inputCtrl.dispose();
+    this.deploymentPreview.dispose();
     this.bench?.dispose();
     this.simClient.dispose();
     this.sound.dispose();
@@ -1317,7 +1347,7 @@ class SarhuBattleApp {
     const st = this.simClient.getMetaState();
     this.tutorial.syncMeta({
       paused: st.paused,
-      simSpeed: this.simSpeed,
+      simSpeed: this.effectiveSimSpeed,
       scenario: this.scenario,
       captureProgress: st.trainingCampCapture,
       trainingDrillId: st.trainingDrillId,
@@ -1330,6 +1360,7 @@ class SarhuBattleApp {
   private loadTrainingDrillAction(drillId: TrainingDrillId): void {
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.inputCtrl?.cancelGesture();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1409,7 +1440,7 @@ class SarhuBattleApp {
         'steps',
         {
           paused: this.simClient.getMetaState().paused,
-          simSpeed: this.simSpeed,
+          simSpeed: this.effectiveSimSpeed,
           scenario: this.scenario,
           captureProgress: st.trainingCampCapture,
           hasEngagedEnemy,
@@ -1420,7 +1451,7 @@ class SarhuBattleApp {
       this.tutorialAutoPaused = false;
       this.tutorial.start('reference', {
         paused: st.paused,
-        simSpeed: this.simSpeed,
+        simSpeed: this.effectiveSimSpeed,
         scenario: this.scenario,
         captureProgress: 0,
       });
@@ -1443,6 +1474,7 @@ class SarhuBattleApp {
     this.hud.setTutorialActiveState(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.inputCtrl?.cancelGesture();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1485,7 +1517,7 @@ class SarhuBattleApp {
         this.tutorialAutoPaused = true;
         this.tutorial.start('steps', {
           paused: true,
-          simSpeed: this.simSpeed,
+          simSpeed: this.effectiveSimSpeed,
           scenario: nextScenario,
           captureProgress: st.trainingCampCapture,
         });
@@ -1510,6 +1542,7 @@ class SarhuBattleApp {
   }
 
   private openModeSelect(): void {
+    this.inputCtrl.cancelGesture();
     this.sound.unlock();
     this.tutorial.close('closed', false, false);
     this.tutorialAutoPaused = false;
@@ -1654,7 +1687,7 @@ class SarhuBattleApp {
         this.tutorialAutoPaused = true;
         this.tutorial.start('steps', {
           paused: true,
-          simSpeed: this.simSpeed,
+          simSpeed: this.effectiveSimSpeed,
           scenario: 'training',
           captureProgress: this.simClient.getMetaState().trainingCampCapture,
         });
@@ -1690,6 +1723,7 @@ class SarhuBattleApp {
     this.hud.showBriefing(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.inputCtrl?.cancelGesture();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1791,6 +1825,7 @@ class SarhuBattleApp {
       this.tutorial.resetProgress();
       this.inspectedEnemySquadId = null;
       this.hoveredSquadId = null;
+      this.inputCtrl?.cancelGesture();
       this.customControlGroups.clear();
       this.setAttackMoveMode(false);
       this.vfx.setHoveredSquad(null);
@@ -1841,6 +1876,7 @@ class SarhuBattleApp {
     this.hud.showBriefing(false);
     this.inspectedEnemySquadId = null;
     this.hoveredSquadId = null;
+    this.inputCtrl?.cancelGesture();
     this.customControlGroups.clear();
     this.setAttackMoveMode(false);
     this.vfx.setHoveredSquad(null);
@@ -1872,7 +1908,7 @@ class SarhuBattleApp {
   }
 
   private cycleSimSpeed(dir: 1 | -1 = 1): void {
-    const order: readonly (1 | 2 | 4)[] = [1, 2, 4];
+    const order: readonly SimulationSpeed[] = this.scenario === 'sarhu' ? [.3, 1, 2, 4] : [1, 2, 4];
     const idx = order.indexOf(this.simSpeed);
     const nextIdx =
       dir > 0 ? (idx + 1) % order.length : Math.max(0, idx - 1);
@@ -1880,7 +1916,7 @@ class SarhuBattleApp {
     const curSt = this.simClient.getMetaState();
     this.tutorial.syncMeta({
       paused: curSt.paused,
-      simSpeed: this.simSpeed,
+      simSpeed: this.effectiveSimSpeed,
       scenario: this.scenario,
       captureProgress: curSt.trainingCampCapture,
     });
@@ -1893,6 +1929,7 @@ class SarhuBattleApp {
     forceHud = false,
     substepEvents?: BattleEvent[],
   ): void {
+    this.env.setFieldScreen?.(state.fieldScreen);
     if (this.env.setCampaignCapturePoints) {
       this.env.setCampaignCapturePoints?.(state.capturePoints ?? []);
       this.env.update(state.timeSec, state.campaignAct);
@@ -2008,7 +2045,7 @@ class SarhuBattleApp {
       {
         fps: this.fpsAvg,
         tier: this.tier,
-        simSpeed: this.simSpeed,
+        simSpeed: this.effectiveSimSpeed,
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
         hoveredSquadId: this.hoveredSquadId,
@@ -2021,7 +2058,7 @@ class SarhuBattleApp {
     );
     this.tutorial.syncMeta({
       paused: state.paused,
-      simSpeed: this.simSpeed,
+      simSpeed: this.effectiveSimSpeed,
       scenario: state.scenario,
       captureProgress: state.trainingCampCapture,
       trainingDrillId: state.trainingDrillId,
@@ -2077,7 +2114,7 @@ class SarhuBattleApp {
       {
         fps: this.fpsAvg,
         tier: this.tier,
-        simSpeed: this.simSpeed,
+        simSpeed: this.effectiveSimSpeed,
         inspectedEnemy,
         finaleActive: this.finaleCinematicTimer > 0,
         hoveredSquadId: this.hoveredSquadId,
@@ -2090,7 +2127,7 @@ class SarhuBattleApp {
     );
     this.tutorial.syncMeta({
       paused: state.paused,
-      simSpeed: this.simSpeed,
+      simSpeed: this.effectiveSimSpeed,
       scenario: state.scenario,
       captureProgress: state.trainingCampCapture,
       trainingDrillId: state.trainingDrillId,
@@ -2161,7 +2198,7 @@ class SarhuBattleApp {
       }
     }
 
-    const stepped = this.simClient.tick(dt, this.simSpeed);
+    const stepped = this.simClient.tick(dt, this.effectiveSimSpeed);
     const state = this.simClient.getMetaState();
 
     if (state.paused && !stepped && !this.renderDirty && !camMoved) {
@@ -2202,7 +2239,7 @@ class SarhuBattleApp {
     this.lastSimOutcome = state.outcome;
 
     const renderT0 = performance.now();
-    const visualDt = state.paused ? 0 : Math.min(0.16, dt * this.simSpeed);
+    const visualDt = state.paused ? 0 : Math.min(0.16, dt * this.effectiveSimSpeed);
     this.syncVisuals(state, visualDt, outcomeChanged, this.substepEventsScratch);
     this.renderFrame();
     const renderMs = performance.now() - renderT0;
@@ -2299,11 +2336,11 @@ class SarhuBattleApp {
         this.simClient.setPaused(paused);
         this.refreshHudNow();
       },
-      setSimSpeed: (speed: 1 | 2 | 4) => {
-        this.simSpeed = speed === 2 || speed === 4 ? speed : 1;
+      setSimSpeed: (speed: SimulationSpeed) => {
+        this.simSpeed = speed === .3 && this.scenario === 'sarhu' ? .3 : speed === 2 || speed === 4 ? speed : 1;
         this.refreshHudNow();
       },
-      getSimSpeed: () => this.simSpeed,
+      getSimSpeed: () => this.effectiveSimSpeed,
       restart: () => {
         this.restartBattle();
       },
@@ -2323,7 +2360,7 @@ class SarhuBattleApp {
         const st = this.simClient.getMetaState();
         this.tutorial.start(mode, {
           paused: st.paused,
-          simSpeed: this.simSpeed,
+          simSpeed: this.effectiveSimSpeed,
           scenario: this.scenario,
           captureProgress: st.trainingCampCapture,
         });

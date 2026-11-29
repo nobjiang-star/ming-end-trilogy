@@ -62,6 +62,8 @@ async function measure(page) {
     const points = LEVEL1_CAPTURE_POINTS.map((point, i) => ({
       ...point, owner: i === 0 ? 'neutral' : 'ming', progress: i === 0 ? 0.4 : 1, contested: i === 0,
     }));
+    const landing = world.getObjectByName('west_bank_ford_landing');
+    if (!landing?.isInstancedMesh || landing.count !== 32) throw new Error('Missing timber landing');
     const fortCalls = renderStage('empty fort layer');
     const landmarks = world.getObjectByName('campaign_landmarks');
     if (!landmarks) throw new Error('Missing ground markers');
@@ -74,7 +76,7 @@ async function measure(page) {
     checkStage(9, 2);
     checkStage(10, 3);
     checkStage(0, 1);
-    env.update(9, 2, points);
+    env.update(9, 2, points.map((p,i) => ({...p, owner:i === 0 ? 'ming' : 'neutral'})));
     scene.attach(landmarks);
     const markCalls = renderStage('ground markers');
     env.update(1, 1, points);
@@ -89,6 +91,7 @@ async function measure(page) {
     const training = buildTrainingEnvironment(world);
     const boundaryFlags = world.getObjectsByProperty('name', 'muster_boundary_flag').length;
     if (world.getObjectByName('campaign_landmarks')) throw new Error('Campaign markers leaked into training');
+    if (world.getObjectByName('west_bank_ford_landing')) throw new Error('Ford landing leaked into training');
     training.dispose();
     const vfx = new BattleVfxManager(world);
     for (const scenario of ['sarhu', 'training']) {
@@ -123,9 +126,9 @@ async function measure(page) {
     });
     const result = await measure(page);
     assert.deepEqual(errors, [], 'Browser or shader errors: ' + errors.join('\n'));
-    assert.deepEqual(result, { sites: 0, fortCalls: 0, markCalls: 2,
+    assert.deepEqual(result, { sites: 0, fortCalls: 0, markCalls: 1,
       names: ['cp_suzi_ford', 'cp_east_pass'], boundaryFlags: 2 });
-    console.log('WebGL2 passed: zero fort draws and pick targets, two ground-marker draws, two training flags.');
+    console.log('WebGL2 passed: zero fort draws and pick targets, one active ground-marker draw, two training flags.');
   } finally {
     await browser.close();
   }

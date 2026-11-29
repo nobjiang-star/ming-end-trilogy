@@ -230,6 +230,7 @@ export interface SquadSnapshot {
   morale: number; // 0..100
   fatigue: number; // 0..1 疲劳度
   cohesion: number; // 0..1
+  fieldLoadRatio?: number; // 0..1 第一关鸟铳队的剩余补给
   quiverRatio: number; // 0..1 后金弓步/旗骑箭囊余量
   tacticalFlags: number; // TACTICAL_FLAG 位掩码
   waypoints: Vec2[]; // Shift+右键路径点队列
@@ -392,7 +393,17 @@ export interface SimulationState {
   soldiers: SoldierSnapshot[];
   fortifications?: FortificationRuntimeState[];
   capturePoints?: CapturePointState[];
+  fieldScreen?: import('./campaignScreen').CampaignScreen;
   campaignAct?: number;
+  /** Normal Level 1 only. Completed orders keep their final head counts. */
+  campaignProgress?: {
+    landed: number;
+    landingDefenders: number;
+    onSlope: number;
+    rearOnSlope: number;
+    returnedAfterReport: number;
+    requiredReturn: number;
+  };
   reports: DispatchReport[];
   events: BattleEvent[];
 }

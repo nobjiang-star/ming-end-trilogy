@@ -514,6 +514,14 @@ export class LaterJinAIController {
           ...wave.spec,
           count: Math.max(12, Math.round(wave.spec.count * waveScale)),
         };
+        // Let the second echelon form on its entry ridge before moving in.
+        // The player can bring up the slower rear foot companies at marching pace.
+        if (storySchedule && wave.waveIndex === 2) scaledSpec.activationDelaySec = 55;
+        if (storySchedule && wave.waveIndex >= 3) {
+          // The pressure columns enter from the east, leaving the west road open.
+          scaledSpec.spawnX = 290 + wave.spec.spawnX * .25;
+          scaledSpec.spawnZ = wave.spec.spawnZ * .55;
+        }
         this.registerSquad(scaledSpec, timeSec);
         newSpawns.push(scaledSpec);
       }
@@ -545,7 +553,7 @@ export class LaterJinAIController {
     const heldPoints = capturePoints.filter(cp => cp.owner === 'ming' &&
       (cp.id === 'cp_east_pass' || cp.id === 'cp_suzi_ford'));
     const bridgeheadEstablished = storySchedule && heldPoints.some(cp => cp.id === 'cp_suzi_ford');
-    if (heldPoints.length) {
+    if (!storySchedule && heldPoints.length) {
       const available = jinActive.filter(sq => {
         const mem = this.memories.get(sq.id);
         return mem?.retakePriority && timeSec >= mem.activationTimeSec && sq.orderState !== 'ROUTED';
@@ -639,6 +647,17 @@ export class LaterJinAIController {
         continue;
       }
 
+      // The main body secures the hillside. Only the final mounted detachment
+      // follows the retreat down to the west road.
+      if (storySchedule && bridgeheadEstablished && jin.id !== 'jin-cav-4' &&
+          !mingActive.some(sq => sq.centerX >= -76 && sq.orderState !== 'ROUTED' && sq.command !== 'WITHDRAW')) {
+        const x = -30 + Math.abs(mem.spawnX % 80);
+        const z = 25 + mem.spawnZ % 75;
+        directives.set(jin.id, { squadId: jin.id, mode: 'FLANK_MANEUVER', command: 'MOVE',
+          targetX: x, targetZ: z, facing: safeAtan2(x - jin.centerX, z - jin.centerZ, jin.facing),
+          preferMelee: false, targetSquadId: null });
+        continue;
+      }
       const point = retakes.get(jin.id);
       if (point) {
         // Approach inside the scoring radius on the spawn-facing side, outside

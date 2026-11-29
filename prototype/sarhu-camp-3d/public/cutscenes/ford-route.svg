@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+  <rect width="960" height="540" fill="#e8dcc1"/>
+  <path d="M448 -20 Q330 100 399 225 T389 560" fill="none" stroke="#9baead" stroke-width="70"/>
+  <g fill="none" stroke-linecap="round" stroke-width="4">
+    <path d="M234 246 Q329 216 480 244 L644 192 m-16 -4 16 4 -9 14" stroke="#81503c"/>
+    <path d="M650 224 Q602 323 288 347 m12 -12 -12 12 15 7" stroke="#44595c" stroke-dasharray="9 6"/>
+  </g>
+  <g fill="#51362b"><circle cx="480" cy="244" r="7"/><circle cx="650" cy="190" r="7"/></g>
+  <g font-family="serif" fill="#332f29" font-size="25">
+    <text x="188" y="213">河西待渡</text><text x="464" y="282">① 抢滩接应</text>
+    <text x="612" y="159">② 后队争高地</text><text x="216" y="387">③ 远报西撤</text>
+    <text x="480" y="450" text-anchor="middle" font-size="19">【玩法改编】河口行程示意 · 不计比例</text>
+  </g>
+</svg>

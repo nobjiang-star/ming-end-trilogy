@@ -23,6 +23,7 @@ import {
   SARHU_OPENING,
   TRAINING_WORLD,
   WORLD,
+  getMapRegion,
   getMaxTraversableSlope,
   isArtilleryUnit,
   isCavalryUnit,
@@ -133,6 +134,7 @@ import {
   type SquadMoveTarget,
 } from './formations';
 import { DEPLOYMENT_HINT, POSTURE_GUIDE, DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
+import { crossesScreen, type CampaignScreen } from '../shared/campaignScreen';
 import { CampaignRoutes } from './campaignRoutes';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
@@ -200,6 +202,8 @@ interface InternalSoldier {
   rampartFacing: number;
   rampartCoverCos: number;
 }
+
+const CAMPAIGN_LOADS_PER_MEMBER = 12;
 
 interface InternalSquad {
   squadIndex: number;
@@ -272,6 +276,8 @@ interface InternalSquad {
   aiOrbitSpeedMul: number;
   aiTargetSquadId: string | null;
   quiverRatio: number;
+  /** Finite abstract supplies for a campaign matchlock formation. */
+  fieldLoads?: number;
   meleeBoggedSec: number;
   cavalryVolleyBatchTimer: number;
   cavalryPendingVolleyShots: number;
@@ -342,16 +348,28 @@ const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
 const CAV_CHARGE_EVENT_CD = 10.0;
 const UPHILL_SLOPE_THRESHOLD = Math.tan((10 * Math.PI) / 180); // ~0.1763 (10°)
 
-// First two campaign orders are sustained muster checks. IDs remain stable for
-// saved camera/UI bindings. Neither location has a garrison or a gate.
-const FIELD_ORDERS = LEVEL1_CAPTURE_POINTS.map(point => ({
-  ...point,
-  required: point.id === 'cp_suzi_ford' ? 60 : 96,
-  rearRequired: point.id === 'cp_suzi_ford' ? 0 : 24,
-}));
+// The markers name stretches of shoreline and hillside. Crossing a line counts
+// immediately, including soldiers who march past the map marker.
+const LANDING_STRENGTH = 60;
+const SLOPE_STRENGTH = 260;
+const REAR_STRENGTH = 120;
+const REAR_SCREEN_TRIGGER = 48;
+const FINAL_WAVE_AFTER_REPORT_SEC = 45;
+const APPROACH_DEPTH = 26;
+const CORRIDOR_HALF_WIDTH = 60;
+const LANDING_GUARD = 'jin-arch-1';
+const CAMPAIGN_REAR: ReadonlyArray<readonly [string, string, UnitType, number, number]> = [
+  ['ming-fire-1', '后队·鸟铳', 'ming_matchlock', -43, 8],
+  ['ming-cav-1', '后队·游骑', 'ming_cavalry', -61, 19],
+  ['ming-spear-2', '后队·长枪', 'ming_spearman', -69, -7],
+  ['ming-shield-2', '后队·刀牌', 'ming_shield_guard', -85, 18],
+  ['ming-arch-2', '后队·步弓', 'ming_archer', -97, -8],
+  ['ming-fire-2', '后队·右列鸟铳', 'ming_matchlock', -105, 24],
+];
+const REAR_IDS = new Set(CAMPAIGN_REAR.map(([id]) => id));
 const CROSSING_ORDER = '选中先遣三队，经浅滩前往①渡河接应';
 const MUSTER_ORDER = '后队已到河西，重新全选并前往②东岸集结';
-const WITHDRAW_ORDER = '吉林崖远报已至，选中各队按 R 沿浅滩西撤';
+const WITHDRAW_ORDER = '吉林崖远报已至，可按 R 沿浅滩西撤，也可留阵击溃围军';
 
 export class BattleSimulation {
   private readonly dispatchSource: DispatchReport[];
@@ -387,7 +405,8 @@ export class BattleSimulation {
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
   private capturePoints: CapturePointState[] = [];
-  private readonly fieldCounts = FIELD_ORDERS.map(() => ({ ming: 0, rear: 0, jin: 0 }));
+  private readonly fieldCounts = LEVEL1_CAPTURE_POINTS.map(() => ({ ming: 0, rear: 0, jin: 0 }));
+  private landingGuardYielding = false;
   private readonly arrivedOnEastBank = new Set<InternalSoldier>();
   private returnedAfterReport = 0;
   private campaignAct = 1;
@@ -445,6 +464,7 @@ export class BattleSimulation {
   };
   private simTick = 0;
 
+  private fieldScreen?: CampaignScreen;
   private campaignRoutes?: CampaignRoutes;
   private rngState = 16190301;
 
@@ -481,6 +501,7 @@ export class BattleSimulation {
     }
 
     setActiveScenario(this.scenario);
+    this.fieldScreen = undefined;
     this.campaignRoutes = this.scenario === 'sarhu' && this.deployment === 'campaign' ? new CampaignRoutes() : undefined;
     invalidateTerrainCache();
 
@@ -511,6 +532,7 @@ export class BattleSimulation {
     this.jilinReinforcementTriggered = false;
     this.campaignAct = 1;
     this.triggeredCutscenes.clear();
+    this.landingGuardYielding = false;
     this.arrivedOnEastBank.clear();
     this.returnedAfterReport = 0;
     for (const counts of this.fieldCounts) counts.ming = counts.rear = counts.jin = 0;
@@ -568,9 +590,9 @@ export class BattleSimulation {
     } else if (this.deployment === 'campaign') {
       this.activeDispatches = [{ id: 'ford-orders', timeSec: 0, tag: '渡口军令', theater: 'player',
         title: '【玩法改编】重车留在河西，先遣三队候令',
-        body: `${CROSSING_ORDER}。站稳后，鸟铳与游骑将在河西候令。` }];
+        body: `${CROSSING_ORDER}。先遣上岸迫退守哨后，后队六阵在河西候令。` }];
       this.objectiveText = CROSSING_ORDER;
-      const reinforcementScale = .25;
+      const reinforcementScale = 1.2;
       this.ai.reset(reinforcementScale);
       this.spawnCrossingEchelon(false);
       this.wave1InitialJin = this.jinInitial;
@@ -1220,6 +1242,15 @@ export class BattleSimulation {
   }
 
   public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
+    // Routed soldiers keep fleeing. A selected detachment remembers the recall
+    // and joins the west road from its actual rally position.
+    if (this.campaignRoutes && cmd === 'WITHDRAW') {
+      for (const sq of this.squads) {
+        if (sq.selected && sq.isVanguardPlayer && sq.orderState === 'ROUTED' && !sq.evacuated) {
+          sq.resumeWithdrawAfterRally = true;
+        }
+      }
+    }
     const obeying = this.collectObeyingSelectedMingSquads();
     if (obeying.length === 0) return;
     if (this.scenario === 'training') this.trainingOrdered = true;
@@ -1332,6 +1363,11 @@ export class BattleSimulation {
         if (threat) {
           sq.facing = safeAtan2(threat.centerX - sq.centerX, threat.centerZ - sq.centerZ, sq.facing);
         }
+        if (this.campaignRoutes && !this.fieldScreen && this.campaignAct >= 2 &&
+            sq.unitType === 'ming_spearman' && !sq.inFord && sq.meleeRatio === 0 &&
+            getMapRegion(sq.centerX, sq.centerZ) === 'east_peninsula') {
+          this.fieldScreen = { x: sq.centerX, z: sq.centerZ, facing: sq.facing, expires: this.timeSec + 90 };
+        }
       } else if (cmd === 'STOP') {
         if (isArtilleryUnit(sq.unitType)) for (const m of sq.members) m.wagonReforming = false;
         sq.attackTargetSquadId = null;
@@ -1354,7 +1390,7 @@ export class BattleSimulation {
         const threat = groundCharge ? null :
           curTgt && !curTgt.evacuated && curTgt.aliveCount > 0
             ? curTgt
-            : this.findNearestEnemySquad(sq, 150);
+            : this.findNearestEnemySquad(sq, this.campaignRoutes && cmd === 'CHARGE' ? 60 : 150);
         if (threat) {
           sq.attackTargetSquadId = threat.id;
           sq.command = effectiveCmd;
@@ -1441,39 +1477,35 @@ export class BattleSimulation {
     return this.getState();
   }
 
-  private updateFieldOrder(index: number, cp: CapturePointState, dt: number): void {
+  private updateFieldOrder(index: number, cp: CapturePointState): void {
+    if (cp.owner === 'ming') return;
+    const landing = index === 0;
     const counts = this.fieldCounts[index];
     counts.ming = counts.rear = counts.jin = 0;
     for (const sq of this.squads) {
       if (sq.evacuated || sq.isAmbient || sq.orderState === 'ROUTED' || sq.command === 'WITHDRAW') continue;
-      if (sq.faction === 'ming' && !sq.isVanguardPlayer) continue;
-      let inside = 0;
-      for (const s of sq.members) {
-        if (!s.alive || (s.x - cp.x) ** 2 + (s.z - cp.z) ** 2 > cp.radius ** 2) continue;
-        inside++;
-        if (sq.faction === 'ming') this.arrivedOnEastBank.add(s);
-      }
-      if (sq.faction === 'laterjin') counts.jin += inside;
-      else {
-        counts.ming += inside;
-        if (sq.id === 'ming-fire-1' || sq.id === 'ming-cav-1') counts.rear += inside;
+      const guard = sq.id === LANDING_GUARD;
+      if (!sq.isVanguardPlayer && !guard) continue;
+      const rear = REAR_IDS.has(sq.id);
+      for (const soldier of sq.members) {
+        if (!soldier.alive || Math.abs(soldier.z - cp.z) > CORRIDOR_HALF_WIDTH || soldier.x < cp.x - APPROACH_DEPTH) continue;
+        if (guard) {
+          if (landing && soldier.x <= cp.x + 32) counts.jin++;
+        } else if (getMapRegion(soldier.x, soldier.z) === 'east_peninsula' && !isInRiverFord(soldier.x, soldier.z)) {
+          counts.ming++;
+          if (rear) counts.rear++;
+        }
       }
     }
-    const rule = FIELD_ORDERS[index];
-    cp.contested = counts.ming > 0 && counts.jin > 0;
-    // Holding at least 2:1 against local opposition can complete a muster.
-    // A lone pursuer cannot pin the army or reclaim the crossing after it leaves.
-    if (counts.ming >= rule.required && counts.rear >= rule.rearRequired && counts.ming >= 2 * counts.jin) {
-      cp.progress = Math.min(1, cp.progress + dt / rule.captureDurationSec);
-      if (cp.progress === 1) cp.owner = 'ming';
-    } else if (cp.owner === 'ming') {
-      if (counts.jin >= 10 && counts.jin > counts.ming) {
-        cp.progress = Math.max(0, cp.progress - dt / rule.captureDurationSec);
-        if (cp.progress === 0) cp.owner = 'laterjin';
-      }
+    cp.contested = landing && counts.ming > 0 && counts.jin > 0;
+    if (landing) {
+      if (counts.ming >= LANDING_STRENGTH) this.landingGuardYielding = true;
+      cp.progress = Math.min(counts.ming / LANDING_STRENGTH, counts.jin ? .9 : 1);
     } else {
-      cp.progress = 0;
+      if (counts.rear >= REAR_SCREEN_TRIGGER) this.forceWave3 = true;
+      cp.progress = Math.min(1, counts.ming / SLOPE_STRENGTH, counts.rear / REAR_STRENGTH);
     }
+    if (cp.progress === 1) cp.owner = 'ming';
   }
 
   private updateLevel1CapturePoints(dt: number): void {
@@ -1483,7 +1515,7 @@ export class BattleSimulation {
       const cp = this.capturePoints[i];
       if (this.deployment === 'campaign' && i === 1 && this.campaignAct < 2) continue;
       if (this.deployment === 'campaign') {
-        this.updateFieldOrder(i, cp, dt);
+        this.updateFieldOrder(i, cp);
         continue;
       }
       const def = LEVEL1_CAPTURE_POINTS[i];
@@ -1573,8 +1605,10 @@ export class BattleSimulation {
       const sinceBeacon = this.timeSec - this.beaconTime;
       this.battleStage = this.campaignAct + 1;
       if (this.campaignAct === 3) {
-        this.forceWave3 = sinceBeacon >= 175;
-        this.forceWave4 = sinceBeacon >= 260;
+        if (!this.forceWave4) {
+          this.forceWave4 = sinceBeacon >= FINAL_WAVE_AFTER_REPORT_SEC ||
+            this.squads.some(sq => sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0 && sq.command === 'WITHDRAW');
+        }
         this.nightTorchIntensity = smoothStep(60, 155, sinceBeacon);
       }
       this.objectiveText = this.campaignAct === 1 ? CROSSING_ORDER : this.campaignAct === 2 ? MUSTER_ORDER : WITHDRAW_ORDER;
@@ -1810,6 +1844,7 @@ export class BattleSimulation {
     out.morale = Math.round(sq.morale * 10) * 0.1;
     out.fatigue = Math.round(sq.fatigue * 100) * 0.01;
     out.cohesion = Math.round(sq.cohesion * 100) * 0.01;
+    out.fieldLoadRatio = sq.fieldLoads === undefined ? undefined : Math.round(100 * sq.fieldLoads / (sq.initialCount * CAMPAIGN_LOADS_PER_MEMBER)) / 100;
     out.quiverRatio = Math.round(sq.quiverRatio * 100) * 0.01;
     out.tacticalFlags = sq.tacticalFlags;
     out.waypoints = sq.waypoints.length > 0 ? sq.waypoints.map((w) => ({ x: w.x, z: w.z })) : [];
@@ -1902,23 +1937,25 @@ export class BattleSimulation {
         battleRating = mingAlive / Math.max(1, this.mingInitial) >= 0.65 ? '甲' : '乙';
       }
     } else if (this.deployment === 'campaign') {
-      for (const [i, rule] of FIELD_ORDERS.entries()) {
+      for (const [i, point] of LEVEL1_CAPTURE_POINTS.entries()) {
         const o = this.objectivesCache[i];
         const count = this.fieldCounts[i];
         const done = i === 0 ? this.obj1Done : this.obj2Done;
-        o.title = rule.name;
-        o.detail = `到场至少${rule.required}人${rule.rearRequired ? `（含后队${rule.rearRequired}人）` : ''}，保持${rule.captureDurationSec}秒，兵力至少为圈内敌军两倍`;
+        o.title = point.name;
+        o.detail = i === 0 ? `先遣${LANDING_STRENGTH}人登上东岸，迫使滩头守哨退让`
+          : `后队从河西开拔，至少${REAR_STRENGTH}名后队与先遣合计${SLOPE_STRENGTH}人到达东坡`;
         o.status = done ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
-        o.progressText = done ? '已完成' : this.campaignAct < i + 1 ? '待渡河接应'
-          : `到场${count.ming}/${rule.required}${rule.rearRequired ? ` 后队${count.rear}/${rule.rearRequired}` : ''} 敌${count.jin} · ${Math.floor(this.capturePoints[i].progress * rule.captureDurationSec)}秒`;
+        o.progressText = done ? '已完成' : i === 0 ? `到岸${count.ming}/${LANDING_STRENGTH} · 滩头守哨${count.jin}人`
+          : this.campaignAct === 1 ? '待渡河接应' : `到坡${count.ming}/${SLOPE_STRENGTH} · 后队${count.rear}/${REAR_STRENGTH}`;
       }
       const afterReport = this.returnedAfterReport;
       const required = Math.ceil(this.mingInitial * 0.3);
-      const complete = this.campaignAct === 3 && this.outcome === 'EVACUATED_PARTIAL' && afterReport >= required;
-      o3.title = '远报西撤';
-      o3.detail = '随时可按 R。远报后须撤回到过接应或集结区的兵员，占已投入兵力30%，余队撤离或断后至最后';
+      const breakthrough = this.outcome === 'TACTICAL_BREAKTHROUGH';
+      const complete = breakthrough || (this.campaignAct === 3 && this.outcome === 'EVACUATED_PARTIAL' && afterReport >= required);
+      o3.title = '远报西撤或留阵破围';
+      o3.detail = '远报后可按 R 撤回登过东岸的兵员，须达投入兵力三成，余队撤离或断后至最后。也可留阵迎战三波援军，直至围军全溃。';
       o3.status = complete ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
-      o3.progressText = this.campaignAct === 3 ? `远报后撤出 ${afterReport}/${required}人`
+      o3.progressText = breakthrough ? '围军全溃，局部破围' : this.campaignAct === 3 ? `远报后撤出 ${afterReport}/${required}人 · 敌援${this.waveIndex - 1}/3波`
         : this.outcome === 'ONGOING' ? '待吉林崖远报' : `提前撤回 ${this.evacuatedSoldiers}人`;
       battleRating = complete ? '甲' : this.evacuatedSoldiers >= required ? '乙' : '丙';
     } else {
@@ -1990,6 +2027,11 @@ export class BattleSimulation {
 
     return {
       scenario: this.scenario,
+      campaignProgress: this.campaignRoutes ? {
+        landed: this.fieldCounts[0].ming, landingDefenders: this.fieldCounts[0].jin,
+        onSlope: this.fieldCounts[1].ming, rearOnSlope: this.fieldCounts[1].rear,
+        returnedAfterReport: this.returnedAfterReport, requiredReturn: Math.ceil(.3 * this.mingInitial),
+      } : undefined,
       fieldGuideIndex: this.scenario === 'training' && this.guideIndex < this.guideEnd ? this.guideIndex : undefined,
       trainingCampCapture: this.trainingCampCapture,
       trainingDrillId: this.trainingDrillId,
@@ -2020,6 +2062,7 @@ export class BattleSimulation {
       stalemateWarning: this.stalemateWarning,
       squads: this.squadsOutCache,
       fortifications: this.fortOutputCache,
+      fieldScreen: this.fieldScreen && this.fieldScreen.expires > this.timeSec ? { ...this.fieldScreen } : undefined,
       capturePoints: this.capturePoints.map((c) => ({ ...c })),
       campaignAct: this.campaignAct,
       reports: [...this.triggeredReports],
@@ -2151,26 +2194,21 @@ export class BattleSimulation {
     this.objectiveText = '敌军十阵已从东侧入场。';
   }
 
-  /**
-   * 萨尔浒十一营先锋开局（【玩法改编】先行军 + 后继纵深）：
-   * 前排四营（盾1/2、枪1/2）在台地接触位；后排七营（枪3、铳1/2、弓1/2、骑1/2）沿交汇浅滩→台地进军轴后置。
-   * 1.0x 严格合计 1,000 人、0.5x 严格合计 501 人；拉阵下令走统一五层自动分层。
-   */
+  /** 【玩法改编】河西先遣三队候令，滩头让出后再投入六支后队。 */
   private spawnCrossingEchelon(reserve: boolean): void {
     const ford = WORLD.suziConfluenceFord;
     const muster = (id: string, name: string, unit: UnitType, count: number, dx: number, dz: number) =>
       this.createSquad(id, name, 'ming', unit, count, ford.x + dx, ford.z + dz,
         1.55, 'HOLD_FORMATION', 0, true);
     if (reserve) {
-      muster('ming-fire-1', '后队·鸟铳', 'ming_matchlock', 80, -43, 8);
-      muster('ming-cav-1', '后队·游骑', 'ming_cavalry', 40, -61, 19);
+      for (const [id, name, unit, dx, dz] of CAMPAIGN_REAR) muster(id, name, unit, 100, dx, dz);
       return;
     }
     muster('ming-shield-1', '先遣·刀牌', 'ming_shield_guard', 80, -46, -5);
     muster('ming-spear-1', '先遣·长枪', 'ming_spearman', 80, -65, 0);
     muster('ming-arch-1', '先遣·步弓', 'ming_archer', 40, -81, 7);
     const lookout: JinSquadSpawnSpec = { ...INITIAL_JIN_SQUADS[0], count: 20,
-      name: '东坡守望哨', spawnX: 64, spawnZ: 72, activationDelaySec: Infinity };
+      id: LANDING_GUARD, name: '滩头守哨', spawnX: -103, spawnZ: 28, activationDelaySec: Infinity };
     this.spawnJinSquad(lookout);
     this.ai.registerSquad(lookout, 0);
   }
@@ -2491,6 +2529,7 @@ export class BattleSimulation {
       aiWeaponMode: unitType === 'laterjin_heavy_melee' ? 1 : 0,
       aiOrbitSpeedMul: 1.0,
       aiTargetSquadId: null,
+      fieldLoads: this.campaignRoutes && unitType === 'ming_matchlock' ? count * CAMPAIGN_LOADS_PER_MEMBER : undefined,
       quiverRatio:
         unitType === 'laterjin_cavalry' ||
         unitType === 'laterjin_archer' ||
@@ -3135,7 +3174,7 @@ export class BattleSimulation {
       dt,
       this.timeSec,
       this.aiViewsCache,
-      this.jilinReinforcementTriggered,
+      this.campaignRoutes ? this.obj1Done : this.jilinReinforcementTriggered,
       this.forceWave3,
       this.forceWave4,
       this.capturePoints,
@@ -3157,6 +3196,12 @@ export class BattleSimulation {
         sq.targetZ = sq.fordBreakoutTargetZ;
         sq.facing = safeAtan2(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ, sq.facing);
         sq.aiPreferMelee = sq.unitType === 'laterjin_heavy_melee' || sq.quiverRatio <= 0.15;
+        continue;
+      }
+      if (this.campaignRoutes && sq.id === LANDING_GUARD && this.landingGuardYielding && this.campaignAct < 3) {
+        this.applyDirective(sq, { ...dir, mode: 'DISENGAGE_REGROUP', command: 'MOVE',
+          targetX: 45, targetZ: 75, facing: safeAtan2(45 - sq.centerX, 75 - sq.centerZ, sq.facing),
+          preferMelee: false, targetSquadId: null });
         continue;
       }
       this.applyDirective(sq, dir);
@@ -3234,6 +3279,15 @@ export class BattleSimulation {
 
     for (const sq of this.squads) {
       if (sq.evacuated || sq.aliveCount <= 0) continue;
+      if (this.campaignRoutes && sq.isVanguardPlayer && sq.orderState !== 'ROUTED' && sq.command !== 'WITHDRAW') {
+        const ford = this.capturePoints[0];
+        for (const soldier of sq.members) {
+          if (soldier.alive && soldier.x >= ford.x - APPROACH_DEPTH && !this.arrivedOnEastBank.has(soldier) &&
+              getMapRegion(soldier.x, soldier.z) === 'east_peninsula' && !isInRiverFord(soldier.x, soldier.z)) {
+            this.arrivedOnEastBank.add(soldier);
+          }
+        }
+      }
       if (sq.chargeSurgeTimer > 0) {
         sq.chargeSurgeTimer = Math.max(0, sq.chargeSurgeTimer - dt);
       }
@@ -4131,6 +4185,11 @@ export class BattleSimulation {
 
       if (s.unitType === 'laterjin_cavalry' && sq.orderState !== 'ROUTED') {
         stateSpeedMul *= sq.aiOrbitSpeedMul;
+        if (this.fieldScreen && this.fieldScreen.expires > this.timeSec && crossesScreen(s.x, s.z, this.fieldScreen)) {
+          stateSpeedMul *= 0.58;
+          s.chargeImpactReady = false;
+          s.chargeRearmTimer = 0;
+        }
       }
 
       const chargingApproach =
@@ -4678,6 +4737,15 @@ export class BattleSimulation {
     return hypot(targetSq.centerX - gc.x, targetSq.centerZ - gc.z) <= 18.0;
   }
 
+  /** The rear echelon can restock at the landing after it has been secured. */
+  private atFieldSupply(sq: InternalSquad): boolean {
+    const landing = this.capturePoints[0];
+    return !!this.campaignRoutes && this.campaignAct >= 2 && landing?.owner === 'ming' &&
+      !landing.contested && !sq.inFord && sq.timeSinceDamage >= 4 && sq.meleeRatio === 0 &&
+      (sq.command === 'STOP' || sq.command === 'HOLD_FORMATION') &&
+      hypot(sq.centerX - landing.x, sq.centerZ - landing.z) <= landing.radius;
+  }
+
   private updateMingArcherSquad(sq: InternalSquad, dt: number): void {
     // 步弓曲射不受狂风黄沙减益（ADR-049 测试契约）
     sq.volleyCooldown = Math.max(0, sq.volleyCooldown - dt);
@@ -4686,7 +4754,7 @@ export class BattleSimulation {
       sq.quiverRatio > 0 ? clamp(1 - sq.volleyCooldown / baseInterval, 0, 1) : 0;
 
     // 在友军营垒或大营内缓慢补箭，维持守垒长期齐射（上限对齐 QUIVER_SIZE）
-    if (sq.onWallCount > 0 || sq.garrisonFortId || sq.inCamp) {
+    if (this.campaignRoutes ? this.atFieldSupply(sq) : (sq.onWallCount > 0 || sq.garrisonFortId || sq.inCamp)) {
       for (let i = 0; i < sq.members.length; i++) {
         const m = sq.members[i];
         if (m.alive && m.unitType === 'ming_archer' && m.arrowsLeft < MING_ARCHER_TUNING.QUIVER_SIZE && (this.simTick & 15) === (i & 15)) {
@@ -4918,6 +4986,13 @@ export class BattleSimulation {
   }
 
   private updateMatchlockSquad(sq: InternalSquad, dt: number): void {
+    if (sq.fieldLoads !== undefined) {
+      const capacity = sq.initialCount * CAMPAIGN_LOADS_PER_MEMBER;
+      if (sq.fieldLoads < capacity && this.atFieldSupply(sq)) {
+        sq.fieldLoads = Math.min(capacity, sq.fieldLoads + sq.aliveCount * 0.4 * dt);
+      }
+      if (sq.fieldLoads < 1) return;
+    }
     const distToTarget = hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ);
     const isMoving =
       sq.onWallCount === 0 &&
@@ -5073,7 +5148,8 @@ export class BattleSimulation {
       let wallX = 0;
       let wallY = 0;
       let wallZ = 0;
-      for (let i = 0; i < aliveLen && shooters < maxShooters; i++) {
+      const shotLimit = sq.fieldLoads === undefined ? maxShooters : Math.min(maxShooters, Math.floor(sq.fieldLoads));
+      for (let i = 0; i < aliveLen && shooters < shotLimit; i++) {
         const s = aliveList[i];
         if (s.unitType === 'ming_matchlock' && !s.inMelee && (!useRankSplit || s.slotRank === activeRank)) {
           shooters++;
@@ -5088,6 +5164,7 @@ export class BattleSimulation {
         }
       }
       if (shooters === 0) return;
+      if (sq.fieldLoads !== undefined) sq.fieldLoads -= shooters;
 
       sq.volleyReady = 0;
       if (isSalvo) {
@@ -6007,6 +6084,8 @@ export class BattleSimulation {
   private updateMoraleAndOrder(dt: number): void {
     const newlyRouted: InternalSquad[] = [];
     const lossDecay = Math.exp(-dt / 2.2);
+    const flagSquad = this.campaignRoutes ? this.squadMap.get('ming-shield-1') : undefined;
+    const flag = flagSquad && !flagSquad.evacuated && flagSquad.orderState !== 'ROUTED' ? flagSquad.members[0] : undefined;
 
     for (const sq of this.squads) {
       if (sq.evacuated || sq.aliveCount <= 0) continue;
@@ -6113,7 +6192,7 @@ export class BattleSimulation {
                   sq.centerZ - TRAINING_WORLD.mingBaseCenter.z,
                 ) <= 26
               : sq.inCamp
-            : false;
+            : !!flag?.alive && hypot(sq.centerX - flag.x, sq.centerZ - flag.z) <= 40;
         if (sq.faction === 'ming' && nearBanner && sq.morale < 85 && sq.flankPressureThisStep <= 0) {
           this.applyMoraleDelta(sq, 0.45 * recoveryMul * dt);
         }
@@ -6167,6 +6246,7 @@ export class BattleSimulation {
           sq.routedDurationSec = 0;
           if (sq.resumeWithdrawAfterRally) {
             sq.command = 'WITHDRAW';
+            sq.withdrawWaypointIdx = this.pickEntryWithdrawalWaypoint(sq.centerX, sq.centerZ);
           } else {
             sq.command = 'STOP';
             sq.targetX = sq.centerX;
@@ -6701,6 +6781,11 @@ export class BattleSimulation {
 
     if (this.deployment === 'campaign') {
       if (this.campaignAct === 3) {
+        if (jinFighting === 0 && vanguardNonWithdrawingActive > 0 && this.waveIndex === 4 &&
+            REINFORCEMENT_WAVES.every(wave => this.squadMap.has(wave.spec.id))) {
+          this.outcome = 'TACTICAL_BREAKTHROUGH';
+          return;
+        }
         for (const event of this.frameEvents) {
           if (event.type !== 'squad_evacuated' || !event.squadId) continue;
           const squad = this.squadMap.get(event.squadId);

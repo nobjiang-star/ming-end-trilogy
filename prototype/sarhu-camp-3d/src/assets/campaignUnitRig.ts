@@ -40,11 +40,17 @@ const pigments = {
 } as const;
 type Pigment = keyof typeof pigments;
 const materials = new Map<Pigment, THREE.MeshStandardMaterial>();
+// Values also feed the VAT roughness/metalness vertex attributes.
+const finish: Record<Pigment, [number, number]> = {
+  iron: [.57, .62], steel: [.32, .78], brass: [.43, .68],
+  hide: [.67, 0], skin: [.8, 0], wood: [.76, 0], horse: [.72, 0],
+  red: [.94, 0], blue: [.94, 0], umber: [.86, 0], wool: [.98, 0], ochre: [.88, 0],
+};
 function material(p: Pigment) {
   let mat = materials.get(p);
   if (!mat) {
-    const metal = p === 'iron' || p === 'steel' || p === 'brass';
-    mat = new THREE.MeshStandardMaterial({ color: pigments[p], roughness: metal ? .52 : .9, metalness: metal ? .65 : 0 });
+    const [roughness, metalness] = finish[p];
+    mat = new THREE.MeshStandardMaterial({ color: pigments[p], roughness, metalness });
     mat.userData.armyPbr = { roughness: mat.roughness, metalness: mat.metalness, teamMask: p === 'red' || p === 'blue' ? 1 : 0, horseMask: p === 'horse' ? 1 : 0 };
     materials.set(p, mat);
   }
@@ -69,20 +75,20 @@ function piece(parent: THREE.Object3D, name: string, geo: THREE.BufferGeometry, 
 function limb(length: number, upper: number, lower: number, sides = 4) {
   return loft(sides, [-length, lower, lower * .84], [0, upper, upper * .84]);
 }
-function mount(root: THREE.Group): Required<Pick<SoldierRig, 'horsePelvis' | 'horseNeck' | 'horseTail' | 'horseLegs'>> {
+function mount(root: THREE.Group, cloth: Pigment): Required<Pick<SoldierRig, 'horsePelvis' | 'horseNeck' | 'horseTail' | 'horseLegs'>> {
   const horsePelvis = joint(root, 'horse', 0, 1.14);
-  const barrel = piece(horsePelvis, 'bare-coat', loft(7, [-.77, .18, .22], [-.48, .32, .35], [.34, .31, .37], [.72, .19, .26]), 'horse');
+  const barrel = piece(horsePelvis, 'bare-coat', loft(7, [-.79, .19, .24, -.035], [-.48, .33, .36], [.34, .31, .39, -.035], [.72, .19, .26]), 'horse');
   barrel.rotation.x = Math.PI / 2;
   const horseNeck = joint(horsePelvis, 'neck', 0, .12, .52);
   piece(horseNeck, 'neck-coat', loft(6, [-.09, .19, .24], [.37, .16, .21, .13], [.64, .115, .14, .25]), 'horse');
   piece(horseNeck, 'muzzle', loft(6, [.36, .081, .112, .52], [.54, .12, .21, .43], [.71, .116, .14, .27]), 'horse');
-  piece(horseNeck, 'mane', loft(4, [.03, .035, .07, -.17], [.35, .05, .08, -.065], [.67, .039, .065, .14]), 'wool');
+  piece(horseNeck, 'mane', loft(4, [.03, .045, .12, -.17], [.35, .057, .12, -.065], [.71, .043, .07, .14]), 'wool');
   for (const side of [-1, 1]) {
     piece(horseNeck, 'ear', loft(3, [0, .05, .052], [.15, .013, .017, -.03]), 'horse', side * .075, .68, .23);
   }
   const horseTail = joint(horsePelvis, 'tail', 0, .13, -.68);
   piece(horseTail, 'tail-hair', loft(4, [-.72, .048, .055, -.12], [-.39, .095, .082, -.14], [0, .06, .067]), 'wool');
-  piece(horsePelvis, 'felt-pad', loft(5, [.17, .33, .37], [.295, .29, .35]), 'red');
+  piece(horsePelvis, 'felt-pad', loft(6, [.10, .35, .39], [.295, .29, .35]), cloth);
   piece(horsePelvis, 'leather-saddle', loft(5, [.265, .265, .32], [.35, .23, .28]), 'hide');
   const horseLeg = (x: number, z: number) => {
     const upper = joint(horsePelvis, 'leg', x, -.11, z);
@@ -138,7 +144,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
   const isCavalry = isCavalryUnit(unitType), ming = unitType.startsWith('ming_');
   const heavy = unitType === 'laterjin_heavy_melee', gunner = unitType === 'ming_matchlock';
   const cloth = ming ? 'red' : 'blue';
-  const horse = isCavalry ? mount(root) : undefined;
+  const horse = isCavalry ? mount(root, cloth) : undefined;
   const pelvis = joint(horse?.horsePelvis ?? root, 'pelvis', 0, isCavalry ? .34 : .9, isCavalry ? -.02 : 0);
   if (isCavalry) pelvis.userData.upperBodyZone = 3;
   const torso = joint(pelvis, 'torso', 0, .04);
@@ -153,7 +159,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
   const head = joint(torso, 'head', 0, .58, .007);
   piece(head, 'face', loft(7, [-.12, .072, .082, .02], [-.052, .107, .111, .012], [.079, .115, .107]), 'skin');
   const broadBrim = gunner || unitType === 'ming_archer';
-  const brim = broadBrim ? .199 : .131;
+  const brim = broadBrim ? .222 : .131;
   piece(head, 'helmet', loft(8, [.054, brim, brim], [.08, brim * .96, brim * .96], [.155, .09, .091], [.209, .029, .03]), 'iron');
   if (!ming) {
     piece(head, 'fur-band', loft(7, [.029, .137, .131], [.078, .135, .132]), 'umber');
@@ -218,7 +224,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
     piece(disk, 'boss', loft(6, [.055, .08, .08], [.106, .032, .032]), 'iron');
     // Raised bindings follow the convex face in two sloping bands.
     for (const s of [-1, 1]) {
-      const binding = piece(shield, 'woven-binding', limb(.35, .009, .009, 3), 'ochre', s * .145, .173, .043);
+      const binding = piece(shield, 'woven-binding', limb(.38, .016, .014, 3), 'ochre', s * .145, .19, .043);
       binding.rotation.z = s * .15;
     }
     accessories.shieldGroup = shield;
@@ -235,7 +241,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
     const tip = heavy ? 1.16 : isCavalry ? 1.55 : 1.84;
     piece(weapon, 'shaft', limb(tip + .52, .02, .019, 5), 'wood', 0, tip);
     piece(weapon, heavy ? 'pole-blade' : 'spearhead', loft(4, [0, .018, .018], [.085, heavy ? .068 : .042, .014], [heavy ? .35 : .25, .004, .005, heavy ? .044 : 0]), 'steel', 0, tip);
-    if (!heavy) piece(weapon, 'red-tassel', loft(5, [-.145, .051, .049], [0, .021, .022]), 'red', 0, tip);
+    if (!heavy) piece(weapon, 'red-tassel', loft(5, [-.19, .064, .043, -.042], [-.10, .047, .035, -.018], [0, .022, .022]), 'red', 0, tip);
   }
   return {
     root, unitType, variantSeed, isCavalry, pelvis, torso, head, weapon, ...accessories, ...horse, tassets,

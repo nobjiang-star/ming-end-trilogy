@@ -526,7 +526,7 @@ export class HudController {
           </button>
         </div>
         <div class="control-hint-bar">
-          左键点兵/框选 · 右键地面行军 · C 加速 · 右键拖动拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停
+          右键拖阵看落点，松手下令 · Esc 取消 · Ctrl+1–5 编组，数字召回 · [ ] 调速 · Space 暂停
         </div>
       </nav>
 
@@ -608,7 +608,7 @@ export class HudController {
               <div class="mode-card-meta">河西先遣二百人待令。过浅滩接应后队，在东岸集结候报。</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>明军五兵种协同</strong>：圆牌刀盾遮矢、长枪 2.35× 拒马、火绳鸟铳分层轮放/齐射、<strong>步营弓手</strong>高抛越阵曲射、游骑护翼。</li>
-                <li><strong>浅滩与东岸</strong>：选中先锋，右键渡口地面涉水。后队跟上后，在东岸拖出阵线，留意侧翼敌军。</li>
+                <li><strong>浅滩与东岸</strong>：选中先锋，右键渡口地面涉水。敌军压住落点时用 Alt+右键指定地面。后队跟上后，在东岸拖出阵线，留意侧翼敌军。</li>
                 <li><strong>远报西撤</strong>：吉林崖军报到后，选中各队，按 <strong>R</strong> 沿浅滩西撤，掩护残部。</li>
               </ul>
               <button type="button" class="briefing-start-btn mode-cta-btn" data-action="start-campaign">进入第一关战役</button>
@@ -1207,7 +1207,7 @@ export class HudController {
     this.root.dataset.scenario = scenario;
     this.q('.control-hint-bar').textContent = isTraining
       ? '1–0 点阵 · Ctrl+A 全选后点防御可合阵 · 右键行军 · 弓炮选「指定地面」后左键点射 · Esc 取消'
-      : '左键点兵/框选 · 右键地面行军 · C 加速 · 右键拖动拉阵 · 右键敌阵进攻 · V轮放/齐射 · L锁阵 · M推进 · Z变阵 · Space暂停';
+      : '右键拖阵看落点，松手下令 · Esc 取消 · Ctrl+1–5 编组，数字召回 · [ ] 调速 · Space 暂停';
     this.minimapBaseCanvas = this.bakeMinimapTerrainBase(220, scenario);
 
     this.elTopbarTitle.textContent = cfg.title;
@@ -1331,7 +1331,7 @@ export class HudController {
     const selSig = selectedSquads
       .map(
         (s) =>
-          `${s.id}:${s.trainingPosture ?? ''}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.fireMode ?? ''}:${s.losState ?? ''}:${s.screenState ?? ''}:${s.orderState}:${s.aliveCount}:${s.tacticalFlags}:${Math.round(s.fatigue * 20)}:${Math.round(s.quiverRatio * 20)}:${Math.round(s.volleyReady * 20)}:${s.attackTargetSquadId ?? ''}`,
+          `${s.id}:${s.trainingPosture ?? ''}:${s.command}:${s.formationShape}:${s.fireAtWill ? 1 : 0}:${s.fireMode ?? ''}:${s.losState ?? ''}:${s.screenState ?? ''}:${s.orderState}:${s.aliveCount}:${s.tacticalFlags}:${Math.round(s.fatigue * 20)}:${Math.round((s.fieldLoadRatio ?? s.quiverRatio) * 20)}:${Math.round(s.volleyReady * 20)}:${s.attackTargetSquadId ?? ''}`,
       )
       .join('|');
     const objSig = state.objectives
@@ -1408,6 +1408,10 @@ export class HudController {
 
     const simSpeed = perfInfo.simSpeed ?? 2;
     this.elSimSpeedBtn.textContent = `${simSpeed}×`;
+    this.elSimSpeedBtn.classList.toggle('tactical-slow', simSpeed === .3);
+    this.elSimSpeedBtn.title = state.scenario === 'sarhu'
+      ? '战役流速 0.3× / 1× / 2× / 4×。右键拖阵临时慢放，松手恢复。按 [ 减速，] 加速。'
+      : '演武流速 1× / 2× / 4×。按 [ 减速，] 加速。';
     this.elSimSpeedBtn.classList.toggle('active', simSpeed > 1);
     this.elPauseBtn.textContent = state.paused ? '继续' : '暂停';
     this.elPauseBtn.classList.toggle('active', state.paused);
@@ -1938,11 +1942,12 @@ export class HudController {
     const showReload =
       primary.unitType === 'ming_matchlock' || primary.unitType === 'ming_wagon_artillery';
     const reloadPct = Math.round(primary.volleyReady * 100);
-    const showQuiver =
+    const fieldSupply = primary.fieldLoadRatio !== undefined;
+    const showQuiver = fieldSupply ||
       primary.unitType === 'laterjin_archer' ||
       primary.unitType === 'laterjin_cavalry' ||
       (primary.unitType as string) === 'ming_archer';
-    const quiverPct = Math.round(primary.quiverRatio * 100);
+    const quiverPct = Math.round((primary.fieldLoadRatio ?? primary.quiverRatio) * 100);
 
     const statusTags: Array<{ text: string; tone?: 'warn' | 'good' }> = [];
     if (isEnemyPreview) {
@@ -2161,8 +2166,8 @@ export class HudController {
           ? `
         <div class="reload-section">
           <div class="reload-head">
-            <span>${(primary.unitType as string) === 'ming_archer' ? '步营箭囊余量' : '八旗箭囊余量'}</span>
-            <span>${quiverPct}%</span>
+            <span>${fieldSupply ? '铳队余弹' : (primary.unitType as string) === 'ming_archer' ? '步营箭囊余量' : '八旗箭囊余量'}</span>
+            <span title="${this.currentScenario === 'sarhu' ? '夺下滩头后，可到接应处停步待命补给' : '箭囊余量'}">${quiverPct}%</span>
           </div>
           <div class="reload-track">
             <div class="sel-metric-fill quiver" style="width: ${quiverPct}%"></div>

@@ -5,68 +5,69 @@ import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 type Footprint = Pick<CapturePointState, 'x' | 'z' | 'radius'>;
 export type CampaignPointVisualState = Footprint & Pick<CapturePointState, 'id' | 'progress' | 'owner' | 'contested'>;
 
-const colors = { neutral: 0xdac9a0, ming: 0xdf6350, laterjin: 0x699bbb };
+const parchment = 0xc9ad7b;
+const ochre = 0xac8050;
 
-function groundRing(point: Footprint) {
-  const geometry = new THREE.RingGeometry(point.radius - 0.8, point.radius, 128);
-  geometry.rotateX(-Math.PI / 2);
-  const pos = geometry.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const x = point.x + pos.getX(i);
-    const z = point.z + pos.getZ(i);
-    pos.setY(i, Math.max(WORLD.waterLevel, sampleTerrainHeight(x, z)) + 0.22);
+// Four short pairs of survey strokes. Open edges keep the bank, troops and water readable.
+function groundStrokes(point: Footprint) {
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  for (let quarter = 0; quarter < 4; quarter++) {
+    for (const offset of [-0.115, 0.115]) {
+      const start = vertices.length / 3;
+      for (let step = 0; step <= 3; step++) {
+        const angle = (quarter + 0.5) * Math.PI / 2 + offset + (step / 3 - 0.5) * 0.09;
+        for (const r of [point.radius - 0.48, point.radius]) {
+          const x = Math.sin(angle) * r;
+          const z = Math.cos(angle) * r;
+          const y = Math.max(WORLD.waterLevel, sampleTerrainHeight(point.x + x, point.z + z));
+          vertices.push(x, y + 0.13, z);
+        }
+        if (step > 0) {
+          const i = start + 2 * step;
+          indices.push(i - 2, i - 1, i, i, i - 1, i + 1);
+        }
+      }
+    }
   }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setIndex(indices);
   return geometry;
 }
 
-/** Terrain-following, non-interactive map markings. Nothing is placed in the movement grid. */
+/** One non-interactive ground cue for the current order. The HUD and map retain completed orders. */
 export function createCampaignLandmarks() {
   const group = new THREE.Group();
   group.name = 'campaign_landmarks';
   const markers = LEVEL1_CAPTURE_POINTS.map(point => {
-    const uniforms = {
-      tint: { value: new THREE.Color(colors.neutral) },
-      progress: { value: 0 },
-    };
-    const material = new THREE.ShaderMaterial({
-      uniforms, transparent: true, depthWrite: false, polygonOffset: true,
-      polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-      vertexShader: `varying vec2 radiusXZ;
-        void main() {
-          radiusXZ = position.xz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
-        }`,
-      fragmentShader: `varying vec2 radiusXZ; uniform vec3 tint; uniform float progress;
-        void main() {
-          float turn = fract(atan(radiusXZ.x, -radiusXZ.y) / 6.2831853 + 1.);
-          gl_FragColor = vec4(tint, turn < progress ? .95 : .52);
-          #include <colorspace_fragment>
-        }`,
+    const material = new THREE.MeshBasicMaterial({
+      color: parchment, transparent: true, opacity: 0.65, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
     });
-    const mesh = new THREE.Mesh(groundRing(point), material);
+    const mesh = new THREE.Mesh(groundStrokes(point), material);
     mesh.name = point.id;
     mesh.position.set(point.x, 0, point.z);
     mesh.visible = false;
     mesh.renderOrder = 4;
     mesh.raycast = () => {};
     group.add(mesh);
-    return { mesh, point };
+    return { mesh, point, radius: point.radius };
   });
 
   function update(states: readonly CampaignPointVisualState[], campaignAct: number) {
-    for (const { mesh, point } of markers) {
+    for (const [i, marker] of markers.entries()) {
+      const { mesh, point } = marker;
       const state = states.find(s => s.id === point.id);
-      mesh.visible = !!state && (point.id !== 'cp_east_pass' || campaignAct >= 2);
-      const footprint = state ?? point;
-      if (mesh.position.x !== footprint.x || mesh.position.z !== footprint.z ||
-          mesh.geometry.parameters.outerRadius !== footprint.radius) {
+      mesh.visible = !!state && campaignAct === i + 1 && state.owner !== 'ming';
+      if (!mesh.visible || !state) continue;
+      if (mesh.position.x !== state.x || mesh.position.z !== state.z || marker.radius !== state.radius) {
         mesh.geometry.dispose();
-        mesh.geometry = groundRing(footprint);
-        mesh.position.set(footprint.x, 0, footprint.z);
+        mesh.geometry = groundStrokes(state);
+        mesh.position.set(state.x, 0, state.z);
+        marker.radius = state.radius;
       }
-      const { tint, progress } = mesh.material.uniforms;
-      tint.value.setHex(state?.contested ? 0xffad42 : colors[state?.owner ?? 'neutral']);
-      progress.value = state?.progress ?? 0;
+      mesh.material.color.setHex(state.contested ? ochre : parchment);
     }
   }
   return { group, update };

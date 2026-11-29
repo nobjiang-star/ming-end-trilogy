@@ -13,7 +13,9 @@ import {
   TACTICAL_FLAG,
   TRAINING_WORLD,
   WORLD,
+  getActiveScenario,
   isOnJilinCliff,
+  sampleRiverSignedDist,
   sampleSnowMask,
   sampleTerrainHeight,
   sampleTerrainNormal,
@@ -1339,6 +1341,8 @@ transformed.y -= fx * fx * 0.055;`,
     const originWallLift = Math.max(0, ev.y - originGround);
 
     const isSalvo = ev.fireMode === 'SALVO_FIRE';
+    const campaign = getActiveScenario() === 'sarhu';
+    const muzzleLift = campaign ? Math.max(1.3, originWallLift) : (originWallLift > 0.4 ? originWallLift : 0) + 1.38;
     const rankShift = ev.fireMode === 'RANK_FIRE' ? (1 - (ev.rankIndex ?? 0)) * 0.95 : 0;
 
     // 齐射爆发：26–38 团厚密烟墙；分层轮放：14–24 团错峰烟浪
@@ -1353,8 +1357,7 @@ transformed.y -= fx * fx * 0.055;`,
       const depth = rankShift + (Math.random() - 0.3) * (isSalvo ? 2.4 : 1.5);
       const ox = ev.x + perpX * lateral + dirX * (0.65 + depth);
       const oz = ev.z + perpZ * lateral + dirZ * (0.65 + depth);
-      const oy =
-        sampleTerrainHeight(ox, oz) + (originWallLift > 0.4 ? originWallLift : 0) + 1.38;
+      const oy = sampleTerrainHeight(ox, oz) + muzzleLift;
 
       if (s % 2 === 0 || s < (isSalvo ? 18 : 11)) {
         this.spawnAdditiveParticle({
@@ -1371,6 +1374,20 @@ transformed.y -= fx * fx * 0.055;`,
           peakOpacity: isSalvo ? 0.96 : 0.9,
           color: 0xffb257,
         });
+      }
+
+      if (campaign) {
+        // Interleave quick chalk-white jets with cooler drifting smoke across the firing rank.
+        const jet = s % 3 !== 1;
+        const speed = jet ? 3.6 : .85;
+        this.spawnNormalParticle({
+          kind: 'smoke', x: ox + dirX * .45, y: oy, z: oz + dirZ * .45,
+          vx: dirX * speed + .5, vy: jet ? .30 : .72, vz: dirZ * speed + .35,
+          life: (jet ? 1.25 : 4.1) + Math.random() * .85,
+          startScale: jet ? .65 : .92, endScale: (jet ? 2.3 : 4.3) + Math.random() * .65,
+          peakOpacity: jet ? .75 : .42, color: jet ? 0xf5f1e7 : 0xd0d4d4,
+        });
+        continue;
       }
 
       this.spawnNormalParticle({
@@ -1488,6 +1505,28 @@ transformed.y -= fx * fx * 0.055;`,
     const dirZ = dz / len;
     const rightX = -dirZ;
     const rightZ = dirX;
+
+    if (getActiveScenario() === 'sarhu') {
+      for (let i = 0; i < 6; i++) {
+        const back = 1 + i * .68 + Math.random() * .4;
+        const side = (i % 2 === 0 ? -1 : 1) * (.45 + Math.random() * .6);
+        const x = ev.x - dirX * back + rightX * side;
+        const z = ev.z - dirZ * back + rightZ * side;
+        const bank = sampleRiverSignedDist(x, z);
+        if (bank < 0) continue;
+        const wet = bank < 4;
+        const snowy = !wet && sampleSnowMask(x, z) > .45;
+        this.spawnNormalParticle({
+          kind: 'dust', x, y: sampleTerrainHeight(x, z) + .14, z,
+          vx: -dirX * .92 + rightX * side * .24, vy: wet ? .22 : .56,
+          vz: -dirZ * .92 + rightZ * side * .24,
+          life: (wet ? .65 : 1.45) + Math.random() * .35,
+          startScale: .38, endScale: wet ? .88 : 1.8 + i * .14,
+          peakOpacity: wet ? .14 : .36, color: snowy ? 0xdce2df : wet ? 0x8d8475 : 0xb9a487,
+        });
+      }
+      return;
+    }
 
     for (let i = 0; i < 6; i++) {
       const px = ev.x - dirX * (1.2 + Math.random() * 4.5) + rightX * (Math.random() - 0.5) * 6.5;
@@ -1927,212 +1966,241 @@ transformed.y -= fx * fx * 0.055;`,
     }
   }
 
+  private drawTrainingSquadRings(sq: SquadSnapshot, baseRx: number, baseRz: number): void {
+    const col = this.tmpCol;
+    const isMing = sq.faction === 'ming';
+    const onRampart = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
+    const ringMinY = onRampart ? sq.centerY : -Infinity;
+    // 1. 秩序外环（颜色明度替代原单线透明度）
+    col.setHex(orderStateColor(sq.orderState, isMing));
+    const orderTone =
+      sq.orderState === 'ROUTED'
+        ? 0.75 + Math.abs(Math.sin(this.clock * 7.0)) * 0.45
+        : sq.orderState === 'WAVERING'
+          ? 0.65 + Math.sin(this.clock * 4.0) * 0.2
+          : isMing
+            ? 0.68
+            : 0.52;
+    this.pushOverlayRing(
+      sq.centerX,
+      sq.centerZ,
+      baseRx + 0.4,
+      baseRz + 0.4,
+      sq.facing,
+      0.18,
+      col.r * orderTone,
+      col.g * orderTone,
+      col.b * orderTone,
+      RING_SEGMENTS,
+      ringMinY,
+    );
+
+    // 2. 选中内环
+    const isSelectedMing = isMing && sq.isVanguardPlayer && sq.selected;
+    if (isSelectedMing) {
+      col.setHex(0xfaf7ef);
+      this.pushOverlayRing(
+        sq.centerX,
+        sq.centerZ,
+        baseRx + 0.12,
+        baseRz + 0.12,
+        sq.facing,
+        0.24,
+        col.r,
+        col.g,
+        col.b,
+        RING_SEGMENTS,
+        ringMinY,
+      );
+    }
+
+    // 3. 悬停高亮环
+    if (this.hoveredSquadId === sq.id) {
+      col.setHex(isMing ? 0xf6cf68 : 0xe85846);
+      this.pushOverlayRing(
+        sq.centerX,
+        sq.centerZ,
+        baseRx + 0.85,
+        baseRz + 0.85,
+        sq.facing,
+        0.28,
+        col.r,
+        col.g,
+        col.b,
+        RING_SEGMENTS,
+        ringMinY,
+      );
+    }
+
+    // 4. 阵面朝向弧
+    if (isSelectedMing && sq.orderState !== 'ROUTED') {
+      const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
+      const spanHalf = isCircle ? Math.PI : Math.PI * 0.34;
+      col.setHex(
+        sq.command === 'CHARGE' || sq.command === 'ATTACK'
+          ? 0xe85a48
+          : sq.command === 'HOLD_FORMATION' || isCircle
+            ? 0x7ae394
+            : 0xf4cf6b,
+      );
+      const arcR = Math.max(baseRx, baseRz) + 1.15;
+      let prevX = 0;
+      let prevY = 0;
+      let prevZ = 0;
+      for (let i = 0; i <= FRONT_ARC_STEPS; i++) {
+        const t = -spanHalf + (i / FRONT_ARC_STEPS) * spanHalf * 2;
+        const ang = sq.facing + t;
+        const wx = sq.centerX + Math.sin(ang) * arcR;
+        const wz = sq.centerZ + Math.cos(ang) * arcR;
+        const wy = Math.max(sampleTerrainHeight(wx, wz) + 0.28, ringMinY + 0.28);
+        if (i > 0) {
+          this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, col.r, col.g, col.b);
+        }
+        prevX = wx;
+        prevY = wy;
+        prevZ = wz;
+      }
+    }
+
+    // 5. 鸟铳 / 步弓射程环与孤立预警脉冲环
+    if (isMing && sq.selected) {
+      const fortKind =
+        onRampart && sq.garrisonFortId
+          ? getFortificationsForScenario('training').find((ft) => ft.id === sq.garrisonFortId)?.kind
+          : undefined;
+      const rampartRangeMul = onRampart ? (fortKind === 'watchtower' ? 1.38 : 1.28) : 1.0;
+
+      if (sq.unitType === 'ming_matchlock') {
+        const rangeR =
+          (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * rampartRangeMul;
+        col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe6ad52);
+        this.pushOverlayRing(
+          sq.centerX,
+          sq.centerZ,
+          rangeR,
+          rangeR,
+          0,
+          0.2,
+          col.r * 0.65,
+          col.g * 0.65,
+          col.b * 0.65,
+        );
+      } else if (sq.unitType === 'ming_archer') {
+        const rangeR =
+          MING_ARCHER_TUNING.RANGED_RANGE_M *
+          (isOnJilinCliff(sq.centerX, sq.centerZ) ? 1.2 : 1.0) *
+          rampartRangeMul;
+        col.setHex(0x88c990);
+        this.pushOverlayRing(
+          sq.centerX,
+          sq.centerZ,
+          rangeR,
+          rangeR,
+          0,
+          0.22,
+          col.r * 0.65,
+          col.g * 0.65,
+          col.b * 0.65,
+        );
+      } else if (sq.unitType === 'ming_wagon_artillery') {
+        const isCanister = sq.fireMode === 'SALVO_FIRE';
+        const rangeR = isCanister
+          ? WAGON_ARTILLERY_TUNING.CANISTER_RANGE_M
+          : WAGON_ARTILLERY_TUNING.IRON_RANGE_M;
+        col.setHex(isCanister ? 0xe58a42 : 0xeb6c3c);
+        this.pushOverlayRing(
+          sq.centerX,
+          sq.centerZ,
+          rangeR,
+          rangeR,
+          0,
+          0.24,
+          col.r * 0.72,
+          col.g * 0.72,
+          col.b * 0.72,
+        );
+        // 驻定车营 11.5m 重车掩体庇护光环
+        if ((sq.tacticalFlags & TACTICAL_FLAG.WAGON_COVER) !== 0) {
+          col.setHex(0x6fd492);
+          this.pushOverlayRing(
+            sq.centerX,
+            sq.centerZ,
+            WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
+            WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
+            0,
+            0.22,
+            col.r * 0.75,
+            col.g * 0.75,
+            col.b * 0.75,
+          );
+        }
+      }
+      if (
+        (sq.unitType === 'ming_matchlock' ||
+          sq.unitType === 'ming_archer' ||
+          sq.unitType === 'ming_wagon_artillery') &&
+        (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0
+      ) {
+        const pulse = 0.6 + 0.4 * Math.sin(this.clock * 6.5);
+        col.setHex(0xe04234);
+        this.pushOverlayRing(
+          sq.centerX,
+          sq.centerZ,
+          baseRx + 2.4 + pulse * 0.6,
+          baseRz + 2.4 + pulse * 0.6,
+          sq.facing,
+          0.34,
+          col.r * pulse,
+          col.g * pulse,
+          col.b * pulse,
+          RING_SEGMENTS,
+          ringMinY,
+        );
+      }
+    }
+  }
+
+  private drawCampaignSquadEdges(sq: SquadSnapshot, rx: number, rz: number): void {
+    const selected = sq.faction === 'ming' && sq.isVanguardPlayer && sq.selected;
+    if (!selected && this.hoveredSquadId !== sq.id) return;
+    const col = this.tmpCol.setHex(selected ? 0xd8cfb2 : 0xb4a385);
+    const cos = Math.cos(sq.facing);
+    const sin = Math.sin(sq.facing);
+    // A tangent at each side of the footprint. Cap its length even for large formations.
+    for (let i = 0; i < 4; i++) {
+      const side = i % 2 === 0;
+      const sign = i < 2 ? 1 : -1;
+      const cx = sq.centerX + sign * (side ? rx * cos : rz * sin);
+      const cz = sq.centerZ + sign * (side ? -rx * sin : rz * cos);
+      const half = clamp((side ? rz : rx) * .18, .65, 1.35);
+      const dx = half * (side ? sin : cos);
+      const dz = half * (side ? cos : -sin);
+      this.pushOverlaySegment(
+        cx - dx, sampleTerrainHeight(cx - dx, cz - dz) + .22, cz - dz,
+        cx + dx, sampleTerrainHeight(cx + dx, cz + dz) + .22, cz + dz,
+        col.r, col.g, col.b,
+      );
+    }
+  }
+
   private updateSquadOverlays(squads: SquadSnapshot[], scenario: ScenarioId = 'sarhu'): void {
     this.overlayLineVertCount = 0;
     let bannerWrite = 0;
     const flagPhaseArr = this.bannerFlagPhaseAttr.array as Float32Array;
     const col = this.tmpCol;
-    const forts = getFortificationsForScenario(scenario);
 
     for (let sIdx = 0; sIdx < squads.length; sIdx++) {
       const sq = squads[sIdx];
       if (sq.evacuated || sq.aliveCount <= 0) continue;
 
       const isMing = sq.faction === 'ming';
-      const onRampart = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
-      const ringMinY = onRampart ? sq.centerY : -Infinity;
       const spreadBoost = 1 + (1 - sq.cohesion) * 0.35;
       const cavMult = sq.isCavalry ? 1.4 : 1.0;
       const baseRx = Math.max(4.6, Math.sqrt(sq.aliveCount) * 1.15 * cavMult) * spreadBoost;
       const baseRz = Math.max(3.2, Math.sqrt(sq.aliveCount) * 0.72 * cavMult) * spreadBoost;
 
-      // 1. 秩序外环（颜色明度替代原单线透明度）
-      col.setHex(orderStateColor(sq.orderState, isMing));
-      const orderTone =
-        sq.orderState === 'ROUTED'
-          ? 0.75 + Math.abs(Math.sin(this.clock * 7.0)) * 0.45
-          : sq.orderState === 'WAVERING'
-            ? 0.65 + Math.sin(this.clock * 4.0) * 0.2
-            : isMing
-              ? 0.68
-              : 0.52;
-      this.pushOverlayRing(
-        sq.centerX,
-        sq.centerZ,
-        baseRx + 0.4,
-        baseRz + 0.4,
-        sq.facing,
-        0.18,
-        col.r * orderTone,
-        col.g * orderTone,
-        col.b * orderTone,
-        RING_SEGMENTS,
-        ringMinY,
-      );
-
-      // 2. 选中内环
-      const isSelectedMing = isMing && sq.isVanguardPlayer && sq.selected;
-      if (isSelectedMing) {
-        col.setHex(0xfaf7ef);
-        this.pushOverlayRing(
-          sq.centerX,
-          sq.centerZ,
-          baseRx + 0.12,
-          baseRz + 0.12,
-          sq.facing,
-          0.24,
-          col.r,
-          col.g,
-          col.b,
-          RING_SEGMENTS,
-          ringMinY,
-        );
-      }
-
-      // 3. 悬停高亮环
-      if (this.hoveredSquadId === sq.id) {
-        col.setHex(isMing ? 0xf6cf68 : 0xe85846);
-        this.pushOverlayRing(
-          sq.centerX,
-          sq.centerZ,
-          baseRx + 0.85,
-          baseRz + 0.85,
-          sq.facing,
-          0.28,
-          col.r,
-          col.g,
-          col.b,
-          RING_SEGMENTS,
-          ringMinY,
-        );
-      }
-
-      // 4. 阵面朝向弧
-      if (isSelectedMing && sq.orderState !== 'ROUTED') {
-        const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
-        const spanHalf = isCircle ? Math.PI : Math.PI * 0.34;
-        col.setHex(
-          sq.command === 'CHARGE' || sq.command === 'ATTACK'
-            ? 0xe85a48
-            : sq.command === 'HOLD_FORMATION' || isCircle
-              ? 0x7ae394
-              : 0xf4cf6b,
-        );
-        const arcR = Math.max(baseRx, baseRz) + 1.15;
-        let prevX = 0;
-        let prevY = 0;
-        let prevZ = 0;
-        for (let i = 0; i <= FRONT_ARC_STEPS; i++) {
-          const t = -spanHalf + (i / FRONT_ARC_STEPS) * spanHalf * 2;
-          const ang = sq.facing + t;
-          const wx = sq.centerX + Math.sin(ang) * arcR;
-          const wz = sq.centerZ + Math.cos(ang) * arcR;
-          const wy = Math.max(sampleTerrainHeight(wx, wz) + 0.28, ringMinY + 0.28);
-          if (i > 0) {
-            this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, col.r, col.g, col.b);
-          }
-          prevX = wx;
-          prevY = wy;
-          prevZ = wz;
-        }
-      }
-
-      // 5. 鸟铳 / 步弓射程环与孤立预警脉冲环
-      if (isMing && sq.selected) {
-        const fortKind =
-          onRampart && sq.garrisonFortId
-            ? forts.find((ft) => ft.id === sq.garrisonFortId)?.kind
-            : undefined;
-        const rampartRangeMul = onRampart ? (fortKind === 'watchtower' ? 1.38 : 1.28) : 1.0;
-
-        if (sq.unitType === 'ming_matchlock') {
-          const rangeR =
-            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * rampartRangeMul;
-          col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe6ad52);
-          this.pushOverlayRing(
-            sq.centerX,
-            sq.centerZ,
-            rangeR,
-            rangeR,
-            0,
-            0.2,
-            col.r * 0.65,
-            col.g * 0.65,
-            col.b * 0.65,
-          );
-        } else if (sq.unitType === 'ming_archer') {
-          const rangeR =
-            MING_ARCHER_TUNING.RANGED_RANGE_M *
-            (isOnJilinCliff(sq.centerX, sq.centerZ) ? 1.2 : 1.0) *
-            rampartRangeMul;
-          col.setHex(0x88c990);
-          this.pushOverlayRing(
-            sq.centerX,
-            sq.centerZ,
-            rangeR,
-            rangeR,
-            0,
-            0.22,
-            col.r * 0.65,
-            col.g * 0.65,
-            col.b * 0.65,
-          );
-        } else if (sq.unitType === 'ming_wagon_artillery') {
-          const isCanister = sq.fireMode === 'SALVO_FIRE';
-          const rangeR = isCanister
-            ? WAGON_ARTILLERY_TUNING.CANISTER_RANGE_M
-            : WAGON_ARTILLERY_TUNING.IRON_RANGE_M;
-          col.setHex(isCanister ? 0xe58a42 : 0xeb6c3c);
-          this.pushOverlayRing(
-            sq.centerX,
-            sq.centerZ,
-            rangeR,
-            rangeR,
-            0,
-            0.24,
-            col.r * 0.72,
-            col.g * 0.72,
-            col.b * 0.72,
-          );
-          // 驻定车营 11.5m 重车掩体庇护光环
-          if ((sq.tacticalFlags & TACTICAL_FLAG.WAGON_COVER) !== 0) {
-            col.setHex(0x6fd492);
-            this.pushOverlayRing(
-              sq.centerX,
-              sq.centerZ,
-              WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
-              WAGON_ARTILLERY_TUNING.WAGON_COVER_AURA_RADIUS_M,
-              0,
-              0.22,
-              col.r * 0.75,
-              col.g * 0.75,
-              col.b * 0.75,
-            );
-          }
-        }
-        if (
-          (sq.unitType === 'ming_matchlock' ||
-            sq.unitType === 'ming_archer' ||
-            sq.unitType === 'ming_wagon_artillery') &&
-          (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0
-        ) {
-          const pulse = 0.6 + 0.4 * Math.sin(this.clock * 6.5);
-          col.setHex(0xe04234);
-          this.pushOverlayRing(
-            sq.centerX,
-            sq.centerZ,
-            baseRx + 2.4 + pulse * 0.6,
-            baseRz + 2.4 + pulse * 0.6,
-            sq.facing,
-            0.34,
-            col.r * pulse,
-            col.g * pulse,
-            col.b * pulse,
-            RING_SEGMENTS,
-            ringMinY,
-          );
-        }
-      }
+      if (scenario === 'training') this.drawTrainingSquadRings(sq, baseRx, baseRz);
+      else this.drawCampaignSquadEdges(sq, baseRx, baseRz);
 
       // 6. 世界战旗（InstancedMesh 合批）
       if (bannerWrite < MAX_SQUAD_BANNERS) {

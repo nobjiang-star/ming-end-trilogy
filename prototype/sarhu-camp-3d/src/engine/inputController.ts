@@ -22,6 +22,7 @@ export interface RtsInputCallbacks {
   getScenarioConfig: () => ScenarioConfig;
   getState: () => Omit<SimulationState, 'soldiers'>;
   getRenderBuffer: () => SoldierRenderBuffer;
+  isCampaignInputBlocked?: () => boolean;
   isBriefingOpen: () => boolean;
   isFinaleActive: () => boolean;
   isAttackMoveMode: () => boolean;
@@ -86,6 +87,7 @@ export class RtsInputController {
 
   public readonly keysDown = new Set<string>();
   private pointerMode: 'none' | 'left' | 'right' | 'middle' = 'none';
+  private activePointerId: number | null = null;
   private pointerStartX = 0;
   private pointerStartY = 0;
   private pointerLastX = 0;
@@ -257,6 +259,9 @@ export class RtsInputController {
     const onBanner = Boolean(bannerEl);
     if (ev.target !== canvas && !onBanner) return;
 
+    if (this.pointerMode !== 'none' || (ev.button !== 0 && ev.button !== 1 && ev.button !== 2)) return;
+    if (this.cb.getScenarioConfig().id === 'sarhu' && (this.cb.isBriefingOpen() || this.cb.isCampaignInputBlocked?.())) return;
+    this.activePointerId = ev.pointerId;
     this.cb.onUnlockAudio();
     this.startedOnBanner = onBanner;
     this.pointerStartX = ev.clientX;
@@ -287,6 +292,7 @@ export class RtsInputController {
   };
 
   private readonly handlePointerMove = (ev: PointerEvent): void => {
+    if (this.activePointerId !== null && this.activePointerId !== ev.pointerId) return;
     if (this.pointerMode === 'none') {
       const nowMs = performance.now();
       if (nowMs - this.lastHoverCheckMs >= 36) {
@@ -384,7 +390,8 @@ export class RtsInputController {
   };
 
   private readonly handlePointerUp = (ev: PointerEvent): void => {
-    if (this.pointerMode === 'none') return;
+    if (this.pointerMode === 'none' || this.activePointerId !== ev.pointerId) return;
+    this.activePointerId = null;
     const canvas = this.cb.getCanvas();
     const mode = this.pointerMode;
     const wasBannerStart = this.startedOnBanner;
@@ -490,6 +497,7 @@ export class RtsInputController {
       this.rightBannerRole = null;
       this.cb.onFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
 
+      if (this.cb.getScenarioConfig().id === 'sarhu' && (this.cb.isBriefingOpen() || this.cb.isCampaignInputBlocked?.())) return;
       if (this.cb.isAttackMoveMode()) {
         this.cb.onToggleAttackMoveMode();
         return;
@@ -502,7 +510,7 @@ export class RtsInputController {
       const pt = this.pickWorldPoint(ev.clientX, ev.clientY);
 
       if (
-        wasLine &&
+        (wasLine || this.cb.getScenarioConfig().id === 'sarhu') &&
         screenDragDist > RIGHT_DRAG_PX_THRESHOLD &&
         startWorld &&
         pt &&
@@ -512,6 +520,11 @@ export class RtsInputController {
         return;
       }
 
+      // Allow an explicit ground order when the beach lookout overlaps the landing site.
+      if (ev.altKey && pt && this.cb.getScenarioConfig().id === 'sarhu') {
+        this.cb.onRightClickMove({ x: pt.x, z: pt.z }, { appendWaypoint: ev.shiftKey, preserveFormation: ev.ctrlKey });
+        return;
+      }
       const releaseBannerEl = this.getBannerElement(ev.target);
       const enemyBannerId =
         downBannerRole === 'jin' && downBannerId
@@ -577,6 +590,7 @@ export class RtsInputController {
       return;
     }
 
+    if (this.cb.getScenarioConfig().id === 'sarhu' && this.cb.isCampaignInputBlocked?.() && ev.code !== 'Escape' && !this.cb.isFinaleActive()) return;
     if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA') {
       ev.preventDefault();
       this.cb.onUnlockAudio();
@@ -590,6 +604,7 @@ export class RtsInputController {
       const rawNum = Number(ev.code.slice(5));
       const slotIdx = rawNum === 0 ? 9 : rawNum >= 1 && rawNum <= 9 ? rawNum - 1 : -1;
       if (slotIdx >= 0) {
+        if (ev.repeat) { ev.preventDefault(); return; }
         this.cb.onUnlockAudio();
         if (ev.ctrlKey) {
           ev.preventDefault();
@@ -607,7 +622,8 @@ export class RtsInputController {
 
     if (ev.code === 'Escape') {
       ev.preventDefault();
-      this.cb.onEscape();
+      if (this.pointerMode === 'right' && this.cb.getScenarioConfig().id === 'sarhu') this.cancelGesture();
+      else this.cb.onEscape();
       return;
     }
 
@@ -710,8 +726,31 @@ export class RtsInputController {
     this.keysDown.delete(ev.code);
   };
 
+  public cancelGesture(): void {
+    const id = this.activePointerId;
+    const mode = this.pointerMode;
+    this.activePointerId = null;
+    this.pointerMode = 'none';
+    this.rightDragStartWorld = null;
+    this.rightDragLineActive = false;
+    this.startedOnBanner = false;
+    this.rightBannerSquadId = this.rightBannerRole = null;
+    this.selectionBoxEl.classList.add('hidden');
+    const canvas = this.cb.getCanvas();
+    if (id !== null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    if (mode === 'right') {
+      this.cb.onFormationPreview(false, { x: 0, z: 0 }, { x: 0, z: 0 }, 0);
+      this.cb.onRenderDirty();
+    }
+  }
+
+  private readonly handlePointerCancel = (ev: PointerEvent): void => {
+    if (this.activePointerId === ev.pointerId) this.cancelGesture();
+  };
+
   private readonly handleBlur = (): void => {
     this.keysDown.clear();
+    this.cancelGesture();
   };
 
   private bind(): void {
@@ -722,6 +761,8 @@ export class RtsInputController {
     pointerRoot.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
+    canvas.addEventListener('lostpointercapture', this.handlePointerCancel);
     canvas.addEventListener('wheel', this.handleWheel, { passive: false });
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -731,6 +772,7 @@ export class RtsInputController {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cancelGesture();
     const canvas = this.cb.getCanvas();
     const pointerRoot = canvas.parentElement ?? canvas;
     window.removeEventListener('resize', this.handleResize);
@@ -738,6 +780,8 @@ export class RtsInputController {
     pointerRoot.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
+    canvas.removeEventListener('lostpointercapture', this.handlePointerCancel);
     canvas.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);

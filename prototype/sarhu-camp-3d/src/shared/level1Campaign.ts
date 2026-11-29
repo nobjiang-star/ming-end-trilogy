@@ -22,6 +22,7 @@ export interface CutsceneDialogueLine {
   roleTitle: string;
   historicalTag: string;
   text: string;
+  inkPlate?: { src: string; alt: string };
   cameraPose?: CutsceneCameraPose;
 }
 
@@ -46,21 +47,7 @@ export interface Level1CapturePointDef {
 }
 
 // 顶栏舆图使用单独的军中行程简图，三幕镜头取景于实时战场。
-export const LEVEL1_TACTICAL_MAP_URL = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
-  <rect width="960" height="540" fill="#e8dcc1"/>
-  <path d="M448 -20 Q330 100 399 225 T389 560" fill="none" stroke="#9baead" stroke-width="70"/>
-  <g fill="none" stroke-linecap="round" stroke-width="4">
-    <path d="M234 246 Q329 216 480 244 L644 192 m-16 -4 16 4 -9 14" stroke="#81503c"/>
-    <path d="M650 224 Q602 323 288 347 m12 -12 -12 12 15 7" stroke="#44595c" stroke-dasharray="9 6"/>
-  </g>
-  <g fill="#51362b"><circle cx="480" cy="244" r="7"/><circle cx="650" cy="190" r="7"/></g>
-  <g font-family="serif" fill="#332f29" font-size="25">
-    <text x="188" y="213">河西待渡</text><text x="464" y="282">① 渡河接应</text>
-    <text x="612" y="159">② 东岸集结</text><text x="216" y="387">③ 西撤</text>
-    <text x="480" y="450" text-anchor="middle" font-size="19">【玩法改编】河口行程示意 · 不计比例</text>
-  </g>
-</svg>`);
+export const LEVEL1_TACTICAL_MAP_URL = './cutscenes/ford-route.svg';
 
 // 两个地面任务点沿用既有事件键，位置与 FIELD_ORDERS 对齐。
 export const LEVEL1_CAPTURE_POINTS: readonly Level1CapturePointDef[] = [
@@ -93,23 +80,25 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
     subtitle: '万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）',
     historicalTag: '【玩法改编】',
     lines: [
-      { speaker: '旁白', roleTitle: '随军者事后所述', cameraPose: { x: -206, z: -24, dist: 136, yaw: -0.68, pitch: 0.64 }, historicalTag: '【史实】',
+      { speaker: '旁白', roleTitle: '随军者事后所述',
+        inkPlate: { src: './cutscenes/ford-ink-prologue.webp', alt: '水墨序幕，明军步骑涉水' },
+        cameraPose: { x: -206, z: -24, dist: 136, yaw: -0.68, pitch: 0.64 }, historicalTag: '【史实】',
         text: '杜松所部出抚顺关。随军的李守良等人后来回忆，队伍过河才到一半，山下便有敌兵出现。' },
       { speaker: '渡河军士', roleTitle: '西岸', historicalTag: '【玩法改编】',
         text: '水声大，隔岸喊什么都听不真。千总，到了那头，把旗举高些！' },
       { speaker: '先锋千总（你）', roleTitle: '浅滩接应', historicalTag: '【玩法改编】',
-        text: '好。先过的人随我到浅滩那头，把旗立稳。后队望见旗，就知道往哪儿走。' },
+        text: '先遣三队，随我抢滩！逼退滩头守哨，就在①接应点举旗。叫西岸的弟兄认准这面旗。' },
     ],
   },
   {
     id: 'act2_seize_pass', act: 2, title: '第二幕 · 东岸集结',
-    subtitle: '浅滩已有接应 · 后队抵达西岸',
+    subtitle: '后队抵达西岸 · 争东坡高地',
     historicalTag: '【玩法改编】',
     lines: [
       { speaker: '掌旗军士', roleTitle: '东岸浅滩', cameraPose: { x: -108, z: 18, dist: 116, yaw: -0.76, pitch: 0.66 }, historicalTag: '【玩法改编】',
-        text: '西岸的弟兄看见旗了！千总，才上岸的都在水边找本队，脚下已经挤不开了。' },
+        text: '千总，西岸的鸟铳手和游骑都到了，正望着咱们的旗！东坡上也见了人影。' },
       { speaker: '先锋千总（你）', roleTitle: '东坡集结', historicalTag: '【玩法改编】',
-        text: '旗带上东坡，给后头的人腾块干地。各队到了把名点一遍，缺谁，报给我。' },
+        text: '接后队过河，一道争东坡高地！旗立在②集结点。各队到了报数，看看还有谁在河上。' },
     ],
   },
   {
@@ -120,7 +109,7 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
       { speaker: '报信军士', roleTitle: '吉林崖方向来人', cameraPose: { x: -34, z: 36, dist: 132, yaw: -0.76, pitch: 0.64 }, historicalTag: '【玩法改编】',
         text: '我是从崖下回来的。路上都是散下来的弟兄。我问杜总兵在哪儿，没人答得上。' },
       { speaker: '先锋千总（你）', roleTitle: '河口西撤 · R 鸣金', historicalTag: '【玩法改编】',
-        text: '把旗转向河西。来时是谁在岸上等你们，如今就去接谁。一个队过完，再收一面旗。' },
+        text: '鸣金，转旗向西！来时是谁在岸上等你们，如今就去接谁。一个队过完，再收一面旗。' },
     ],
   },
 ];

@@ -23,8 +23,8 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
     id: 'disp-000-flashpoint1',
     timeSec: 0,
     tag: '河口军令',
-    title: '【玩法改编】先遣队往浅滩接人',
-    body: '东岸接应旗立起后，后队再动。各队渡河时认清自己的旗。',
+    title: '【玩法改编】先遣抢滩，东岸举旗',
+    body: '先遣三队过浅滩，在①接应点立旗。后队在河西望旗候令。',
     theater: 'player',
   },
   {
@@ -32,7 +32,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
     timeSec: 330,
     tag: '吉林崖远报',
     title: '【玩法改编】崖下有败兵回来',
-    body: '来人只见崖下队伍散开，杜总兵下落未明。河口各队听本部号令。',
+    body: '来人只见崖下队伍散开，杜总兵下落未明。河口传令，各队沿浅滩西撤。',
     urgent: true,
     theater: 'distant-jilin',
   },
@@ -80,7 +80,7 @@ export function makeHalfCrossingRescuedDispatch(timeSec: number, squadName: stri
     timeSec,
     tag: '河口接应',
     title: `【玩法改编】${squadName} 已归队`,
-    body: '后队已登岸，现在可以点选这支队伍。',
+    body: '后队已登岸。点选归队的弟兄，与先锋同往②东岸集结点，争东坡高地。',
     urgent: false,
     theater: 'player',
   };

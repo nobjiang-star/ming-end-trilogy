@@ -42,6 +42,8 @@ export interface MoveOrderOptions {
   attackMove?: boolean;
 }
 
+export type SimulationSpeed = 0.3 | 1 | 2 | 4;
+
 export interface ISimulationClient {
   readonly mode: SimClientMode;
   getMetaState(): Omit<SimulationState, 'soldiers'>;
@@ -51,7 +53,7 @@ export interface ISimulationClient {
   getRenderAlpha(): number;
   getLastSimMs(): number;
   drainEvents(out: BattleEvent[]): void;
-  tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean;
+  tick(rawDt: number, simSpeed: SimulationSpeed): boolean;
 
   selectSquads(squadIds: string[], additive?: boolean): void;
   selectAllMingSquads(): void;
@@ -194,7 +196,7 @@ export class SyncSimulationClient implements ISimulationClient {
     this.pendingEvents.length = 0;
   }
 
-  public tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean {
+  public tick(rawDt: number, simSpeed: SimulationSpeed): boolean {
     if (this.sim.getPaused() || this.sim.getOutcome() !== 'ONGOING') {
       this.renderAlpha = 1;
       return false;
@@ -391,7 +393,7 @@ export class WorkerSimulationClient implements ISimulationClient {
   private prevRenderBuffer: SoldierRenderBuffer;
   private renderBuffer: SoldierRenderBuffer;
   private currFrameTimeMs = performance.now();
-  private lastSimSpeed: 1 | 2 | 4 = 1;
+  private lastSimSpeed: SimulationSpeed = 1;
   private metaState: Omit<SimulationState, 'soldiers'>;
   private epoch = 1;
   private scaleRatio: number;
@@ -608,7 +610,7 @@ export class WorkerSimulationClient implements ISimulationClient {
     this.pendingEvents.length = 0;
   }
 
-  public tick(rawDt: number, simSpeed: 1 | 2 | 4): boolean {
+  public tick(rawDt: number, simSpeed: SimulationSpeed): boolean {
     this.lastSimSpeed = simSpeed;
     const arrived = this.frameDirty;
     this.frameDirty = false;

@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { BattleSimulation } from '../src/sim/simulation';
+
+test('landing supplies require a secured landing and a stationary, unengaged rear squad', () => {
+  const sim = new BattleSimulation(undefined, 1, 'sarhu');
+  sim['spawnCrossingEchelon'](true);
+  const landing = sim['capturePoints'][0];
+  const gun = sim['squads'].find(s => s.unitType === 'ming_matchlock')!;
+  gun.centerX = gun.targetX = landing.x;
+  gun.centerZ = gun.targetZ = landing.z;
+  gun.fieldLoads = 0;
+  gun.inFord = false;
+  gun.fireAtWill = false;
+  gun.command = 'STOP';
+  sim['updateMatchlockSquad'](gun, 1);
+  assert.equal(gun.fieldLoads, 0);
+  landing.owner = 'ming';
+  sim['campaignAct'] = 2;
+  sim['updateMatchlockSquad'](gun, 1);
+  const supplied = gun.fieldLoads;
+  assert.ok(supplied > 0);
+  gun.command = 'MOVE';
+  sim['updateMatchlockSquad'](gun, 1);
+  assert.equal(gun.fieldLoads, supplied);
+  gun.command = 'STOP';
+  landing.contested = true;
+  sim['updateMatchlockSquad'](gun, 1);
+  assert.equal(gun.fieldLoads, supplied);
+  landing.contested = false;
+  gun.centerX += landing.radius * 2;
+  sim['updateMatchlockSquad'](gun, 1);
+  assert.equal(gun.fieldLoads, supplied);
+  const drill = new BattleSimulation(undefined, 1, 'training');
+  assert.ok(drill.getState().squads.filter(s => s.unitType === 'ming_matchlock').every(s => s.fieldLoadRatio === undefined));
+});

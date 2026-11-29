@@ -37,7 +37,10 @@ import {
 } from '../shared/contracts';
 import { sarhuBaihuaCreekDist, sarhuTiebeiRidgeDist } from '../shared/sarhuTerrain';
 import { getAssetTextures, type AssetTextureSet } from './textures';
+import { createDistantCampaignSmoke } from './atmosphereAndPost';
 
+import { createScreenProp } from './campaignScreen';
+import type { CampaignScreen } from '../shared/campaignScreen';
 import { createCampaignLandmarks, type CampaignPointVisualState } from './campaignLandmarks';
 import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 
@@ -56,6 +59,7 @@ export interface SceneAtmosphereLights {
 }
 
 export interface BattlefieldEnv {
+  setFieldScreen?: (screen?: CampaignScreen) => void;
   terrainMesh: THREE.Object3D;
   group: THREE.Group;
   update(timeSec: number, campaignAct?: number, capturePoints?: readonly CampaignPointVisualState[]): void;
@@ -127,6 +131,8 @@ function writeSarhuVertexColor(
   pal: SarhuTerrainPalette,
   outColors: Float32Array,
   idx3: number,
+  layers: Uint8Array,
+  idx4: number,
 ): void {
   const y = sampleTerrainHeight(x, z);
   const slope = sampleTerrainSlope(x, z);
@@ -220,6 +226,20 @@ function writeSarhuVertexColor(
     tmp.lerp(pal.colFordGravel, gravelT * (0.52 + screeGrain * 0.22));
   }
 
+  // RGBA ground coverage. Distance is signed at the waterline, so wet mud extends
+  // onto the exposed bank and gravel gathers immediately above it.
+  const bank = riverDist + (patch - 0.5) * 4;
+  const mud = 1 - THREE.MathUtils.smoothstep(bank, 0, 6);
+  const gravel = Math.max(1 - THREE.MathUtils.smoothstep(bank, 8, 19),
+    THREE.MathUtils.smoothstep(slope, 0.22, CLIFF_ROCK_SLOPE));
+  const drift = THREE.MathUtils.smoothstep(snow + 0.24 * (patch - 0.5), 0.64, 0.86)
+    * THREE.MathUtils.smoothstep(y, 11.5, 22);
+  const grass = (1 - mud) * (1 - gravel);
+  layers[idx4] = Math.round(255 * mud);
+  layers[idx4 + 1] = Math.round(255 * (1 - mud) * gravel);
+  layers[idx4 + 2] = Math.round(255 * grass * (1 - drift));
+  layers[idx4 + 3] = Math.round(255 * grass * drift);
+
   outColors[idx3] = tmp.r;
   outColors[idx3 + 1] = tmp.g;
   outColors[idx3 + 2] = tmp.b;
@@ -233,6 +253,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
   terrainGroup.name = 'sarhu_terrain_chunks';
 
   const mat = createTerrainStandardMaterial(textures, 20);
+  applyCampaignGroundLayers(mat, textures);
   const pal = createSarhuTerrainPalette();
   const nOut = { x: 0, y: 1, z: 0 };
 
@@ -251,6 +272,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
       const pos = geo.attributes.position as THREE.BufferAttribute;
       const norm = geo.attributes.normal as THREE.BufferAttribute;
       const colors = new Float32Array(pos.count * 3);
+      const layers = new Uint8Array(pos.count * 4);
 
       for (let i = 0; i < pos.count; i++) {
         const wx = pos.getX(i) + centerX;
@@ -261,9 +283,10 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
         sampleTerrainNormalInto(wx, wz, nOut);
         norm.setXYZ(i, nOut.x, nOut.y, nOut.z);
 
-        writeSarhuVertexColor(wx, wz, pal, colors, i * 3);
+        writeSarhuVertexColor(wx, wz, pal, colors, i * 3, layers, i * 4);
       }
 
+      geo.setAttribute('groundLayers', new THREE.BufferAttribute(layers, 4, true));
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       geo.computeBoundingBox();
       geo.computeBoundingSphere();
@@ -294,6 +317,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
     const colors: number[] = [];
     const indices: number[] = [];
     const cTmp = new Float32Array(3);
+    const layers = new Uint8Array(3 * (skirtSegs + 1) * 4);
 
     for (let iv = 0; iv <= 2; iv++) {
       const v = iv / 2;
@@ -305,7 +329,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
         sampleTerrainNormalInto(pt.x, pt.z, nOut);
         normals.push(nOut.x, nOut.y, nOut.z);
         uvs.push(u * 40, v * 2.5);
-        writeSarhuVertexColor(pt.x, pt.z, pal, cTmp, 0);
+        writeSarhuVertexColor(pt.x, pt.z, pal, cTmp, 0, layers, 4 * (iv * (skirtSegs + 1) + iu));
         colors.push(cTmp[0], cTmp[1], cTmp[2]);
       }
     }
@@ -325,6 +349,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
     sGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     sGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     sGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    sGeo.setAttribute('groundLayers', new THREE.BufferAttribute(layers, 4, true));
     sGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     sGeo.setIndex(indices);
     sGeo.computeBoundingBox();
@@ -383,6 +408,35 @@ function createTerrainStandardMaterial(
     roughness: 0.94,
     metalness: 0.02,
   });
+}
+
+// World-space sampling keeps the river banks continuous across chunk and skirt seams.
+function applyCampaignGroundLayers(mat: THREE.MeshStandardMaterial, textures: AssetTextureSet): void {
+  mat.name = 'campaign_mud_gravel_grass_snow';
+  mat.customProgramCacheKey = () => 'campaign-ground-rgba-v1';
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uBankGravel = { value: textures.riverCobble.map };
+    const varyings = 'varying vec4 vGroundLayers; varying vec2 vGroundXZ;';
+    shader.vertexShader = 'attribute vec4 groundLayers;\n' + varyings + '\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vGroundLayers = groundLayers;
+      vGroundXZ = (modelMatrix * vec4(position, 1.0)).xz;`);
+    shader.fragmentShader = 'uniform sampler2D uBankGravel;\n' + varyings + '\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      float grain = texture2D(uBankGravel, vGroundXZ * 0.15).r;
+      float mottling = texture2D(map, vGroundXZ * 0.023).g;
+      vec3 mud = vec3(0.075, 0.058, 0.046) * (0.75 + mottling * 0.55);
+      vec3 gravel = (diffuseColor.rgb * 1.6 + vec3(.054, .050, .044)) * (.72 + grain * 1.8);
+      vec3 grass = mix(diffuseColor.rgb, vec3(0.245, 0.234, 0.115) * mottling, 0.48);
+      vec3 snow = vec3(0.75, 0.83, 0.87) * (0.82 + mottling * 0.18);
+      vec4 cover = vGroundLayers;
+      float driftEdge = cover.a * (1.0 - cover.a) * (mottling - 0.55) * 2.5;
+      driftEdge = clamp(driftEdge, -cover.a, cover.b);
+      cover.ba += vec2(-driftEdge, driftEdge);
+      diffuseColor.rgb = mud * cover.r + gravel * cover.g + grass * cover.b + snow * cover.a;`);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, 0.40, vGroundLayers.r);`);
+  };
 }
 
 function patchMainFlagMaterial(
@@ -1156,6 +1210,24 @@ function buildSarhuStage2Scenery(
     colTmp.setRGB(tone * 1.03, tone * 0.99, tone * 0.95);
     outcropColors.push(colTmp.clone());
   }
+  // Broken east-slope ridge. Slabs share a bedding direction but step down in
+  // irregular clusters outside the rally clearing. Reuse the outcrop batch.
+  const ridgeRng = makeRng(51019);
+  for (const [cx, cz, size] of [[18, 53, 4.1], [28, 57, 6.4], [43, 65, 5.2], [57, 70, 3.5]]) {
+    for (let i = 0; i < 5; i++) {
+      const x = cx + (ridgeRng() - 0.5) * 8;
+      const z = cz + (ridgeRng() - 0.5) * 6;
+      if (isInCampaignPointClearing(x, z) || sampleRiverSignedDist(x, z) < 3) continue;
+      const scale = size * (0.62 + ridgeRng() * 0.56);
+      dummy.position.set(x, sampleTerrainHeight(x, z) - scale * 0.18, z);
+      dummy.rotation.set(0.16, -0.42 + ridgeRng() * 0.16, 0.27);
+      dummy.scale.set(scale * 1.36, scale * 0.86, scale * 0.55);
+      dummy.updateMatrix();
+      outcropMatrices.push(dummy.matrix.clone());
+      const tone = 0.78 + ridgeRng() * 0.2;
+      outcropColors.push(new THREE.Color(tone, tone * 0.97, tone * 0.94));
+    }
+  }
   if (outcropMatrices.length > 0) {
     const outGeo = createGneissOutcropGeometry();
     const outMat = new THREE.MeshStandardMaterial({
@@ -1168,6 +1240,7 @@ function buildSarhuStage2Scenery(
       flatShading: true,
     });
     const outInst = new THREE.InstancedMesh(outGeo, outMat, outcropMatrices.length);
+    outInst.name = 'campaign_gneiss_ridges';
     outInst.castShadow = true;
     outInst.receiveShadow = true;
     for (let i = 0; i < outcropMatrices.length; i++) {
@@ -1274,6 +1347,24 @@ function buildSarhuStage2Scenery(
     colTmp.setRGB(sh * 1.02, sh * 0.99, sh * 0.94);
     cobbleColors.push(colTmp.clone());
   }
+  // Low, asymmetric gravel tongues flank the confluence crossing. The central
+  // gap follows the player's route and the low stones have no collision model.
+  const fordRng = makeRng(51408);
+  const ford = getConfluenceFordCenter();
+  for (const [dx, dz, size] of [[-9, -13, 4.3], [-4, -15, 3.1], [7, 15, 5.4]]) {
+    for (let i = 0; i < 7; i++) {
+      const x = ford.x + dx + (fordRng() - 0.5) * 11;
+      const z = ford.z + dz + (fordRng() - 0.5) * 4;
+      const s = size * (0.6 + fordRng() * 0.65);
+      dummy.position.set(x, Math.max(WORLD.waterLevel - 0.09, sampleTerrainHeight(x, z)), z);
+      dummy.rotation.set(0.06, -0.35 + fordRng() * 0.4, 0.06);
+      dummy.scale.set(s * 1.4, s * 0.7, s);
+      dummy.updateMatrix();
+      cobbleMatrices.push(dummy.matrix.clone());
+      const tone = 0.8 + fordRng() * 0.18;
+      cobbleColors.push(new THREE.Color(tone, tone * 0.95, tone * 0.9));
+    }
+  }
   if (cobbleMatrices.length > 0) {
     const cobGeo = createRiverCobbleGeometry();
     const cobMat = new THREE.MeshStandardMaterial({
@@ -1294,6 +1385,33 @@ function buildSarhuStage2Scenery(
     if (cobInst.instanceColor) cobInst.instanceColor.needsUpdate = true;
     group.add(cobInst);
   }
+
+  // A short timber landing on the west bank, clear of the playable ford.
+  const landingZ = ford.z + 16;
+  const shoreX = ford.x - 16;
+  const deckY = sampleTerrainHeight(shoreX, landingZ) + 0.16;
+  const timbers = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ color: 0x826744, roughness: 0.93 }), 32);
+  timbers.name = 'west_bank_ford_landing';
+  let pieces = 0;
+  function timber(x: number, y: number, z: number, width: number, height: number, depth: number) {
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(width, height, depth);
+    dummy.updateMatrix();
+    timbers.setMatrixAt(pieces++, dummy.matrix);
+  }
+  for (let i = 0; i < 24; i++) timber(shoreX + i * 0.64, deckY, landingZ, 0.60, 0.20, 3.4 + 0.13 * Math.sin(i));
+  for (const offset of [-1.24, 1.24]) {
+    timber(shoreX + 7.35, deckY - 0.24, landingZ + offset, 15.4, 0.32, 0.26);
+    for (const dx of [1.0, 7.3, 14.4]) {
+      const bottom = sampleTerrainHeight(shoreX + dx, landingZ + offset) - 0.3;
+      const top = deckY + 0.72;
+      timber(shoreX + dx, (top + bottom) / 2, landingZ + offset, 0.30, top - bottom, 0.30);
+    }
+  }
+  timbers.receiveShadow = true;
+  group.add(timbers);
 
   // 4. 辽东早春枯枝辽东栎/蒙古栎（DC 4 树干 + DC 5 枯枝微芽冠）& 5. 散生红松/油松（DC 6 树干 + DC 7 常绿针叶冠）
   const oakMatrices: THREE.Matrix4[] = [];
@@ -1538,12 +1656,22 @@ export function buildBattlefieldEnvironment(
 
   const landmarks = createCampaignLandmarks();
   root.add(landmarks.group);
+  const screenProp = createScreenProp();
+  root.add(screenProp.posts);
 
   const stage2Scenery = buildSarhuStage2Scenery(tex, rng);
   root.add(stage2Scenery);
 
   const mountains = buildDistantMountainRing(WORLD.half);
   root.add(mountains);
+
+  const smoke = createDistantCampaignSmoke();
+  const smokeX = WORLD.jilinCliffCenter.x + 4;
+  // The near face hides the valley floor from the crossing. Anchor to the
+  // back shoulder of the ridge so the plume clears its silhouette.
+  const smokeZ = WORLD.jilinCliffCenter.z - 7;
+  smoke.mesh.position.set(smokeX, sampleTerrainHeight(smokeX, smokeZ), smokeZ);
+  root.add(smoke.mesh);
 
   scene.add(root);
 
@@ -1558,6 +1686,7 @@ export function buildBattlefieldEnvironment(
 
   const update = (timeSec: number, campaignAct = 1, capturePoints: readonly CampaignPointVisualState[] = []): void => {
     landmarks.update(capturePoints, campaignAct);
+    smoke.update(timeSec, campaignAct);
     // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];
@@ -1609,9 +1738,9 @@ export function buildBattlefieldEnvironment(
     }
     if (lights.scene.fog instanceof THREE.FogExp2) {
       lights.scene.fog.color.copy(tmpColor);
-      // 960m 大地图雾距后移，入夜保留清晰战术轮廓避免黑雾吞没阵型（S4）
+      // Feed the world-height fog pass a stronger daytime valley haze.
       lights.scene.fog.density =
-        0.00085 + windSandIntensity * 0.0012 + nightTorchIntensity * 0.00045;
+        0.0013 + windSandIntensity * 0.00095 + nightTorchIntensity * 0.00035;
     }
 
     if (lights.skyUpdater) {
@@ -1647,6 +1776,7 @@ export function buildBattlefieldEnvironment(
   };
 
   return {
+    setFieldScreen: screenProp.update,
     terrainMesh,
     group: root,
     update,

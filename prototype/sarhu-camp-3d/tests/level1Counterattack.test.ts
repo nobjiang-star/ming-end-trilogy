@@ -70,41 +70,23 @@ test('Only designated wave 2/3 detachments retake Ming points, release them and 
   assert.equal(update(1141).newSpawns.length, 0);
 });
 
-for (const [squadId, pointId] of [['jin-heavy-3', 'cp_east_pass'], ['jin-cav-3', 'cp_suzi_ford']] as const) {
-  test(`${squadId} physically recaptures ${pointId} in the campaign simulation`, () => {
-    const sim = new BattleSimulation(undefined, .5, 'sarhu');
-    // Isolate a vacated point but leave the detachment at its actual reinforcement spawn.
-    const cp = sim['capturePoints'].find(p => p.id === pointId)!;
-    cp.owner = 'ming';
-    cp.progress = 1;
-    sim['campaignAct'] = 3;
-    sim['beaconTime'] = 10000; // Keep later waves out of this isolated recapture fixture.
-    sim['jilinReinforcementTriggered'] = true;
-    sim['forceWave3'] = squadId === 'jin-cav-3';
-    sim['updateAI'](.05);
-    const detachment = sim['squadMap'].get(squadId)!;
-    for (const sq of sim['squads']) {
-      if (sq !== detachment && sq.id !== 'ming-shield-1') sq.evacuated = true;
-    }
-    const observer = sim['squadMap'].get('ming-shield-1')!;
-    for (const soldier of observer.members) {
-      soldier.x += -305 - observer.centerX;
-      soldier.z -= observer.centerZ;
-    }
-    observer.centerX = observer.targetX = -305;
-    observer.centerZ = observer.targetZ = 0;
-    assert.ok(Math.hypot(detachment.centerX - cp.x, detachment.centerZ - cp.z) > 200);
-    sim.setPaused(false);
-    sim.stepOnly(.05);
-    assert.equal(cp.owner, 'ming');
-    assert.equal(detachment.aiMode, 'RETAKE_POINT');
-    for (let i = 0; i < 10000 && cp.owner === 'ming'; i++) sim.stepOnly(.05);
-    assert.equal(cp.owner, 'laterjin');
-    assert.equal(cp.progress, 0);
-    sim.stepOnly(.05);
-    assert.notEqual(detachment.aiMode, 'RETAKE_POINT');
-    sim.reset(.5, 'training');
-    assert.deepEqual(sim.getState().capturePoints, []);
-    assert.ok(!sim.getState().squads.some(s => s.id === squadId));
-  });
-}
+test('campaign pressure waves engage the field while completed arrivals remain recorded', () => {
+  const sim = new BattleSimulation(undefined, .5, 'sarhu');
+  const [ford, slope] = sim['capturePoints'];
+  ford.owner = slope.owner = 'ming';
+  ford.progress = slope.progress = 1;
+  sim['campaignAct'] = 3;
+  sim['obj1Done'] = sim['forceWave3'] = true;
+  sim['updateAI'](.05);
+  sim['updateAI'](.05);
+  for (const [id, point] of [['jin-heavy-3', slope], ['jin-cav-3', ford]] as const) {
+    const squad = sim['squadMap'].get(id)!;
+    assert.notEqual(squad.aiMode, 'RETAKE_POINT');
+    for (const soldier of squad.members) { soldier.x = point.x; soldier.z = point.z; }
+  }
+  sim['updateLevel1CapturePoints'](.05);
+  assert.ok([ford, slope].every(cp => cp.progress === 1 && cp.owner === 'ming'));
+  sim.reset(.5, 'training');
+  assert.equal(sim.getState().campaignProgress, undefined);
+  assert.deepEqual(sim.getState().capturePoints, []);
+});
