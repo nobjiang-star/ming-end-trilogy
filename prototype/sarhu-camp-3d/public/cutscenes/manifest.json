@@ -12,7 +12,7 @@
   },
   "tacticalMap": {
     "id": "level1_tactical_map",
-    "source": "./cutscenes/ford-route.svg",
+    "source": "./cutscenes/level1_tactical_map.png",
     "label": "抢滩接应、后队争高地与西撤行程示意（不计比例）",
     "display": "顶栏舆图"
   },
@@ -20,31 +20,32 @@
     {
       "id": "intro_crossing",
       "act": 1,
-      "title": "第一幕 · 渡河接应",
+      "title": "第一幕 · 强渡浑河",
       "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）",
       "audioSlot": "cutscenes.intro_crossing.bed",
       "historicalTag": "【玩法改编】",
-      "visual": "ink-to-live-battlefield",
-      "openingPlate": "./cutscenes/ford-ink-prologue.webp",
-      "artSource": "原有渡河插画涉水人马局部，水墨化处理。"
+      "visual": "full-color-plate",
+      "openingPlate": "./cutscenes/act1_hun_river_crossing.jpg"
     },
     {
       "id": "act2_seize_pass",
       "act": 2,
-      "title": "第二幕 · 东岸集结",
+      "title": "第二幕 · 先锋抢关",
       "subtitle": "后队抵达西岸 · 争东坡高地",
       "audioSlot": "cutscenes.act2_seize_pass.bed",
       "historicalTag": "【玩法改编】",
-      "visual": "live-battlefield"
+      "visual": "full-color-plate",
+      "openingPlate": "./cutscenes/act2_vanguard_seize_pass.jpg"
     },
     {
       "id": "act3_jilin_beacon",
       "act": 3,
-      "title": "第三幕 · 远报西撤",
+      "title": "第三幕 · 烽火惊变",
       "subtitle": "吉林崖来报 · 河口听令",
       "audioSlot": "cutscenes.act3_jilin_beacon.bed",
       "historicalTag": "【玩法改编】",
-      "visual": "live-battlefield"
+      "visual": "full-color-plate",
+      "openingPlate": "./cutscenes/act3_jilin_beacon_encirclement.jpg"
     }
   ]
 }

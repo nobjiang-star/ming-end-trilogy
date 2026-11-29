@@ -514,13 +514,13 @@ export class LaterJinAIController {
           ...wave.spec,
           count: Math.max(12, Math.round(wave.spec.count * waveScale)),
         };
-        // Let the second echelon form on its entry ridge before moving in.
-        // The player can bring up the slower rear foot companies at marching pace.
-        if (storySchedule && wave.waveIndex === 2) scaledSpec.activationDelaySec = 55;
-        if (storySchedule && wave.waveIndex >= 3) {
-          // The pressure columns enter from the east, leaving the west road open.
-          scaledSpec.spawnX = 290 + wave.spec.spawnX * .25;
-          scaledSpec.spawnZ = wave.spec.spawnZ * .55;
+        if (storySchedule) {
+          // Stage the first two columns on opposite sides of the east slope.
+          scaledSpec.count = wave.waveIndex === 4 ? 260 : wave.waveIndex === 3 ?
+            (wave.spec.unitType === 'laterjin_archer' ? 60 : 80) : wave.spec.count;
+          scaledSpec.spawnX = wave.waveIndex === 4 ? 92 : wave.waveIndex === 3 ? 42 : 75;
+          scaledSpec.spawnZ = wave.waveIndex === 3 ? 35 + wave.spec.spawnX * .22 : 30 + wave.spec.spawnZ * .45;
+          scaledSpec.activationDelaySec = wave.waveIndex === 2 ? 40 : 0;
         }
         this.registerSquad(scaledSpec, timeSec);
         newSpawns.push(scaledSpec);

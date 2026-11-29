@@ -149,7 +149,6 @@ export class CutscenePlayer {
       )
       .join('');
 
-    const previousPlate = this.overlay.querySelector<HTMLImageElement>('.cutscene-ink');
     this.overlay.innerHTML = `
       <div class="cutscene-letterbox-top">
         <div class="cutscene-act-meta">
@@ -159,6 +158,7 @@ export class CutscenePlayer {
         </div>
         <button type="button" class="cutscene-skip-btn">跳过过场 (Esc)</button>
       </div>
+      <img class="cutscene-original" src="${cs.imageUrl}" alt="${cs.title}" />
       <div class="cutscene-letterbox-bottom">
         <div class="cutscene-dialogue-card">
           <div class="cutscene-speaker-row">
@@ -169,29 +169,11 @@ export class CutscenePlayer {
           <p class="cutscene-text">${line.text}</p>
           <div class="cutscene-footer">
             <div class="cutscene-dots">${dots}</div>
-            <button type="button" class="cutscene-next-btn">${line.inkPlate ? '转入河口实景 (Space)' : isLast ? '投入战局 (Space)' : '下一句 (Space)'}</button>
+            <button type="button" class="cutscene-next-btn">${isLast ? '投入战局 (Space)' : '下一句 (Space)'}</button>
           </div>
         </div>
       </div>
     `;
-
-    if (line.inkPlate) {
-      const plate = document.createElement('img');
-      plate.className = 'cutscene-ink';
-      plate.alt = line.inkPlate.alt;
-      plate.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;pointer-events:none';
-      plate.onerror = () => plate.remove();
-      plate.src = line.inkPlate.src;
-      this.overlay.prepend(plate);
-    } else if (previousPlate?.complete && previousPlate.naturalWidth &&
-               !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      // Keep the decoded plate only for the dissolve into the first live shot.
-      previousPlate.className = 'cutscene-dissolve';
-      previousPlate.alt = '';
-      this.overlay.prepend(previousPlate);
-      const fade = previousPlate.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 420, fill: 'forwards' });
-      fade.onfinish = () => previousPlate.remove();
-    }
 
     const skipBtn = this.overlay.querySelector('.cutscene-skip-btn') as HTMLButtonElement | null;
     const nextBtn = this.overlay.querySelector('.cutscene-next-btn') as HTMLButtonElement | null;

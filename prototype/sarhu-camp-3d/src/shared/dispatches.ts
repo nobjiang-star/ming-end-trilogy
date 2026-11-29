@@ -24,7 +24,7 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
     timeSec: 0,
     tag: '河口军令',
     title: '【玩法改编】先遣抢滩，东岸举旗',
-    body: '先遣三队过浅滩，在①接应点立旗。后队在河西望旗候令。',
+    body: '先遣四队过浅滩，在①接应点立旗。后队在河西望旗候令。',
     theater: 'player',
   },
   {

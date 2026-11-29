@@ -151,9 +151,9 @@ test('Repeated scenario switching preserves exact Sarhu force counts across grap
   const client = new SyncSimulationClient(0.5, 'sarhu');
   const s1 = client.getMetaState();
   assert.equal(s1.scenario, 'sarhu');
-  assert.equal(s1.mingInitial, 200);
+  assert.equal(s1.mingInitial, 400);
   assert.equal(s1.halfCrossingInitial, 0);
-  assert.equal(s1.jinInitial, 20);
+  assert.equal(s1.jinInitial, 260);
 
   client.reset(0.5, 'training');
   const t1 = client.getMetaState();
@@ -164,15 +164,15 @@ test('Repeated scenario switching preserves exact Sarhu force counts across grap
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
   assert.equal(s2.scenario, 'sarhu');
-  assert.equal(s2.mingInitial, 200);
+  assert.equal(s2.mingInitial, 400);
   assert.equal(s2.halfCrossingInitial, 0);
-  assert.equal(s2.jinInitial, 20);
+  assert.equal(s2.jinInitial, 260);
 
   client.reset(1.0, 'sarhu');
   const sUltra = client.getMetaState();
-  assert.equal(sUltra.mingInitial, 200);
+  assert.equal(sUltra.mingInitial, 400);
   assert.equal(sUltra.halfCrossingInitial, 0);
-  assert.equal(sUltra.jinInitial, 20);
+  assert.equal(sUltra.jinInitial, 260);
 
   // ADR-044 方案 A：四波次总编制 1,840 @ 1.0x（骑兵占 52.2% >= 50%）且全生成点不落深水
   const allJinSpecs = [...INITIAL_JIN_SQUADS, ...REINFORCEMENT_WAVES.map((w) => w.spec)];

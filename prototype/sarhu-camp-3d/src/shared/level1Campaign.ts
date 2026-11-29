@@ -22,13 +22,13 @@ export interface CutsceneDialogueLine {
   roleTitle: string;
   historicalTag: string;
   text: string;
-  inkPlate?: { src: string; alt: string };
   cameraPose?: CutsceneCameraPose;
 }
 
 export interface Level1CutsceneDef {
   id: Level1CutsceneId;
   act: 1 | 2 | 3;
+  imageUrl: string;
   title: string;
   subtitle: string;
   historicalTag: string;
@@ -47,7 +47,7 @@ export interface Level1CapturePointDef {
 }
 
 // 顶栏舆图使用单独的军中行程简图，三幕镜头取景于实时战场。
-export const LEVEL1_TACTICAL_MAP_URL = './cutscenes/ford-route.svg';
+export const LEVEL1_TACTICAL_MAP_URL = './cutscenes/level1_tactical_map.png';
 
 // 两个地面任务点沿用既有事件键，位置与 FIELD_ORDERS 对齐。
 export const LEVEL1_CAPTURE_POINTS: readonly Level1CapturePointDef[] = [
@@ -76,22 +76,23 @@ export const LEVEL1_CAPTURE_POINTS: readonly Level1CapturePointDef[] = [
 /** 台词和报信人均为拟写。史实旁白的逐项出处见 2026-11-29 第一关三幕史顾稿。 */
 export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
   {
-    id: 'intro_crossing', act: 1, title: '第一幕 · 渡河接应',
+    id: 'intro_crossing', act: 1, title: '第一幕 · 强渡浑河',
+    imageUrl: './cutscenes/act1_hun_river_crossing.jpg',
     subtitle: '万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）',
     historicalTag: '【玩法改编】',
     lines: [
       { speaker: '旁白', roleTitle: '随军者事后所述',
-        inkPlate: { src: './cutscenes/ford-ink-prologue.webp', alt: '水墨序幕，明军步骑涉水' },
         cameraPose: { x: -206, z: -24, dist: 136, yaw: -0.68, pitch: 0.64 }, historicalTag: '【史实】',
         text: '杜松所部出抚顺关。随军的李守良等人后来回忆，队伍过河才到一半，山下便有敌兵出现。' },
       { speaker: '渡河军士', roleTitle: '西岸', historicalTag: '【玩法改编】',
         text: '水声大，隔岸喊什么都听不真。千总，到了那头，把旗举高些！' },
       { speaker: '先锋千总（你）', roleTitle: '浅滩接应', historicalTag: '【玩法改编】',
-        text: '先遣三队，随我抢滩！逼退滩头守哨，就在①接应点举旗。叫西岸的弟兄认准这面旗。' },
+        text: '先遣四队，随我抢滩！逼退滩头守哨，就在①接应点举旗。叫西岸的弟兄认准这面旗。' },
     ],
   },
   {
-    id: 'act2_seize_pass', act: 2, title: '第二幕 · 东岸集结',
+    id: 'act2_seize_pass', act: 2, title: '第二幕 · 先锋抢关',
+    imageUrl: './cutscenes/act2_vanguard_seize_pass.jpg',
     subtitle: '后队抵达西岸 · 争东坡高地',
     historicalTag: '【玩法改编】',
     lines: [
@@ -102,7 +103,8 @@ export const LEVEL1_CUTSCENES: readonly Level1CutsceneDef[] = [
     ],
   },
   {
-    id: 'act3_jilin_beacon', act: 3, title: '第三幕 · 远报西撤',
+    id: 'act3_jilin_beacon', act: 3, title: '第三幕 · 烽火惊变',
+    imageUrl: './cutscenes/act3_jilin_beacon_encirclement.jpg',
     subtitle: '吉林崖来报 · 河口听令',
     historicalTag: '【玩法改编】',
     lines: [

@@ -1383,9 +1383,9 @@ transformed.y -= fx * fx * 0.055;`,
         this.spawnNormalParticle({
           kind: 'smoke', x: ox + dirX * .45, y: oy, z: oz + dirZ * .45,
           vx: dirX * speed + .5, vy: jet ? .30 : .72, vz: dirZ * speed + .35,
-          life: (jet ? 1.25 : 4.1) + Math.random() * .85,
+          life: (jet ? 4 : 5) + Math.random(),
           startScale: jet ? .65 : .92, endScale: (jet ? 2.3 : 4.3) + Math.random() * .65,
-          peakOpacity: jet ? .75 : .42, color: jet ? 0xf5f1e7 : 0xd0d4d4,
+          peakOpacity: jet ? .78 : .63, color: jet ? 0xf5f1e7 : 0xd0d4d4,
         });
         continue;
       }
@@ -2203,11 +2203,15 @@ transformed.y -= fx * fx * 0.055;`,
       else this.drawCampaignSquadEdges(sq, baseRx, baseRz);
 
       // 6. 世界战旗（InstancedMesh 合批）
-      if (bannerWrite < MAX_SQUAD_BANNERS) {
+      const standardCount = scenario === 'sarhu' ? Math.min(3, sq.aliveCount) : 1;
+      for (let flag = 0; flag < standardCount && bannerWrite < MAX_SQUAD_BANNERS; flag++) {
         const yaw = Math.sin(this.clock * 2.8 + sq.centerX * 0.1) * 0.14;
-        this.tmpPos.set(sq.centerX, sq.centerY + 0.4, sq.centerZ);
+        const offset = flag === 0 ? 0 : (flag === 1 ? -1 : 1) * baseRx * .55;
+        const x = sq.centerX + Math.cos(sq.facing) * offset;
+        const z = sq.centerZ - Math.sin(sq.facing) * offset;
+        this.tmpPos.set(x, (flag ? sampleTerrainHeight(x, z) : sq.centerY) + .4, z);
         this.tmpYawQuat.setFromAxisAngle(this.tmpUp, yaw);
-        this.tmpScale.set(1, 1, 1);
+        this.tmpScale.setScalar(scenario === 'training' ? 1 : flag ? 1.2 : 1.75);
         this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
 
         this.bannerPoleInst.setMatrixAt(bannerWrite, this.tmpMat);
@@ -2225,7 +2229,7 @@ transformed.y -= fx * fx * 0.055;`,
         for (let k = 0; k < sq.id.length; k++) {
           h = (h * 31 + sq.id.charCodeAt(k)) | 0;
         }
-        flagPhaseArr[bannerWrite] = (Math.abs(h) % 628) / 100;
+        flagPhaseArr[bannerWrite] = (Math.abs(h) % 628) / 100 + flag;
         bannerWrite++;
       }
 

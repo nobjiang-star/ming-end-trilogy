@@ -42,7 +42,7 @@ export interface RtsInputCallbacks {
     depthM?: number,
   ) => void;
   onOrbitDrag: (dx: number, dy: number) => void;
-  onWheelZoom: (deltaY: number) => void;
+  onWheelZoom: (deltaY: number, anchor: Vec2 | null) => void;
   onLeftClickWorld: (pt: Vec2, shiftKey: boolean) => void;
   onLeftDoubleClickWorld: (pt: Vec2) => void;
   onBoxSelectSquads: (squadIds: string[], additive: boolean) => void;
@@ -66,6 +66,7 @@ export interface RtsInputCallbacks {
   onEscape: () => void;
   onTogglePause: () => void;
   onToggleTutorial: () => void;
+  onToggleSlow: () => void;
   onCycleSimSpeed: (dir: 1 | -1) => void;
   onFocusBookmark: (bookmark: 'vanguard' | 'fords' | 'camp', scenario: ScenarioId) => void;
 }
@@ -568,7 +569,7 @@ export class RtsInputController {
 
   private readonly handleWheel = (ev: WheelEvent): void => {
     ev.preventDefault();
-    this.cb.onWheelZoom(ev.deltaY);
+    this.cb.onWheelZoom(ev.deltaY, this.pickWorldPoint(ev.clientX, ev.clientY));
   };
 
   private readonly handleKeyDown = (ev: KeyboardEvent): void => {
@@ -710,6 +711,12 @@ export class RtsInputController {
         break;
       case 'KeyB':
         this.cb.onFocusBookmark('camp', this.cb.getScenarioConfig().id);
+        break;
+      case 'Tab':
+        if (this.cb.getScenarioConfig().id === 'sarhu' && !this.cb.isCampaignInputBlocked?.() && ev.target !== document.querySelector(':focus-visible:is(button,input)')) {
+          ev.preventDefault();
+          if (!ev.repeat) this.cb.onToggleSlow();
+        }
         break;
       case 'BracketRight':
         this.cb.onUnlockAudio();

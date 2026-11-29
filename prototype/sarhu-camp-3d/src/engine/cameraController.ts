@@ -159,14 +159,21 @@ export class RtsCameraController {
     return dYaw + dPitch;
   }
 
-  public applyWheelZoom(deltaY: number): void {
+  public applyWheelZoom(deltaY: number, anchor: {x:number; z:number} | null = null): void {
     // 比例阻尼缩放：兼容 Mac 触控板高频微幅双指滑动与传统鼠标滚轮
     const norm = THREE.MathUtils.clamp(deltaY, -140, 140) / 140;
+    const before = this.desiredDist;
     this.desiredDist = THREE.MathUtils.clamp(
       this.desiredDist * Math.pow(1.18, norm),
       this.limits.minDist,
       this.limits.maxDist,
     );
+    if (anchor && deltaY < 0) {
+      const toward = 1 - this.desiredDist / before;
+      this.desiredTargetX += (anchor.x - this.desiredTargetX) * toward;
+      this.desiredTargetZ += (anchor.z - this.desiredTargetZ) * toward;
+      if (this.desiredDist < 45) this.desiredPitch = THREE.MathUtils.lerp(this.desiredPitch, this.limits.minPitch, .4);
+    }
     // 高空压陡 pitch：拉远时自动抬高最小俯角，拉近后仍可自由低俯指挥
     this.desiredPitch = this.clampPitchForDist(this.desiredPitch, this.desiredDist);
     this.onDirty();

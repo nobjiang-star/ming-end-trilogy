@@ -53,7 +53,15 @@ export function createCampaignCommandStandard() {
   ], 2));
   cloth.setIndex([0, 3, 1, 1, 3, 4, 1, 4, 6, 1, 6, 2, 6, 4, 5]);
   cloth.computeVertexNormals();
-  const geometry = mergeGeometries([pole, spear, cloth])!;
+  // Personal plume and cloak share the standard bearer's transform and atlas.
+  const plume = new THREE.ConeGeometry(.12, .45, 7).translate(0, 1.94, -.03);
+  const cloak = new THREE.ConeGeometry(.34, .89, 5, 1, true, Math.PI*.54, Math.PI*.92).translate(0, 1.14, -.12);
+  for (const gear of [plume, cloak]) {
+    const uv = gear.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, .78, .5);
+  }
+  const geometry = mergeGeometries([pole, spear, cloth, cloak, plume])!;
+  cloak.dispose(); plume.dispose();
   pole.dispose();
   spear.dispose();
   cloth.dispose();

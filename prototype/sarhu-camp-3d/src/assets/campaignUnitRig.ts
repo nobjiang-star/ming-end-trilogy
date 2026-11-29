@@ -143,13 +143,14 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
   root.name = `campaign_${unitType}`;
   const isCavalry = isCavalryUnit(unitType), ming = unitType.startsWith('ming_');
   const heavy = unitType === 'laterjin_heavy_melee', gunner = unitType === 'ming_matchlock';
+  if (heavy) root.scale.setScalar(1.12);
   const cloth = ming ? 'red' : 'blue';
   const horse = isCavalry ? mount(root, cloth) : undefined;
   const pelvis = joint(horse?.horsePelvis ?? root, 'pelvis', 0, isCavalry ? .34 : .9, isCavalry ? -.02 : 0);
   if (isCavalry) pelvis.userData.upperBodyZone = 3;
   const torso = joint(pelvis, 'torso', 0, .04);
   torso.userData.upperBodyZone = isCavalry ? 2 : 1;
-  piece(torso, 'coat', loft(7, [-.10, .18, .13], [.17, .17, .125], [.38, heavy ? .237 : .213, .148], [.47, .126, .10]), gunner ? cloth : 'iron');
+  piece(torso, 'coat', loft(7, [-.10, .18, .13], [.17, .17, .125], [.38, heavy ? .237 : .213, .148], [.47, .126, .10]), gunner || unitType === 'ming_spearman' ? cloth : 'iron');
   piece(torso, 'sash', loft(6, [.028, .184, .141], [.091, .181, .14]), cloth);
   if (!gunner) {
     for (const h of heavy ? [.19, .29, .37] : [.25]) {
@@ -218,6 +219,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
   } else if (unitType === 'ming_shield_guard') {
     saber(weapon);
     const shield = joint(left.fore, 'round-shield', .09, -.15, .06);
+    shield.scale.setScalar(.85 / .62);
     shield.rotation.set(.16, 1.28, -.2);
     const disk = piece(shield, 'bound-rim', loft(12, [-.023, .31, .31], [.006, .31, .31], [.065, .12, .12]), 'wood');
     disk.rotation.x = Math.PI / 2;
@@ -238,8 +240,8 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
     piece(fork, 'rest-staff', limb(.56, .012, .014, 4), 'wood');
     for (const s of [-1, 1]) piece(fork, 'fork', limb(.09, .011, .013, 3), 'iron', s * .021, .075).rotation.z = -s * .3;
   } else {
-    const tip = heavy ? 1.16 : isCavalry ? 1.55 : 1.84;
-    piece(weapon, 'shaft', limb(tip + .52, .02, .019, 5), 'wood', 0, tip);
+    const tip = heavy ? 1.16 : isCavalry ? 1.55 : 3.24;
+    piece(weapon, 'shaft', limb(tip + .52, .036, .028, 5), 'wood', 0, tip);
     piece(weapon, heavy ? 'pole-blade' : 'spearhead', loft(4, [0, .018, .018], [.085, heavy ? .068 : .042, .014], [heavy ? .35 : .25, .004, .005, heavy ? .044 : 0]), 'steel', 0, tip);
     if (!heavy) piece(weapon, 'red-tassel', loft(5, [-.19, .064, .043, -.042], [-.10, .047, .035, -.018], [0, .022, .022]), 'red', 0, tip);
   }

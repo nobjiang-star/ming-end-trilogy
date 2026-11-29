@@ -89,7 +89,7 @@ async function readBattle(page) {
     return {
       time: Math.round(s.timeSec), act: s.campaignAct, outcome: s.outcome,
       objectives: s.objectives, points: s.capturePoints, evacuated: s.evacuatedSoldiers,
-      evacuatedSquads: s.evacuatedSquads, strength: s.mingInitial, jin: s.jinInitial, jinAlive: s.jinAlive, wave: s.waveIndex,
+      evacuatedSquads: s.evacuatedSquads, strength: s.mingInitial, jin: s.jinInitial, jinAlive: s.jinAlive, jinKills: s.jinKills, wave: s.waveIndex,
       squads: s.squads.filter(q => q.faction === 'ming' && q.isVanguardPlayer).map(q => ({
         id: q.id, x: Math.round(q.centerX), z: Math.round(q.centerZ), command: q.command,
         enemy: q.attackTargetSquadId,
@@ -117,12 +117,12 @@ async function record(page, phase) {
   return state;
 }
 async function closeAct(page, number) {
-  const title = page.locator('.cutscene-act-title').filter({hasText:['渡河接应','东岸集结','远报西撤'][number - 1]});
-  await title.waitFor({timeout:180000});
+  const title = page.locator('.cutscene-act-title').filter({hasText:['强渡浑河','先锋抢关','烽火惊变'][number - 1]});
+  await title.waitFor({timeout:600000});
   assert.equal((await readBattle(page)).act, number);
-  if (number === 1) {
-    await page.waitForFunction(() => document.querySelector('.cutscene-ink')?.naturalWidth > 0);
-    await capture(page, '01-prologue');
+  {
+    await page.waitForFunction(() => document.querySelector('.cutscene-original')?.naturalWidth > 0);
+    await capture(page, `act-${number}-original`);
     await page.keyboard.press('Space');
   }
   await page.keyboard.press('Escape');
@@ -144,9 +144,10 @@ async function groundOrder(page, id) {
     return force.every(q => q.command === 'MOVE');
   }, squads.map(q => q.id), {timeout:10000});
   const moving = (await readBattle(page)).squads.filter(q => q.selected);
-  const mean = i => moving.reduce((sum, q) => sum + q.target[i], 0) / moving.length;
-  assert.ok(Math.hypot(mean(0) - point.x, mean(1) - point.z) < 20,
-    `HUD orders target (${mean(0)}, ${mean(1)}), expected ground at (${point.x}, ${point.z})`);
+  // The head company takes the clicked position. Other destinations are spread along the line.
+  const lead = moving.find(q => q.id === 'ming-shield-1');
+  assert.ok(lead && Math.hypot(lead.target[0]-point.x,lead.target[1]-point.z) < 20, 'head company target at ground cursor');
+  if (id === 'cp_east_pass') return;
   await page.locator('[data-cmd="CHARGE"]').click();
   await page.waitForFunction(ids => {
     const force = window.__SARHU_DEMO__.getState().squads.filter(q => ids.includes(q.id));
@@ -179,14 +180,14 @@ async function countCrossing(page, initial) {
   return result;
 }
 async function campaign(page) {
-  await page.goto(base + '?tier=smooth');
+  await page.goto(base + '?tier=standard');
   await page.locator(action('start-campaign')).click();
   await closeAct(page, 1);
   const initial = await record(page, '02-west-bank');
   await sampleFrames(page, 'opening');
-  assert.equal(initial.strength, 200);
-  assert.equal(initial.jin, 20);
-  assert.deepEqual(initial.squads.map(q => q.initial).sort((a,b) => a-b), [40,80,80]);
+  assert.equal(initial.strength, 400);
+  assert.equal(initial.jin, 260);
+  assert.deepEqual(initial.squads.map(q => q.initial).sort((a,b) => a-b), [80,100,100,120]);
   assert.match(initial.objectives[0].title + initial.objectives[0].detail, /接应/);
   const speed = page.locator(action('sim-speed'));
   for (let i = 0; i < 3 && (await speed.textContent()).trim() !== '4×'; i++) {
@@ -199,10 +200,10 @@ async function campaign(page) {
   await closeAct(page, 2);
   const across = await record(page, '03-beachhead-and-reserves');
   assert.equal(across.objectives[0].status, 'done');
-  assert.equal(across.strength, 800);
+  assert.equal(across.strength, 1000);
   const reserve = across.squads.filter(q => !initial.squads.some(p => p.id === q.id));
-  assert.equal(reserve.length, 6);
-  assert.ok(reserve.every(q => q.initial === 100));
+  assert.equal(reserve.length, 4);
+  assert.deepEqual(reserve.map(q=>q.initial).sort((a,b)=>a-b),[100,150,150,200]);
   const crossing = await countCrossing(page, initial);
   console.log(`${page.viewportSize().width} 先遣逐兵渡河`, JSON.stringify(crossing));
   assert.match(across.objectives[1].title + across.objectives[1].detail, /集结/);
@@ -215,6 +216,8 @@ async function campaign(page) {
   await checkHud(page);
   await groundOrder(page, 'cp_east_pass');
   await sampleFrames(page, 'east-slope-approach');
+  await page.waitForFunction(() => window.__SARHU_DEMO__.getState().jinKills >= 150, null, {timeout:450000});
+  await record(page, 'east-battle');
   await closeAct(page, 3);
   const rallied = await record(page, '05-east-slope');
   assert.equal(rallied.objectives[1].status, 'done');
@@ -227,6 +230,7 @@ async function campaign(page) {
   await page.locator('.outcome-title').waitFor({timeout:300000});
   const finish = await record(page, '06-withdrawal');
   assert.ok(crossing.east >= 60, `crossing: ${JSON.stringify(crossing)}`);
+  assert.ok(finish.jin - finish.jinAlive >= 300);
   assert.equal(finish.outcome, 'EVACUATED_PARTIAL');
   assert.equal(finish.objectives[2].status, 'done');
   assert.ok(finish.evacuated - rallied.evacuated >= Math.ceil(finish.strength * 0.3) && finish.evacuatedSquads > 0);

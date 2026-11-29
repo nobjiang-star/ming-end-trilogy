@@ -1686,10 +1686,10 @@ varying vec3 vLod1ViewPos;`,
           `#include <color_fragment>
 if (vLod1Part.z > 0.5) {
   int hv = int(floor(vLod1Params.w));
-  vec3 horseTint = vec3(0.76, 0.58, 0.44);
+  vec3 horseTint = vec3(0.49, 0.38, 0.30);
   if (hv == 1) horseTint = vec3(0.38, 0.32, 0.28);
-  else if (hv == 2) horseTint = vec3(0.96, 0.66, 0.43);
-  else if (hv >= 3) horseTint = vec3(0.92, 0.90, 0.88);
+  else if (hv == 2) horseTint = vec3(0.58, 0.39, 0.30);
+  else if (hv >= 3) horseTint = vec3(0.62, 0.62, 0.59);
   vec3 baseH = hv >= 3 ? vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 1.18) : diffuseColor.rgb;
   diffuseColor.rgb = baseH * horseTint;
 } else if (vLod1Part.y > 0.5) {
@@ -2018,10 +2018,10 @@ if (vPartMask.x > 0.05) {
 }
 if (vPartMask.y > 0.05) {
   int hv = int(floor(vInstParams.z + 0.5));
-  vec3 horseTint = vec3(0.76, 0.58, 0.44);
+  vec3 horseTint = vec3(0.49, 0.38, 0.30);
   if (hv == 1) horseTint = vec3(0.38, 0.32, 0.28);
-  else if (hv == 2) horseTint = vec3(0.96, 0.66, 0.43);
-  else if (hv >= 3) horseTint = vec3(0.92, 0.90, 0.88);
+  else if (hv == 2) horseTint = vec3(0.58, 0.39, 0.30);
+  else if (hv >= 3) horseTint = vec3(0.62, 0.62, 0.59);
   float horseShade = 0.92 + fract(vInstParams.w * 7.13) * 0.14;
   vec3 baseHorse = hv >= 3 ? vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) * 1.18) : diffuseColor.rgb;
   diffuseColor.rgb = mix(diffuseColor.rgb, baseHorse * horseTint * horseShade, vPartMask.y);

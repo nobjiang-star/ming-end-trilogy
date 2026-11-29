@@ -22,12 +22,28 @@ export class CampaignDeploymentPreview {
   private readonly geometry = new THREE.BufferGeometry();
   private readonly material = new THREE.PointsMaterial({ color: 0xffea9e, size: 4, sizeAttenuation: false, depthWrite: false, toneMapped: false });
   readonly points = new THREE.Points(this.geometry, this.material);
+  private readonly arc = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({color: 0xd8bd76, transparent:true, opacity:.6}));
   constructor() {
+    this.arc.frustumCulled = false;
+    this.arc.geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(27*3), 3));
+    this.points.add(this.arc);
+    this.arc.visible = false;
     this.points.visible = false;
     this.points.frustumCulled = false;
     this.points.name = 'campaign-deployment-slots';
   }
-  show(slots: readonly Vec2[]) {
+  show(slots: readonly Vec2[], sector?: { x:number; z:number; facing:number; range:number }) {
+    this.arc.visible = !!sector && slots.length > 0;
+    if (sector) {
+      const pos = this.arc.geometry.getAttribute('position');
+      for (let i=0; i<27; i++) {
+        const a = sector.facing + (i-13)*Math.PI/48;
+        const r = i===0 || i===26 ? 0 : sector.range;
+        const x = sector.x + r*Math.sin(a), z = sector.z + r*Math.cos(a);
+        pos.setXYZ(i,x,sampleTerrainHeight(x,z)+.5,z);
+      }
+      pos.needsUpdate = true;
+    }
     let positions = this.geometry.getAttribute('position');
     if (!positions || positions.count < slots.length) {
       this.geometry.dispose();
@@ -40,6 +56,7 @@ export class CampaignDeploymentPreview {
     this.points.visible = slots.length > 0;
   }
   dispose() {
+    this.arc.geometry.dispose(); this.arc.material.dispose();
     this.points.removeFromParent();
     this.geometry.dispose();
     this.material.dispose();

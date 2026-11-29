@@ -1,3 +1,4 @@
+import { UNIT_PROFILES } from './sim/unitProfiles';
 import './ui/styles.css';
 import './ui/campaignTactics.css';
 import { CampaignDeploymentPreview, campaignDeploymentSlots } from './engine/campaignDeployment';
@@ -385,6 +386,16 @@ class SarhuBattleApp {
       onSelectSameType: (unitType) => {
         this.selectAllOfUnitType(unitType);
       },
+      onAdvanceRear: () => {
+        const state = this.simClient.getMetaState();
+        const point = state.capturePoints?.[1];
+        if (state.campaignAct !== 2 || !point) return;
+        const ids = state.squads.filter(s => s.isVanguardPlayer && s.name.startsWith('后队') && !s.evacuated && s.aliveCount > 0).map(s => s.id);
+        if (!ids.length) return;
+        this.simClient.selectSquads(ids, false);
+        this.simClient.issueMove(point.x, point.z);
+        this.refreshHudNow();
+      },
       onSelectAllVanguard: () => {
         this.sound.unlock();
         this.inspectedEnemySquadId = null;
@@ -696,7 +707,11 @@ class SarhuBattleApp {
         const resolved = resolveOrderLine(start, end, this.selectedHasCavalry());
         if (this.scenario === 'sarhu') {
           const slots = campaignDeploymentSlots(this.simClient.getMetaState().squads, resolved.validStart, resolved.validEnd);
-          this.deploymentPreview.show(slots);
+          const ranged = this.simClient.getMetaState().squads.find(s => s.selected && s.aliveCount && (s.unitType === 'ming_matchlock' || s.unitType === 'ming_archer'));
+          this.deploymentPreview.show(slots, ranged ? {
+            x: (resolved.validStart.x + resolved.validEnd.x) / 2, z: (resolved.validStart.z + resolved.validEnd.z) / 2,
+            facing, range: UNIT_PROFILES[ranged.unitType].rangedRange,
+          } : undefined);
           if (!slots.length) {
             this.vfx.setFormationPreview(false, start, end, facing);
             return;
@@ -722,8 +737,8 @@ class SarhuBattleApp {
           this.tutorial.notifyAction('camera_zoom_or_rotate');
         }
       },
-      onWheelZoom: (deltaY) => {
-        this.cameraCtrl.applyWheelZoom(deltaY);
+      onWheelZoom: (deltaY, anchor) => {
+        this.cameraCtrl.applyWheelZoom(deltaY, this.scenario === 'sarhu' ? anchor : null);
         this.tutorial.notifyAction('camera_zoom_or_rotate');
       },
       onLeftClickWorld: (pt, shiftKey) => {
@@ -947,6 +962,7 @@ class SarhuBattleApp {
       onEscape: () => this.handleEscape(),
       onTogglePause: () => this.togglePauseAction(),
       onToggleTutorial: () => this.openTutorialMidGame(),
+      onToggleSlow: () => { this.simSpeed = this.simSpeed === .3 ? 1 : .3; this.refreshHudNow(); },
       onCycleSimSpeed: (dir) => this.cycleSimSpeed(dir),
       onFocusBookmark: (bm) => this.focusBookmark(bm),
     });

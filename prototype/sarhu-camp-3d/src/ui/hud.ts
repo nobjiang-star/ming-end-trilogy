@@ -31,6 +31,7 @@ export interface HudCallbacks {
   onSelectSquad: (squadId: string, additive: boolean, focusCamera?: boolean) => void;
   onSelectSameType: (unitType: UnitType) => void;
   onSelectAllVanguard: () => void;
+  onAdvanceRear: () => void;
   onCommand: (cmd: SquadCommand) => void;
   onSetFormationShape: (shape: FormationShape) => void;
   onToggleFireAtWill: () => void;
@@ -418,6 +419,7 @@ export class HudController {
           <button type="button" class="hud-btn" data-action="focus-vanguard" title="定位河西先锋 [F]">先锋F</button>
           <button type="button" class="hud-btn" data-action="tactical-map" title="打开战役态势舆图">舆图</button>
           <button type="button" class="hud-btn" data-action="focus-fords" title="定位浑河—苏子河交汇渡口与西岸重炮 [Alt+G]">河口</button>
+          <button type="button" class="hud-btn hidden" data-action="advance-rear">后队前出支援</button>
           <button type="button" class="hud-btn" data-action="focus-camp" title="定位西撤浅滩 [B]">退路B</button>
           <button type="button" class="hud-btn" data-action="select-all" title="全选先锋营队 [Ctrl+A]">全选</button>
           <button type="button" class="hud-btn" data-action="sim-speed" title="切换战斗流速 1x/2x/4x [ ] ]">1×</button>
@@ -605,7 +607,7 @@ export class HudController {
                 <span class="seal-badge">【玩法改编】渡河接应 · 东岸集结</span>
               </div>
               <h3 class="mode-card-title">第一关 · 先锋渡浑河</h3>
-              <div class="mode-card-meta">河西先遣二百人待令。过浅滩接应后队，在东岸集结候报。</div>
+              <div class="mode-card-meta">河西先遣四百人候令。击破滩头阻击，接应六百后队，争夺东坡。</div>
               <ul class="briefing-points mode-card-points">
                 <li><strong>明军五兵种协同</strong>：圆牌刀盾遮矢、长枪 2.35× 拒马、火绳鸟铳分层轮放/齐射、<strong>步营弓手</strong>高抛越阵曲射、游骑护翼。</li>
                 <li><strong>浅滩与东岸</strong>：选中先锋，右键渡口地面涉水。敌军压住落点时用 Alt+右键指定地面。后队跟上后，在东岸拖出阵线，留意侧翼敌军。</li>
@@ -971,6 +973,7 @@ export class HudController {
     this.q('[data-action="focus-camp"]').addEventListener('click', () => {
       this.callbacks.onFocusCamp();
     });
+    this.q('[data-action="advance-rear"]').addEventListener('click', this.callbacks.onAdvanceRear);
     this.q('[data-action="select-all"]').addEventListener('click', () => {
       this.callbacks.onSelectAllVanguard();
     });
@@ -1395,6 +1398,7 @@ export class HudController {
       state.evacuatedSoldiers > 0
         ? `在场 ${state.mingAlive} · 已撤 ${state.evacuatedSoldiers} / 初始 ${state.mingInitial}`
         : `${state.mingAlive}/${state.mingInitial}`;
+    this.q('[data-action="advance-rear"]').classList.toggle('hidden', state.scenario !== 'sarhu' || state.campaignAct !== 2);
     this.elHalfStat.textContent = `${state.halfCrossingAlive}/${state.halfCrossingInitial}`;
     this.elJinStat.textContent = `${state.jinAlive}`;
     this.elKillsStat.textContent = `${state.jinKills}`;

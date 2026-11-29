@@ -351,8 +351,8 @@ const UPHILL_SLOPE_THRESHOLD = Math.tan((10 * Math.PI) / 180); // ~0.1763 (10°)
 // The markers name stretches of shoreline and hillside. Crossing a line counts
 // immediately, including soldiers who march past the map marker.
 const LANDING_STRENGTH = 60;
-const SLOPE_STRENGTH = 260;
-const REAR_STRENGTH = 120;
+const SLOPE_STRENGTH = 100;
+const REAR_STRENGTH = 40;
 const REAR_SCREEN_TRIGGER = 48;
 const FINAL_WAVE_AFTER_REPORT_SEC = 45;
 const APPROACH_DEPTH = 26;
@@ -363,11 +363,9 @@ const CAMPAIGN_REAR: ReadonlyArray<readonly [string, string, UnitType, number, n
   ['ming-cav-1', '后队·游骑', 'ming_cavalry', -61, 19],
   ['ming-spear-2', '后队·长枪', 'ming_spearman', -69, -7],
   ['ming-shield-2', '后队·刀牌', 'ming_shield_guard', -85, 18],
-  ['ming-arch-2', '后队·步弓', 'ming_archer', -97, -8],
-  ['ming-fire-2', '后队·右列鸟铳', 'ming_matchlock', -105, 24],
 ];
 const REAR_IDS = new Set(CAMPAIGN_REAR.map(([id]) => id));
-const CROSSING_ORDER = '选中先遣三队，经浅滩前往①渡河接应';
+const CROSSING_ORDER = '选中先遣四队，经浅滩前往①渡河接应';
 const MUSTER_ORDER = '后队已到河西，重新全选并前往②东岸集结';
 const WITHDRAW_ORDER = '吉林崖远报已至，可按 R 沿浅滩西撤，也可留阵击溃围军';
 
@@ -406,7 +404,7 @@ export class BattleSimulation {
   private jilinReinforcementTriggered = false;
   private capturePoints: CapturePointState[] = [];
   private readonly fieldCounts = LEVEL1_CAPTURE_POINTS.map(() => ({ ming: 0, rear: 0, jin: 0 }));
-  private landingGuardYielding = false;
+
   private readonly arrivedOnEastBank = new Set<InternalSoldier>();
   private returnedAfterReport = 0;
   private campaignAct = 1;
@@ -532,7 +530,7 @@ export class BattleSimulation {
     this.jilinReinforcementTriggered = false;
     this.campaignAct = 1;
     this.triggeredCutscenes.clear();
-    this.landingGuardYielding = false;
+
     this.arrivedOnEastBank.clear();
     this.returnedAfterReport = 0;
     for (const counts of this.fieldCounts) counts.ming = counts.rear = counts.jin = 0;
@@ -589,15 +587,12 @@ export class BattleSimulation {
       this.totalExpectedJin = this.jinInitial;
     } else if (this.deployment === 'campaign') {
       this.activeDispatches = [{ id: 'ford-orders', timeSec: 0, tag: '渡口军令', theater: 'player',
-        title: '【玩法改编】重车留在河西，先遣三队候令',
-        body: `${CROSSING_ORDER}。先遣上岸迫退守哨后，后队六阵在河西候令。` }];
+        title: '【玩法改编】重车留在河西，先遣四队候令',
+        body: `${CROSSING_ORDER}。先遣上岸迫退守哨后，后队四阵在河西候令。` }];
       this.objectiveText = CROSSING_ORDER;
-      const reinforcementScale = 1.2;
-      this.ai.reset(reinforcementScale);
       this.spawnCrossingEchelon(false);
       this.wave1InitialJin = this.jinInitial;
-      this.totalExpectedJin = REINFORCEMENT_WAVES.reduce((total, wave) =>
-        total + Math.max(12, Math.round(wave.spec.count * reinforcementScale)), this.jinInitial);
+      this.totalExpectedJin = this.jinInitial + 640 + 520;
       this.updateSquadDoctrineStates();
       this.refreshSquadStats();
     } else {
@@ -1484,7 +1479,7 @@ export class BattleSimulation {
     counts.ming = counts.rear = counts.jin = 0;
     for (const sq of this.squads) {
       if (sq.evacuated || sq.isAmbient || sq.orderState === 'ROUTED' || sq.command === 'WITHDRAW') continue;
-      const guard = sq.id === LANDING_GUARD;
+      const guard = sq.id === LANDING_GUARD || sq.id === 'jin-cav-1';
       if (!sq.isVanguardPlayer && !guard) continue;
       const rear = REAR_IDS.has(sq.id);
       for (const soldier of sq.members) {
@@ -1499,11 +1494,14 @@ export class BattleSimulation {
     }
     cp.contested = landing && counts.ming > 0 && counts.jin > 0;
     if (landing) {
-      if (counts.ming >= LANDING_STRENGTH) this.landingGuardYielding = true;
-      cp.progress = Math.min(counts.ming / LANDING_STRENGTH, counts.jin ? .9 : 1);
+      const defeated = [LANDING_GUARD, 'jin-cav-1'].reduce((sum, id) => {
+        const guard = this.squadMap.get(id)!;
+        return sum + guard.initialCount - (guard.orderState === 'ROUTED' ? 0 : guard.aliveCount);
+      }, 0);
+      cp.progress = Math.min(1, counts.ming / LANDING_STRENGTH, defeated / 143);
     } else {
       if (counts.rear >= REAR_SCREEN_TRIGGER) this.forceWave3 = true;
-      cp.progress = Math.min(1, counts.ming / SLOPE_STRENGTH, counts.rear / REAR_STRENGTH);
+      cp.progress = Math.min(1, counts.ming / SLOPE_STRENGTH, counts.rear / REAR_STRENGTH, this.jinKills / 300);
     }
     if (cp.progress === 1) cp.owner = 'ming';
   }
@@ -1942,8 +1940,8 @@ export class BattleSimulation {
         const count = this.fieldCounts[i];
         const done = i === 0 ? this.obj1Done : this.obj2Done;
         o.title = point.name;
-        o.detail = i === 0 ? `先遣${LANDING_STRENGTH}人登上东岸，迫使滩头守哨退让`
-          : `后队从河西开拔，至少${REAR_STRENGTH}名后队与先遣合计${SLOPE_STRENGTH}人到达东坡`;
+        o.detail = i === 0 ? `先遣${LANDING_STRENGTH}人登上东岸，击溃或歼灭至少143名守军`
+          : `后队从河西开拔，至少${REAR_STRENGTH}名后队与先遣合计${SLOPE_STRENGTH}人到达东坡，累计歼敌300`;
         o.status = done ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
         o.progressText = done ? '已完成' : i === 0 ? `到岸${count.ming}/${LANDING_STRENGTH} · 滩头守哨${count.jin}人`
           : this.campaignAct === 1 ? '待渡河接应' : `到坡${count.ming}/${SLOPE_STRENGTH} · 后队${count.rear}/${REAR_STRENGTH}`;
@@ -2194,23 +2192,29 @@ export class BattleSimulation {
     this.objectiveText = '敌军十阵已从东侧入场。';
   }
 
-  /** 【玩法改编】河西先遣三队候令，滩头让出后再投入六支后队。 */
+  /** 【玩法改编】河西先遣四队候令，滩头让出后再投入六支后队。 */
   private spawnCrossingEchelon(reserve: boolean): void {
     const ford = WORLD.suziConfluenceFord;
     const muster = (id: string, name: string, unit: UnitType, count: number, dx: number, dz: number) =>
       this.createSquad(id, name, 'ming', unit, count, ford.x + dx, ford.z + dz,
         1.55, 'HOLD_FORMATION', 0, true);
     if (reserve) {
-      for (const [id, name, unit, dx, dz] of CAMPAIGN_REAR) muster(id, name, unit, 100, dx, dz);
+      for (const [id, name, unit, dx, dz] of CAMPAIGN_REAR) {
+        const count = unit === 'ming_matchlock' ? 200 : unit === 'ming_cavalry' ? 100 : 150;
+        muster(id, name, unit, count, dx, dz);
+      }
       return;
     }
-    muster('ming-shield-1', '先遣·刀牌', 'ming_shield_guard', 80, -46, -5);
-    muster('ming-spear-1', '先遣·长枪', 'ming_spearman', 80, -65, 0);
-    muster('ming-arch-1', '先遣·步弓', 'ming_archer', 40, -81, 7);
-    const lookout: JinSquadSpawnSpec = { ...INITIAL_JIN_SQUADS[0], count: 20,
-      id: LANDING_GUARD, name: '滩头守哨', spawnX: -103, spawnZ: 28, activationDelaySec: Infinity };
-    this.spawnJinSquad(lookout);
-    this.ai.registerSquad(lookout, 0);
+    muster('ming-shield-1', '先遣·刀牌', 'ming_shield_guard', 100, -46, -5);
+    muster('ming-spear-1', '先遣·长枪', 'ming_spearman', 120, -65, 0);
+    muster('ming-arch-1', '先遣·步弓', 'ming_archer', 80, -81, 7);
+    muster('ming-cav-front', '先遣·辽东轻骑', 'ming_cavalry', 100, -58, -26);
+    for (const [spec, count, x, z] of [[INITIAL_JIN_SQUADS[0], 120, -102, 19],
+      [INITIAL_JIN_SQUADS[2], 140, -86, 28]] as const) {
+      const defender = { ...spec, count, spawnX: x, spawnZ: z, activationDelaySec: Infinity };
+      this.spawnJinSquad(defender);
+      this.ai.registerSquad(defender, 0);
+    }
   }
 
   private spawnInitialForces(): void {
@@ -3198,10 +3202,9 @@ export class BattleSimulation {
         sq.aiPreferMelee = sq.unitType === 'laterjin_heavy_melee' || sq.quiverRatio <= 0.15;
         continue;
       }
-      if (this.campaignRoutes && sq.id === LANDING_GUARD && this.landingGuardYielding && this.campaignAct < 3) {
-        this.applyDirective(sq, { ...dir, mode: 'DISENGAGE_REGROUP', command: 'MOVE',
-          targetX: 45, targetZ: 75, facing: safeAtan2(45 - sq.centerX, 75 - sq.centerZ, sq.facing),
-          preferMelee: false, targetSquadId: null });
+      if (this.campaignRoutes && sq.id === 'jin-cav-1' && this.campaignAct === 1 && this.fieldCounts[0].ming > 0) {
+        this.applyDirective(sq, { ...dir, mode: 'MELEE_CHARGE', command: 'CHARGE',
+          targetX: -108, targetZ: 18, facing: -1.6, preferMelee: true, targetSquadId: null });
         continue;
       }
       this.applyDirective(sq, dir);
@@ -5907,7 +5910,7 @@ export class BattleSimulation {
           shockMul *= WAGON_ARTILLERY_TUNING.EXPOSED_CAV_MORALE_MUL;
         }
       }
-      this.applyMoraleDelta(defSq, -(flankOrRear ? 8.5 : 4.5) * shockMul);
+      this.applyMoraleDelta(defSq, -(flankOrRear ? 8.5 : 4.5) * shockMul * (this.campaignRoutes ? 24 / Math.max(24, defSq.aliveCount) : 1));
       if (flankOrRear) defSq.flankPressureThisStep += 2.0 * shockMul;
 
       if (atkSq.chargeEventCooldown <= 0) {
@@ -6012,7 +6015,7 @@ export class BattleSimulation {
       } else if (defender.unitType === 'ming_archer') {
         meleeMoraleHit *= defSq.screenState === 'EXPOSED' ? 1.35 * SCREEN_TUNING.EXPOSED_MELEE_MORALE_MUL : 1.25;
       }
-      this.applyMoraleDelta(defSq, -meleeMoraleHit);
+      this.applyMoraleDelta(defSq, -meleeMoraleHit * (this.campaignRoutes ? 24 / Math.max(24, defSq.aliveCount) : 1));
     }
 
     if (atkSq.clashEventCooldown <= 0) {
@@ -6045,7 +6048,7 @@ export class BattleSimulation {
     const dmg =
       this.scenario === 'training'
         ? damage * (soldier.faction === 'ming' ? 0.68 : 1.18)
-        : damage;
+        : this.campaignRoutes ? damage * (soldier.faction === 'laterjin' ? 3.2 : .95) : damage;
     soldier.hp -= dmg;
     if (soldier.hp > 0) {
       soldier.hitFlashTimer = 0.12;
@@ -6229,8 +6232,9 @@ export class BattleSimulation {
         sq.routedDurationSec >= 7.0 &&
         sq.timeSinceDamage >= 3.0 &&
         nearestDist >= 12.0;
+      const nearCommander = flag?.alive && sq.faction === 'ming' && hypot(sq.centerX - flag.x, sq.centerZ - flag.z) <= 40;
       const nextOrder = this.computeOrderState(
-        sq.morale,
+        sq.morale + (nearCommander ? 12 : 0),
         prevOrder,
         sq.orderStateLockTimer,
         canRally,
@@ -6279,7 +6283,9 @@ export class BattleSimulation {
           continue;
         }
         const d = hypot(ally.centerX - routedSq.centerX, ally.centerZ - routedSq.centerZ);
-        if (d <= 28.0) {
+        if (this.campaignRoutes && d <= 35) {
+          this.applyMoraleDelta(ally, -18);
+        } else if (d <= 28.0) {
           const distWeight = Math.max(0, 1 - d / 28.0);
           const holdMul = ally.command === 'HOLD_FORMATION' ? 0.72 : 1.0;
           this.applyMoraleDelta(ally, -5.5 * distWeight * holdMul);

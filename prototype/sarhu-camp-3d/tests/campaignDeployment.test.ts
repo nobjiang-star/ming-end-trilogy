@@ -13,7 +13,7 @@ for (const multi of [false, true]) {
     const before = sim.getState().squads;
     const a = {x: -112, z: 16}, b = {x: -82, z: 15};
     const slots = campaignDeploymentSlots(before, a, b);
-    assert.equal(slots.length, multi ? 200 : 80);
+    assert.equal(slots.length, multi ? 400 : 100);
     assert.ok(before.filter(s => s.selected).every(s => s.command === 'HOLD_FORMATION'));
     sim.issueMoveLine(a, b);
     const expected = sim.getState().squads.filter(s => s.selected).flatMap(s => computeFormationSlots({

@@ -1,3 +1,4 @@
+import { buildCampaignFieldworks } from './campaignFieldworks';
 /**
  * 模块：terrainAndProps（1619 蓄水前萨尔浒 960m×960m 4×4 分块烘焙地形、辽东早春野外地貌与独立演武校场）
  * 依据：docs/design/2026-11-26-萨尔浒战场官方地形地貌实查笔记.md & 2026-11-27 考据方案
@@ -433,9 +434,9 @@ function applyCampaignGroundLayers(mat: THREE.MeshStandardMaterial, textures: As
       float driftEdge = cover.a * (1.0 - cover.a) * (mottling - 0.55) * 2.5;
       driftEdge = clamp(driftEdge, -cover.a, cover.b);
       cover.ba += vec2(-driftEdge, driftEdge);
-      diffuseColor.rgb = mud * cover.r + gravel * cover.g + grass * cover.b + snow * cover.a;`);
+      diffuseColor.rgb = (mud * cover.r + gravel * cover.g + grass * cover.b + snow * cover.a) * (.72 + .58 * grain);`);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      roughnessFactor = mix(roughnessFactor, 0.40, vGroundLayers.r);`);
+      roughnessFactor = mix(.88, .29 + .20 * grain, vGroundLayers.r);`);
   };
 }
 
@@ -564,6 +565,7 @@ function buildHunSuziRiverAndIceFloes(
   rng: () => number,
 ): {
   group: THREE.Group;
+  flow: { value: number };
   waterMat: THREE.MeshStandardMaterial;
   waterBump: THREE.Texture;
   floeMesh: THREE.InstancedMesh;
@@ -581,15 +583,25 @@ function buildHunSuziRiverAndIceFloes(
   waterBump.needsUpdate = true;
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x64858a,
+    color: 0x526f72,
     bumpMap: waterBump,
-    bumpScale: 0.14,
-    roughness: 0.44,
+    bumpScale: 0.29,
+    roughness: 0.24,
     metalness: 0.08,
     transparent: true,
     opacity: 0.86,
   });
 
+  const flow = { value: 0 };
+  waterMat.onBeforeCompile = shader => {
+    shader.uniforms.uFlow = flow;
+    shader.vertexShader = 'varying vec2 vRiverXZ;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vRiverXZ = position.xz;');
+    shader.fragmentShader = 'varying vec2 vRiverXZ; uniform float uFlow;\n' + shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      float ripple = sin(dot(vRiverXZ, vec2(.34,1.96)) + uFlow * 1.6 + 2.8*sin(vRiverXZ.y*.17 + vRiverXZ.x*.08));
+      float crossWave = cos(dot(vRiverXZ,vec2(.15,.72))-uFlow*.93);
+      normal = normalize(normal + (viewMatrix * vec4(.14*ripple,0.,.09*crossWave,0.)).xyz);
+      diffuseColor.rgb += vec3(.045,.064,.073) * pow(max(0.,ripple),10.) * (.5+.5*crossWave);`);
+  };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WORLD.waterLevel;
   waterMesh.receiveShadow = true;
@@ -626,7 +638,7 @@ function buildHunSuziRiverAndIceFloes(
   floeMesh.receiveShadow = true;
   group.add(floeMesh);
 
-  return { group, waterMat, waterBump, floeMesh, floes };
+  return { group, flow, waterMat, waterBump, floeMesh, floes };
 }
 
 /** 4. 训练场专属围山林木与山石（仅用于 training 独立校场，第一关阶段 1 暂不铺成片草木） */
@@ -1391,7 +1403,7 @@ function buildSarhuStage2Scenery(
   const shoreX = ford.x - 16;
   const deckY = sampleTerrainHeight(shoreX, landingZ) + 0.16;
   const timbers = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: 0x826744, roughness: 0.93 }), 32);
+    new THREE.MeshStandardMaterial({ color: 0x826744, roughness: 0.93 }), 38);
   timbers.name = 'west_bank_ford_landing';
   let pieces = 0;
   function timber(x: number, y: number, z: number, width: number, height: number, depth: number) {
@@ -1404,9 +1416,10 @@ function buildSarhuStage2Scenery(
   for (let i = 0; i < 24; i++) timber(shoreX + i * 0.64, deckY, landingZ, 0.60, 0.20, 3.4 + 0.13 * Math.sin(i));
   for (const offset of [-1.24, 1.24]) {
     timber(shoreX + 7.35, deckY - 0.24, landingZ + offset, 15.4, 0.32, 0.26);
-    for (const dx of [1.0, 7.3, 14.4]) {
+    for (const rise of [.70,1.25]) timber(shoreX + 7.35, deckY + rise, landingZ + offset, 14.7, .13, .15);
+    for (const dx of [1.0, 5.3, 10, 14.4]) {
       const bottom = sampleTerrainHeight(shoreX + dx, landingZ + offset) - 0.3;
-      const top = deckY + 0.72;
+      const top = deckY + 1.35;
       timber(shoreX + dx, (top + bottom) / 2, landingZ + offset, 0.30, top - bottom, 0.30);
     }
   }
@@ -1655,7 +1668,7 @@ export function buildBattlefieldEnvironment(
   root.add(river.group);
 
   const landmarks = createCampaignLandmarks();
-  root.add(landmarks.group);
+  root.add(landmarks.group, buildCampaignFieldworks());
   const screenProp = createScreenProp();
   root.add(screenProp.posts);
 
@@ -1671,7 +1684,9 @@ export function buildBattlefieldEnvironment(
   // back shoulder of the ridge so the plume clears its silhouette.
   const smokeZ = WORLD.jilinCliffCenter.z - 7;
   smoke.mesh.position.set(smokeX, sampleTerrainHeight(smokeX, smokeZ), smokeZ);
-  root.add(smoke.mesh);
+  const southPlume = smoke.mesh.clone();
+  southPlume.position.set(-145, sampleTerrainHeight(-145, 248), 248);
+  root.add(smoke.mesh, southPlume);
 
   scene.add(root);
 
@@ -1685,8 +1700,10 @@ export function buildBattlefieldEnvironment(
   const tmpColor = new THREE.Color();
 
   const update = (timeSec: number, campaignAct = 1, capturePoints: readonly CampaignPointVisualState[] = []): void => {
+    river.flow.value = timeSec;
     landmarks.update(capturePoints, campaignAct);
     smoke.update(timeSec, campaignAct);
+    southPlume.visible = smoke.mesh.visible;
     // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];
