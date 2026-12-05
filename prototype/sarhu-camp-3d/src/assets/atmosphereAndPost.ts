@@ -16,9 +16,72 @@ export const MORNING_SUN_DIR = new THREE.Vector3(154, 78, 96).normalize();
 
 let heightFogPatched = false;
 
+/** 河谷指数高度雾锁定参数（2026-12-05 返工收光锁定：地形 + 军阵 MeshStandardMaterial onBeforeCompile） */
+export const VALLEY_HEIGHT_FOG_CONFIG = {
+  color: 0x7a8894,
+  density: 0.00130,
+  baseY: 2.0,
+  falloff: 0.085,
+  mixCap: 0.82,
+} as const;
+
 /**
- * 幂等注入「距离空气透视雾 + 河谷低空轻霭」着色器补丁。
- * 前景 0–75m 保持通透清晰以保证战阵可读性，远景山岭与河谷低凹处逐层融入初春淡霭。
+ * 将河谷指数高度雾注入 MeshStandardMaterial 的 onBeforeCompile 着色器（兼容普通 Mesh 与 InstancedMesh / VAT）。
+ */
+export function injectValleyHeightFogShader(
+  shader: THREE.WebGLProgramParametersWithUniforms,
+  enabledUniform: { value: number } = { value: 1.0 },
+): void {
+  shader.uniforms.uValleyFogColor = { value: new THREE.Color(VALLEY_HEIGHT_FOG_CONFIG.color) };
+  shader.uniforms.uValleyFogDensity = { value: VALLEY_HEIGHT_FOG_CONFIG.density };
+  shader.uniforms.uValleyFogBaseY = { value: VALLEY_HEIGHT_FOG_CONFIG.baseY };
+  shader.uniforms.uValleyFogFalloff = { value: VALLEY_HEIGHT_FOG_CONFIG.falloff };
+  shader.uniforms.uValleyFogMixCap = { value: VALLEY_HEIGHT_FOG_CONFIG.mixCap };
+  shader.uniforms.uValleyFogEnabled = enabledUniform;
+
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+varying vec3 vValleyFogWorldPos;`,
+    )
+    .replace(
+      '#include <fog_vertex>',
+      `#include <fog_vertex>
+vec4 vfLocalPos = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+  vfLocalPos = instanceMatrix * vfLocalPos;
+#endif
+vValleyFogWorldPos = ( modelMatrix * vfLocalPos ).xyz;`,
+    );
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+uniform vec3 uValleyFogColor;
+uniform float uValleyFogDensity;
+uniform float uValleyFogBaseY;
+uniform float uValleyFogFalloff;
+uniform float uValleyFogMixCap;
+uniform float uValleyFogEnabled;
+varying vec3 vValleyFogWorldPos;`,
+    )
+    .replace(
+      '#include <fog_fragment>',
+      `#include <fog_fragment>
+if ( uValleyFogEnabled > 0.5 ) {
+  float vfDist = length( vValleyFogWorldPos - cameraPosition );
+  float vfHeight = max( 0.0, vValleyFogWorldPos.y - uValleyFogBaseY );
+  float vfExp = exp( -vfHeight * uValleyFogFalloff );
+  float vfFactor = clamp( ( 1.0 - exp( -uValleyFogDensity * vfDist ) ) * vfExp, 0.0, uValleyFogMixCap );
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, uValleyFogColor, vfFactor );
+}`,
+    );
+}
+
+/**
+ * 幂等注入远距空气透视底雾着色器补丁（河谷指数高度雾由地形与军阵 MeshStandardMaterial 的 onBeforeCompile 承担）。
  * 必须在任何场景材质首次编译/渲染前调用。
  */
 export function installHeightFogShaderPatch(): void {
@@ -27,18 +90,15 @@ export function installHeightFogShaderPatch(): void {
 
   THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
 \tvarying float vFogDepth;
-\tvarying float vFogWorldY;
 #endif`;
 
   THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
 \tvFogDepth = - mvPosition.z;
-\tvFogWorldY = cameraPosition.y + dot( viewMatrix[ 1 ].xyz, mvPosition.xyz );
 #endif`;
 
   THREE.ShaderChunk.fog_pars_fragment = `#ifdef USE_FOG
 \tuniform vec3 fogColor;
 \tvarying float vFogDepth;
-\tvarying float vFogWorldY;
 \t#ifdef FOG_EXP2
 \t\tuniform float fogDensity;
 \t#else
@@ -49,24 +109,22 @@ export function installHeightFogShaderPatch(): void {
 
   THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
 \t#ifdef FOG_EXP2
-\t\tfloat distFog = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-\t\tfloat heightFactor = exp( - max( 0.0, vFogWorldY + 3.8 ) * 0.068 );
-\t\tfloat distMask = smoothstep( 64.0, 460.0, vFogDepth );
-\t\tfloat heightFog = heightFactor * distMask * clamp( fogDensity * 210.0, 0.0, 0.46 );
-\t\tfloat fogFactor = clamp( 1.0 - ( 1.0 - distFog ) * ( 1.0 - heightFog ), 0.0, 0.90 );
+\t\tfloat fogFactor = clamp( 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth ), 0.0, 0.90 );
 \t#else
 \t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
 \t#endif
-\tvec3 valleyMistColor = mix( fogColor, fogColor * vec3( 1.03, 1.02, 0.98 ), 0.35 );
-\tgl_FragColor.rgb = mix( gl_FragColor.rgb, valleyMistColor, fogFactor );
+\tgl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
 #endif`;
 }
 
 export interface IblEnvironmentHandle {
   envRT: THREE.WebGLRenderTarget;
   texture: THREE.Texture;
+  equirect?: THREE.DataTexture;
   dispose: () => void;
 }
+
+export type IblEnvironmentMood = 'sarhu' | 'training_overcast';
 
 /**
  * 程序化生成辽东初春阴天雪野 IBL（HDR 线性空间供 PMREM 预滤波，避免塑料漫反射与金属发黑）
@@ -74,7 +132,9 @@ export interface IblEnvironmentHandle {
 export function createLiaodongOvercastEnvironment(
   renderer: THREE.WebGLRenderer,
   sunDir: THREE.Vector3 = MORNING_SUN_DIR,
+  mood: IblEnvironmentMood = 'sarhu',
 ): IblEnvironmentHandle {
+  const isTrainingOvercast = mood === 'training_overcast';
   const envScene = new THREE.Scene();
   const geo = new THREE.SphereGeometry(40, 32, 20);
   const mat = new THREE.ShaderMaterial({
@@ -82,6 +142,38 @@ export function createLiaodongOvercastEnvironment(
     depthWrite: false,
     uniforms: {
       uSunDir: { value: sunDir.clone().normalize() },
+      uZenithCol: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.08, 0.12, 0.19)
+          : new THREE.Vector3(0.20, 0.27, 0.36),
+      },
+      uCloudCol: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.18, 0.24, 0.34)
+          : new THREE.Vector3(0.42, 0.48, 0.54),
+      },
+      uHorizCol: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.32, 0.39, 0.48)
+          : new THREE.Vector3(0.68, 0.70, 0.72),
+      },
+      uGroundEarth: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.055, 0.058, 0.068)
+          : new THREE.Vector3(0.14, 0.12, 0.095),
+      },
+      uGroundSnow: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.16, 0.20, 0.26)
+          : new THREE.Vector3(0.32, 0.35, 0.38),
+      },
+      uSunWarm: {
+        value: isTrainingOvercast
+          ? new THREE.Vector3(0.68, 0.75, 0.86)
+          : new THREE.Vector3(1.0, 0.86, 0.68),
+      },
+      uSunHaloScale: { value: isTrainingOvercast ? 0.52 : 1.0 },
+      uSunDiscScale: { value: isTrainingOvercast ? 0.34 : 1.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -92,25 +184,26 @@ export function createLiaodongOvercastEnvironment(
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
+      uniform vec3 uZenithCol;
+      uniform vec3 uCloudCol;
+      uniform vec3 uHorizCol;
+      uniform vec3 uGroundEarth;
+      uniform vec3 uGroundSnow;
+      uniform vec3 uSunWarm;
+      uniform float uSunHaloScale;
+      uniform float uSunDiscScale;
       varying vec3 vDir;
 
       void main() {
         vec3 d = normalize(vDir);
         float y = d.y;
 
-        // 线性空间中的冷灰阴天穹顶 -> 雾灰地平 -> 冻土残雪地面反射
-        vec3 zenithCol = vec3(0.20, 0.27, 0.36);
-        vec3 cloudCol  = vec3(0.42, 0.48, 0.54);
-        vec3 horizCol  = vec3(0.68, 0.70, 0.72);
-        vec3 groundEarth = vec3(0.14, 0.12, 0.095);
-        vec3 groundSnow  = vec3(0.32, 0.35, 0.38);
-
         vec3 col;
         if (y >= 0.0) {
           float tMid = smoothstep(0.0, 0.38, y);
           float tTop = smoothstep(0.32, 0.95, y);
-          col = mix(horizCol, cloudCol, tMid);
-          col = mix(col, zenithCol, tTop);
+          col = mix(uHorizCol, uCloudCol, tMid);
+          col = mix(col, uZenithCol, tTop);
 
           // 柔和多层阴云明暗条带（让铁盔与水面产生自然天光变化）
           float band1 = sin(d.x * 5.2 + d.z * 3.1) * 0.5 + 0.5;
@@ -119,16 +212,15 @@ export function createLiaodongOvercastEnvironment(
           col *= mix(1.0, cloudMod, smoothstep(0.05, 0.6, y));
         } else {
           float gT = smoothstep(0.0, -0.45, y);
-          vec3 groundBounce = mix(groundSnow, groundEarth, 0.48);
-          col = mix(horizCol * 0.76, groundBounce, gT);
+          vec3 groundBounce = mix(uGroundSnow, uGroundEarth, 0.48);
+          col = mix(uHorizCol * 0.76, groundBounce, gT);
         }
 
         // 柔和低角度晨光散射光晕（为金属盔甲提供方向高光而不产生刺眼水斑）
         float sunCos = max(0.0, dot(d, uSunDir));
-        float sunHalo = pow(sunCos, 6.0) * 0.55 + pow(sunCos, 32.0) * 0.95;
-        float sunDisc = smoothstep(0.992, 0.9985, sunCos) * 1.35;
-        vec3 sunWarm = vec3(1.0, 0.86, 0.68);
-        col += sunWarm * (sunHalo + sunDisc);
+        float sunHalo = (pow(sunCos, 6.0) * 0.55 + pow(sunCos, 32.0) * 0.95) * uSunHaloScale;
+        float sunDisc = smoothstep(0.992, 0.9985, sunCos) * 1.35 * uSunDiscScale;
+        col += uSunWarm * (sunHalo + sunDisc);
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -159,32 +251,147 @@ interface HdriManifest {
   file?: string | null;
 }
 
+export interface ManifestHdriLoadStatus {
+  url: string;
+  httpOk: boolean;
+  decodeOk: boolean;
+  fallback: boolean;
+  width?: number;
+  format?: string;
+  attached: boolean;
+}
+
 /**
- * 探测 public/hdri/manifest.json；若用户已放入 CC0 .hdr 文件，则热加载为 PMREM 环境贴图。
- * manifest 默认 file=null 时静默跳过，保证 0 个 404 与 0 个控制台异常。
+ * 探测 public/hdri/manifest.json；若已配置 CC0 .hdr 文件，先 HEAD 探测再以 RGBELoader 热加载，
+ * 通过 PMREMGenerator 预滤波为环境贴图并保留源 equirect 贴图交给调用方做天空盒与统一释放。
+ * manifest 默认 file=null 时静默跳过；任何失败路径均不抛异常、不输出 console.error，回退程序化 IBL。
  */
 export async function tryLoadManifestHdri(
   renderer: THREE.WebGLRenderer,
-  onLoaded: (rt: THREE.WebGLRenderTarget) => void,
-): Promise<void> {
+  onLoaded?: (rt: THREE.WebGLRenderTarget, equirect?: THREE.DataTexture) => boolean | void,
+): Promise<ManifestHdriLoadStatus> {
+  let url = '';
   try {
     const resp = await fetch('./hdri/manifest.json', { cache: 'no-cache' });
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      console.info(`[IBL] manifest.json unavailable (HTTP ${resp.status}); using procedural overcast IBL.`);
+      return {
+        url: './hdri/manifest.json',
+        httpOk: false,
+        decodeOk: false,
+        fallback: true,
+        attached: false,
+      };
+    }
     const data = (await resp.json()) as HdriManifest;
     const filename = typeof data?.file === 'string' ? data.file.trim() : '';
-    if (!filename) return;
+    if (!filename) {
+      return {
+        url: '',
+        httpOk: false,
+        decodeOk: false,
+        fallback: true,
+        attached: false,
+      };
+    }
 
-    const loader = new RGBELoader();
-    const hdrTex = await loader.loadAsync(`./hdri/${filename}`);
+    url = `./hdri/${filename}`;
+    const headResp = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+    if (!headResp.ok) {
+      console.info(`[IBL] HDRI probe failed (HTTP ${headResp.status}) for ${url}; using procedural overcast IBL.`);
+      return {
+        url,
+        httpOk: false,
+        decodeOk: false,
+        fallback: true,
+        attached: false,
+      };
+    }
+
+    let hdrTex: THREE.DataTexture;
+    try {
+      const loader = new RGBELoader();
+      hdrTex = await loader.loadAsync(url);
+    } catch (err) {
+      console.info(`[IBL] HDRI decode failed for ${url}; using procedural overcast IBL.`, err);
+      return {
+        url,
+        httpOk: true,
+        decodeOk: false,
+        fallback: true,
+        attached: false,
+      };
+    }
+
+    if (hdrTex.mapping !== THREE.EquirectangularReflectionMapping) {
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+    }
+
     const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
-    const envRT = pmrem.fromEquirectangular(hdrTex);
-    hdrTex.dispose();
+    let envRT: THREE.WebGLRenderTarget;
+    try {
+      pmrem.compileEquirectangularShader();
+      envRT = pmrem.fromEquirectangular(hdrTex);
+    } catch (err) {
+      pmrem.dispose();
+      hdrTex.dispose();
+      console.info(`[IBL] HDRI PMREM generation failed for ${url}; using procedural overcast IBL.`, err);
+      return {
+        url,
+        httpOk: true,
+        decodeOk: false,
+        fallback: true,
+        attached: false,
+      };
+    }
     pmrem.dispose();
-    onLoaded(envRT);
-  } catch {
-    // 外置 HDRI 可选：加载失败时保持程序化辽东阴天 IBL
+
+    const img = hdrTex.image as { width?: number } | undefined;
+    const width = typeof img?.width === 'number' ? img.width : undefined;
+    const typeLabel =
+      hdrTex.type === THREE.HalfFloatType
+        ? 'HalfFloat'
+        : hdrTex.type === THREE.FloatType
+          ? 'Float'
+          : String(hdrTex.type);
+    const format = `RGBE/${typeLabel}`;
+
+    let attached = false;
+    if (onLoaded) {
+      attached = Boolean(onLoaded(envRT, hdrTex));
+    } else {
+      envRT.dispose();
+      hdrTex.dispose();
+    }
+
+    return {
+      url,
+      httpOk: true,
+      decodeOk: true,
+      fallback: false,
+      width,
+      format,
+      attached,
+    };
+  } catch (err) {
+    console.info(`[IBL] HDRI load aborted for ${url || './hdri/manifest.json'}; using procedural overcast IBL.`, err);
+    return {
+      url: url || './hdri/manifest.json',
+      httpOk: false,
+      decodeOk: false,
+      fallback: true,
+      attached: false,
+    };
   }
+}
+
+export interface SkyAtmosphereOverrides {
+  midColor?: THREE.Color;
+  zenithColor?: THREE.Color;
+  sunColor?: THREE.Color;
+  sunGlowStrength?: number;
+  cloudContrast?: number;
+  brightness?: number;
 }
 
 export interface EnhancedSkyHandle {
@@ -194,6 +401,7 @@ export interface EnhancedSkyHandle {
     fogColor: THREE.Color,
     windSandIntensity: number,
     nightTorchIntensity: number,
+    overrides?: SkyAtmosphereOverrides,
   ) => void;
 }
 
@@ -288,31 +496,48 @@ export function createEnhancedEarlySpringSky(
     fogColor: THREE.Color,
     windSandIntensity: number,
     nightTorchIntensity: number,
+    overrides?: SkyAtmosphereOverrides,
   ): void => {
     uniforms.uHorizonColor.value.copy(fogColor);
 
-    uniforms.uMidColor.value
-      .copy(dayMid)
-      .lerp(sandMid, windSandIntensity * 0.72)
-      .lerp(nightMid, nightTorchIntensity * 0.92);
+    if (overrides?.midColor) {
+      uniforms.uMidColor.value.copy(overrides.midColor);
+    } else {
+      uniforms.uMidColor.value
+        .copy(dayMid)
+        .lerp(sandMid, windSandIntensity * 0.72)
+        .lerp(nightMid, nightTorchIntensity * 0.92);
+    }
 
-    uniforms.uZenithColor.value
-      .copy(dayZenith)
-      .lerp(sandZenith, windSandIntensity * 0.72)
-      .lerp(nightZenith, nightTorchIntensity * 0.94);
+    if (overrides?.zenithColor) {
+      uniforms.uZenithColor.value.copy(overrides.zenithColor);
+    } else {
+      uniforms.uZenithColor.value
+        .copy(dayZenith)
+        .lerp(sandZenith, windSandIntensity * 0.72)
+        .lerp(nightZenith, nightTorchIntensity * 0.94);
+    }
 
-    uniforms.uSunColor.value
-      .copy(daySun)
-      .lerp(sandSun, windSandIntensity * 0.7)
-      .lerp(nightSun, nightTorchIntensity * 0.85);
+    if (overrides?.sunColor) {
+      uniforms.uSunColor.value.copy(overrides.sunColor);
+    } else {
+      uniforms.uSunColor.value
+        .copy(daySun)
+        .lerp(sandSun, windSandIntensity * 0.7)
+        .lerp(nightSun, nightTorchIntensity * 0.85);
+    }
 
     uniforms.uSunGlowStrength.value =
+      overrides?.sunGlowStrength ??
       0.42 * (1 - windSandIntensity * 0.35 - nightTorchIntensity * 0.72);
-    uniforms.uCloudContrast.value = 0.14 * (1 - nightTorchIntensity * 0.5);
-    uniforms.uBrightness.value = Math.max(
-      0.26,
-      1.0 - windSandIntensity * 0.16 - nightTorchIntensity * 0.68,
-    );
+    uniforms.uCloudContrast.value =
+      overrides?.cloudContrast ?? 0.14 * (1 - nightTorchIntensity * 0.5);
+    uniforms.uBrightness.value =
+      overrides?.brightness ??
+      Math.max(
+        0.26,
+        1.0 - windSandIntensity * 0.16 - nightTorchIntensity * 0.68,
+      );
   };
 
   return { mesh, mat, applyAtmosphere };

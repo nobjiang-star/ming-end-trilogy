@@ -150,6 +150,31 @@ export const UNIT_COUNTER_PROFILES: Record<UnitType, UnitCounterProfile> = {
     ],
     keyTip: '驻守两翼偏后，避开敌重步实阵，专门绕侧冲垮敌弓或截击绕翼旗骑。',
   },
+  ming_liaodong_cavalry: {
+    unitType: 'ming_liaodong_cavalry',
+    shortName: '辽东轻骑',
+    roleBadge: '先锋翼侧游骑',
+    strongAgainst: [
+      {
+        target: 'laterjin_archer',
+        label: '八旗弓步',
+        reason: '无马铠轻骑机动迅捷，绕翼切入可驱散孤立弓步',
+      },
+      {
+        target: 'laterjin_cavalry',
+        label: '外围游骑',
+        reason: '居先遣外侧翼护肩，及时驱离或截击外围袭扰游骑',
+      },
+    ],
+    weakAgainst: [
+      {
+        target: 'laterjin_heavy_melee',
+        label: '巴牙喇重步',
+        reason: '无马铠轻骑正面硬冲重甲实阵损耗极高，林木/浅滩更会削弱冲击',
+      },
+    ],
+    keyTip: '先锋直属轻骑翼（不并入五队），拉阵居拖线外侧翼，专司驱散外围游骑与绕翼突击。',
+  },
   ming_wagon_artillery: {
     unitType: 'ming_wagon_artillery',
     shortName: '车营炮车',

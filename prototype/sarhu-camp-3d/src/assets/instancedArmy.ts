@@ -33,6 +33,12 @@ import {
   type UnitType,
 } from '../shared/contracts';
 import { createCampaignCommandStandard, STANDARD_BEARER_ID, STANDARD_BEARER_INDEX } from './campaignCommandStandard';
+import { injectValleyHeightFogShader } from './atmosphereAndPost';
+import {
+  UNIT_TYPE_LOD1_SLOTS,
+  type GlbRegistry,
+  type Lod1MaterialDescriptor,
+} from './glbRegistry';
 import type { AssetTextureSet } from './textures';
 import {
   MELEE_CYCLE_SEC,
@@ -689,21 +695,22 @@ function buildLod1UnitGeometry(unitType: UnitType): THREE.BufferGeometry {
         finalizeLod1Part(new THREE.ConeGeometry(0.03, 0.34, 4, 1, true), -0.28, 3.22, 0.66, steelCol, maxH, 0, 0, 0, 0.26),
       );
       parts.push(
-        finalizeLod1Part(new THREE.ConeGeometry(0.056, 0.16, 4, 1, true), -0.28, 2.98, 0.6, crimsonCol, maxH, 0, 1, 0, 0.26),
+        finalizeLod1Part(new THREE.ConeGeometry(0.090, 0.30, 4, 1, true), -0.28, 2.98, 0.6, crimsonCol, maxH, 0, 1, 0, 0.26),
       );
     } else if (unitType === 'ming_shield_guard') {
-      // 北方木皮铁边圆牌（深褐漆木 + 中心铁脐）
+      // 北方木皮铁边圆牌（深褐漆木 + 中心铁脐；2026-12-05 美术锁定 scale×1.28）
       const shPts = [
         new THREE.Vector2(0.001, 0.095),
         new THREE.Vector2(0.24, 0.054),
         new THREE.Vector2(0.4, 0.0),
       ];
       const shGeo = new THREE.LatheGeometry(shPts, 6);
+      shGeo.scale(1.28, 1.28, 1.28);
       shGeo.rotateX(Math.PI * 0.5);
       shGeo.computeVertexNormals();
       parts.push(finalizeLod1Part(shGeo, 0.28, 1.06, 0.32, 0x7c4628, maxH, 0, 0, 0, -0.18, 0.28));
       parts.push(
-        finalizeLod1Part(new THREE.ConeGeometry(0.088, 0.06, 4, 1, true), 0.3, 1.08, 0.4, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.18, 0.28),
+        finalizeLod1Part(new THREE.ConeGeometry(0.113, 0.077, 4, 1, true), 0.3, 1.08, 0.42, darkIronCol, maxH, 0, 0, 0, Math.PI * 0.5 - 0.18, 0.28),
       );
       // Curved waist saber in right hand
       parts.push(makeLod1Blade(0.065, 0.036, 0.72, 0.08, -0.34, 1.08, 0.26, steelCol, maxH, 0.55));
@@ -1493,17 +1500,21 @@ export class InstancedArmyRenderer {
 
   private readonly vatSlots: VatMeshSlot[] = [];
   private readonly standard = createCampaignCommandStandard();
+  private readonly valleyFogEnabledUniform = { value: 1.0 };
   private castShadowEnabled = false;
   private readonly initColor = new THREE.Color(1, 1, 1);
   private readonly initMat = new THREE.Matrix4();
 
   // LOD1 极简低模（7 兵种 = 7 DrawCalls，零 Morph、MeshLambertMaterial）
   private readonly lod1Material: THREE.MeshLambertMaterial;
+  private readonly lod1Materials: (THREE.Material | THREE.Material[])[] = new Array(UNIT_TYPES.length);
   private readonly lod1Meshes: THREE.InstancedMesh[] = new Array(UNIT_TYPES.length);
   private readonly lod1AnimAttrs: THREE.InstancedBufferAttribute[] = new Array(UNIT_TYPES.length);
   private readonly lod1Counts = new Int32Array(UNIT_TYPES.length);
   private readonly lod1Capacities = new Int32Array(UNIT_TYPES.length).fill(INITIAL_LOD1_CAPACITY);
   private readonly lod1TimeUniform = { value: 0 };
+  private readonly officialLod1Units = new Set<UnitType>();
+  private disposed = false;
 
   // LOD2 远景 4 向图集合批公告牌（全军 1 DrawCall）
   private readonly lod2AtlasTexture: THREE.CanvasTexture;
@@ -1600,6 +1611,10 @@ export class InstancedArmyRenderer {
       metalness: 0.16,
       side: THREE.FrontSide,
     });
+    this.wagonMat.customProgramCacheKey = () => 'sarhu_army_wagon_vfog_v1';
+    this.wagonMat.onBeforeCompile = (shader) => {
+      injectValleyHeightFogShader(shader, this.valleyFogEnabledUniform);
+    };
     this.wagonMesh = new THREE.InstancedMesh(this.wagonGeo, this.wagonMat, MAX_WAGON_INSTANCES);
     this.wagonMesh.name = 'ming_wagon_artillery_instanced';
     this.wagonMesh.frustumCulled = false;
@@ -1612,6 +1627,7 @@ export class InstancedArmyRenderer {
     this.wagonMesh.visible = false;
     this.group.add(this.wagonMesh);
 
+    this.valleyFogEnabledUniform.value = this.scenario === 'sarhu' ? 1.0 : 0.0;
     this.buildVatSlots();
     if (this.scenario === 'sarhu') this.group.add(this.standard.mesh);
 
@@ -1620,8 +1636,9 @@ export class InstancedArmyRenderer {
       vertexColors: true,
       side: THREE.FrontSide,
     });
-    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v2';
+    this.lod1Material.customProgramCacheKey = () => 'sarhu_army_lod1_v3';
     this.lod1Material.onBeforeCompile = (shader) => {
+      injectValleyHeightFogShader(shader, this.valleyFogEnabledUniform);
       shader.uniforms.uTime = this.lod1TimeUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -1724,6 +1741,7 @@ outgoingLight += vec3(0.76, 0.72, 0.65) * lod1Fresnel * 0.14;
       mesh.setMatrixAt(0, this.initMat);
       mesh.count = 0;
 
+      this.lod1Materials[u] = this.lod1Material;
       this.lod1Meshes[u] = mesh;
       this.lod1AnimAttrs[u] = animAttr;
       this.group.add(mesh);
@@ -1917,8 +1935,9 @@ ${VAT_POSITION_GLSL}`);
     const uVatPosTex = { value: vatTexture };
     const uVatRowsPerFrame = { value: rowsPerFrame };
 
-    mat.customProgramCacheKey = () => 'sarhu_army_vat_v1';
+    mat.customProgramCacheKey = () => 'sarhu_army_vat_v2';
     mat.onBeforeCompile = (shader) => {
+      injectValleyHeightFogShader(shader, this.valleyFogEnabledUniform);
       shader.uniforms.uTime = this.sharedUniforms.uTime;
       shader.uniforms.uDetailMap = this.sharedUniforms.uDetailMap;
       shader.uniforms.uVatPosTex = uVatPosTex;
@@ -2157,7 +2176,7 @@ if (vInstParams2.y > 0.05) {
     nextAttr.setUsage(THREE.DynamicDrawUsage);
     oldMesh.geometry.setAttribute('aLod1Params', nextAttr);
 
-    const newMesh = new THREE.InstancedMesh(oldMesh.geometry, this.lod1Material, nextCap);
+    const newMesh = new THREE.InstancedMesh(oldMesh.geometry, this.lod1Materials[uIdx], nextCap);
     newMesh.name = oldMesh.name;
     newMesh.frustumCulled = false;
     newMesh.castShadow = false;
@@ -2239,6 +2258,154 @@ if (vInstParams2.y > 0.05) {
     this.deathTimers = nextTimers;
 
     this.prevKeyToSlot = new Int32Array(nextCap).fill(-1);
+  }
+
+  private createOfficialLod1Material(desc: Lod1MaterialDescriptor): THREE.MeshLambertMaterial {
+    const mat = new THREE.MeshLambertMaterial({
+      color: desc.color.clone(),
+      map: desc.map,
+      vertexColors: desc.hasVertexColors,
+      side: desc.side,
+    });
+    mat.customProgramCacheKey = () => 'sarhu_army_lod1_official_v2';
+    mat.onBeforeCompile = (shader) => {
+      injectValleyHeightFogShader(shader, this.valleyFogEnabledUniform);
+      shader.uniforms.uTime = this.lod1TimeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <color_pars_vertex>',
+          `#include <color_pars_vertex>
+attribute vec4 aLod1Params;
+uniform float uTime;
+varying vec4 vLod1Params;
+varying vec3 vLod1ViewPos;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vLod1Params = aLod1Params;
+float lod1Mode = aLod1Params.y;
+if (lod1Mode > 0.5) {
+  float isFast = step(1.5, lod1Mode) * (1.0 - step(2.5, lod1Mode));
+  float isMelee = step(2.5, lod1Mode);
+  float freq = mix(6.8, 10.6, isFast);
+  float phase = uTime * mix(freq, 6.2, isMelee) + aLod1Params.x * 6.2831853;
+  float sP = sin(phase);
+  if (isMelee > 0.5) {
+    float upperW = smoothstep(0.85, 1.6, transformed.y);
+    transformed.z += sP * 0.08 * upperW;
+  } else {
+    float bobAmp = mix(0.045, 0.08, isFast);
+    transformed.y += abs(sP) * bobAmp;
+  }
+}`,
+        )
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+vLod1ViewPos = -mvPosition.xyz;`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <color_pars_fragment>',
+          `#include <color_pars_fragment>
+varying vec4 vLod1Params;
+varying vec3 vLod1ViewPos;`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+diffuseColor.rgb *= vLod1Params.z;`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `float lod1Fresnel = pow(1.0 - saturate(dot(normal, normalize(vLod1ViewPos))), 3.0);
+outgoingLight += vec3(0.76, 0.72, 0.65) * lod1Fresnel * 0.14;
+#include <opaque_fragment>`,
+        );
+    };
+    return mat;
+  }
+
+  private disposeLod1MaterialEntry(mat: THREE.Material | THREE.Material[] | undefined): void {
+    if (!mat || mat === this.lod1Material) return;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m !== this.lod1Material) m.dispose();
+      }
+      return;
+    }
+    mat.dispose();
+  }
+
+  /**
+   * 异步接入官方 `*_lod1.glb` 战场合批网格（骑兵自动合并骑手与通用无铠战马）：
+   * - 仅当对应兵种的合法 `_lod1.glb` 存在且通过三角面预算检查时，才替换该兵种的 LOD1 InstancedMesh 几何与专属贴图材质；
+   * - 缺失、加载失败、仅存在 LOD0 或超预算的兵种保持现有程序化 LOD1 网格与共享顶点色材质。
+   */
+  public async applyOfficialLod1Meshes(
+    registry: GlbRegistry,
+    unitTypes?: readonly UnitType[],
+  ): Promise<UnitType[]> {
+    const candidates = (unitTypes ?? (Object.keys(UNIT_TYPE_LOD1_SLOTS) as UnitType[])).filter(
+      (unitType) =>
+        Boolean(UNIT_TYPE_LOD1_SLOTS[unitType]?.length) && UNIT_TYPES.includes(unitType),
+    );
+    if (candidates.length === 0) return [];
+
+    const results = await Promise.all(
+      candidates.map(async (unitType) => ({
+        unitType,
+        merged: await registry.loadLod1UnitMesh(unitType),
+      })),
+    );
+
+    if (this.disposed) {
+      for (const entry of results) {
+        entry.merged?.geometry.dispose();
+      }
+      return [];
+    }
+
+    const applied: UnitType[] = [];
+    for (const { unitType, merged } of results) {
+      if (!merged) continue;
+      const uIdx = UNIT_TYPES.indexOf(unitType);
+      if (uIdx < 0) {
+        merged.geometry.dispose();
+        continue;
+      }
+
+      const mesh = this.lod1Meshes[uIdx];
+      const oldGeo = mesh.geometry;
+      const prevMat = this.lod1Materials[uIdx];
+
+      merged.geometry.setAttribute('aLod1Params', this.lod1AnimAttrs[uIdx]);
+      const nextMaterial: THREE.Material | THREE.Material[] =
+        merged.materials.length === 1
+          ? this.createOfficialLod1Material(merged.materials[0])
+          : merged.materials.map((desc) => this.createOfficialLod1Material(desc));
+
+      mesh.geometry = merged.geometry;
+      mesh.material = nextMaterial;
+      this.lod1Materials[uIdx] = nextMaterial;
+      this.officialLod1Units.add(unitType);
+
+      oldGeo.deleteAttribute('aLod1Params');
+      oldGeo.dispose();
+      this.disposeLod1MaterialEntry(prevMat);
+      applied.push(unitType);
+    }
+
+    return applied;
+  }
+
+  public hasOfficialLod1(unitType: UnitType): boolean {
+    return this.officialLod1Units.has(unitType);
+  }
+
+  public getOfficialLod1UnitTypes(): UnitType[] {
+    return Array.from(this.officialLod1Units);
   }
 
   public getLodStats(): ArmyLodStats {
@@ -2394,6 +2561,9 @@ if (vInstParams2.y > 0.05) {
         return shadowWriteIdx;
       }
     }
+
+    // 先锋辽东轻骑（uIdx === 9，无马铠程序模）：复用 ming_cavalry 槽位（3），保持 10-batch VAT 零新增 DC
+    if (uIdx === 9) uIdx = 3;
 
     // 明军车营·佛郎机炮车（uIdx === 8）：走专属偏厢炮车实例化桶，不占用步骑 VAT/LOD1 槽位
     if (uIdx === 8) {
@@ -2956,6 +3126,7 @@ if (vInstParams2.y > 0.05) {
     if (scenario === this.scenario) return;
     this.disposeVatSlots();
     this.scenario = scenario;
+    this.valleyFogEnabledUniform.value = scenario === 'sarhu' ? 1.0 : 0.0;
     this.buildVatSlots();
     if (scenario === 'sarhu') this.group.add(this.standard.mesh);
     else this.standard.mesh.removeFromParent();
@@ -2965,12 +3136,15 @@ if (vInstParams2.y > 0.05) {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.disposeVatSlots();
     this.standard.mesh.removeFromParent();
     this.standard.dispose();
-    for (const mesh of this.lod1Meshes) {
+    for (let i = 0; i < this.lod1Meshes.length; i++) {
+      const mesh = this.lod1Meshes[i];
       mesh.geometry.dispose();
       mesh.dispose();
+      this.disposeLod1MaterialEntry(this.lod1Materials[i]);
     }
     this.lod1Material.dispose();
     this.lod2Mesh.geometry.dispose();

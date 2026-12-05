@@ -13,24 +13,31 @@
   "tacticalMap": {
     "id": "level1_tactical_map",
     "source": "src/shared/level1Campaign.ts#LEVEL1_TACTICAL_MAP_URL",
-    "label": "河西待渡、渡河接应、东岸集结与西撤行程示意（不计比例）",
+    "label": "浑河西岸待渡、木栅渡口营、正面强攻/南侧迂回至东坡土垒要隘与吉林崖烽火示意（不计比例）",
     "display": "顶栏舆图"
   },
   "cutscenes": [
     {
       "id": "intro_crossing",
       "act": 1,
-      "title": "第一幕 · 渡河接应",
-      "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）",
+      "title": "第一幕 · 强渡苏子河木栅渡口营",
+      "subtitle": "万历四十七年旧历三月初一（公历 1619 年 4 月 14 日）· 浑河西岸重车滞留 · 先锋涉渡",
+      "keyArtSlot": "",
       "audioSlot": "cutscenes.intro_crossing.bed",
       "historicalTag": "【玩法改编】",
-      "visual": "live-battlefield"
+      "visual": "live-battlefield",
+      "keyArtForbidden": [
+        "cutscenes/act1_hun_river_crossing.jpg",
+        "G02 ice-charge still"
+      ],
+      "visualNote": "无可用新浑河定场静帧；只播口播并切至苏子河实时战场。禁止挂载 act1_hun_river_crossing.jpg 或 G02 冰面冲锋图。"
     },
     {
       "id": "act2_seize_pass",
       "act": 2,
-      "title": "第二幕 · 东岸集结",
-      "subtitle": "浅滩已有接应 · 后队抵达西岸",
+      "title": "第二幕 · 抢占东坡土垒要隘",
+      "subtitle": "木栅渡口营已稳 · 正面强攻或南侧迂回直取东坡土垒要隘",
+      "keyArtSlot": "cutscenes/act2_vanguard_seize_pass.jpg",
       "audioSlot": "cutscenes.act2_seize_pass.bed",
       "historicalTag": "【玩法改编】",
       "visual": "live-battlefield"
@@ -38,8 +45,9 @@
     {
       "id": "act3_jilin_beacon",
       "act": 3,
-      "title": "第三幕 · 远报西撤",
-      "subtitle": "吉林崖来报 · 河口听令",
+      "title": "第三幕 · 南岸萨尔浒大营告急与吉林崖烽火",
+      "subtitle": "吉林崖烽火骤起 · 萨尔浒大营告急 · 死守要隘或沿西南撤离路线突围",
+      "keyArtSlot": "cutscenes/act3_jilin_beacon_encirclement.jpg",
       "audioSlot": "cutscenes.act3_jilin_beacon.bed",
       "historicalTag": "【玩法改编】",
       "visual": "live-battlefield"

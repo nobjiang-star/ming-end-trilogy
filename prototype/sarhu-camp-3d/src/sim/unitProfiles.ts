@@ -54,7 +54,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 2.35,
     moraleBase: 72,
     fatigueRate: 1.0,
-    fordSpeedMul: 0.7,
+    fordSpeedMul: 0.85,
   },
   ming_shield_guard: {
     maxHp: 158,
@@ -76,7 +76,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 1.1,
     moraleBase: 76,
     fatigueRate: 1.08,
-    fordSpeedMul: 0.72,
+    fordSpeedMul: 0.86,
   },
   ming_matchlock: {
     maxHp: 90,
@@ -98,7 +98,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 0.85,
     moraleBase: 64,
     fatigueRate: 0.92,
-    fordSpeedMul: 0.65,
+    fordSpeedMul: 0.825,
   },
   ming_archer: {
     // 【游戏平衡初值】，非史实测量值；明军第五兵种：后排高抛曲射步弓【游戏改编】
@@ -143,7 +143,30 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 1.18,
     moraleBase: 76,
     fatigueRate: 1.25,
-    fordSpeedMul: 0.62,
+    fordSpeedMul: 0.81,
+  },
+  /** 第一关先锋直属辽东轻骑（无马铠，复用 ming_cavalry 战斗数值，不发明新伤害） */
+  ming_liaodong_cavalry: {
+    maxHp: 178,
+    moveSpeed: 3.45,
+    mass: 365,
+    armor: 18,
+    armorPen: 0.24,
+    shieldBlockProb: 0.18,
+    shieldHalfAngleCos: Math.cos(40 * DEG_TO_RAD),
+    shieldBlockRed: 0.5,
+    meleeDamage: 15.5,
+    meleeWindupSec: 0.46,
+    meleeInterval: 2.05,
+    meleeRange: 2.7,
+    rangedRange: 0,
+    rangedMinRange: 0,
+    rangedDamage: 0,
+    chargePower: 26.0,
+    antiCavMultiplier: 1.18,
+    moraleBase: 76,
+    fatigueRate: 1.25,
+    fordSpeedMul: 0.81,
   },
   ming_wagon_artillery: {
     // 【游戏平衡初值】，非史实测量值；明军车营偏厢佛郎机炮车（演武校场投放）
@@ -166,7 +189,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: WAGON_ARTILLERY_TUNING.ANTI_CAV_MUL,
     moraleBase: WAGON_ARTILLERY_TUNING.MORALE_BASE,
     fatigueRate: 0.85,
-    fordSpeedMul: 0.48,
+    fordSpeedMul: 0.74,
   },
   laterjin_archer: {
     maxHp: 112,
@@ -188,7 +211,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 0.95,
     moraleBase: 70,
     fatigueRate: 0.98,
-    fordSpeedMul: 0.72,
+    fordSpeedMul: 0.86,
   },
   laterjin_heavy_melee: {
     maxHp: 175,
@@ -210,7 +233,7 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 1.25,
     moraleBase: 84,
     fatigueRate: 1.28,
-    fordSpeedMul: 0.64,
+    fordSpeedMul: 0.82,
   },
   laterjin_cavalry: {
     maxHp: 168,
@@ -232,6 +255,6 @@ export const UNIT_PROFILES: Record<UnitType, UnitProfile> = {
     antiCavMultiplier: 1.0,
     moraleBase: 80,
     fatigueRate: 1.22,
-    fordSpeedMul: 0.64,
+    fordSpeedMul: 0.82,
   },
 };

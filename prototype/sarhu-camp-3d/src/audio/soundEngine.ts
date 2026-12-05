@@ -514,6 +514,8 @@ export class BattleSoundEngine {
   private listenerYaw = -0.58;
   private listenerCamDist = 64;
   private currentWindIntensity = 0;
+  private southShoreOmenTimer = 0;
+  private southShoreOmenCycle = 0;
   private pausedDuckActive = false;
   private eventDuckRatio = 1.0;
   private eventDuckRestoreTimer: number | null = null;
@@ -1015,6 +1017,70 @@ export class BattleSoundEngine {
     }
   }
 
+  public setCampaignContext(scenario: string, campaignAct: number): void {
+    this.voiceDirector.setCampaignContext(scenario, campaignAct);
+  }
+
+  /** 将南岸声源投影到空间音效可闻距离内，保持来自萨尔浒山大营方向。 */
+  private projectTowardListener(worldX: number, worldZ: number, maxDist = 168): { x: number; z: number } {
+    const dx = worldX - this.listenerX;
+    const dz = worldZ - this.listenerZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= maxDist) return { x: worldX, z: worldZ };
+    const scale = maxDist / Math.max(dist, 1);
+    return { x: this.listenerX + dx * scale, z: this.listenerZ + dz * scale };
+  }
+
+  private playDistantHooves(x: number, z: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createSpatialOut(x, z, 0.16, now, 0.36, undefined, true);
+    if (!out) return;
+    const steps = 5;
+    for (let i = 0; i < steps; i++) {
+      const t = now + i * 0.11 + Math.random() * 0.03;
+      if (this.sharedNoise) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.sharedNoise;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(180 + Math.random() * 70, t);
+        bp.Q.value = 2.4;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.22, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(out.input);
+        src.start(t, Math.random() * 1.2, 0.2);
+        if (i === steps - 1) this.scheduleSpatialCleanup(out, src, t + 0.22);
+      }
+    }
+    if (!this.sharedNoise) this.scheduleSpatialChainTimeout(out, 0.8);
+  }
+
+  /** 攻渡口营与攻东坡要隘期间的南岸远号/远蹄占位，不新刷兵。 */
+  public tickSouthShoreOmens(dt: number, enabled: boolean, originX: number, originZ: number): void {
+    if (!enabled || this.disposed || this.muted) {
+      return;
+    }
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    this.southShoreOmenTimer += dt;
+    const interval = 11 + (this.southShoreOmenCycle % 3) * 3.2;
+    if (this.southShoreOmenTimer < interval) return;
+    this.southShoreOmenTimer = 0;
+    this.southShoreOmenCycle += 1;
+    const p = this.projectTowardListener(originX, originZ, 168);
+    if (this.southShoreOmenCycle % 2 === 1) {
+      this.playLaterJinWarHorn(p.x, p.z, 0.2, 1.08);
+    } else {
+      this.playDistantHooves(p.x, p.z);
+    }
+  }
+
   public playEvents(events: BattleEvent[]): void {
     if (this.disposed || this.muted || !events || events.length === 0) return;
     const ctx = this.ctx;
@@ -1049,10 +1115,13 @@ export class BattleSoundEngine {
           this.playSoldierDown(ev);
           break;
         case 'order_changed':
-          this.playOrderChanged(ev.x, ev.z, ev.orderState);
+          this.playOrderChanged(ev.x, ev.z, ev.orderState, ev.faction);
           break;
         case 'command_issued':
           this.playCommandSound(ev.x, ev.z, ev.command);
+          break;
+        case 'rally_drum':
+          this.playRallyDrum(ev.x, ev.z);
           break;
         case 'squad_evacuated':
           this.playEvacuateSound(ev.x, ev.z);
@@ -3505,12 +3574,37 @@ export class BattleSoundEngine {
     this.scheduleSpatialCleanup(out, thud, now + 0.13);
   }
 
-  private playOrderChanged(x: number, z: number, state?: OrderState): void {
+  private playOrderChanged(x: number, z: number, state?: OrderState, faction?: Faction): void {
     if (state === 'ROUTED') {
       this.playWarHorn(x, z, 114, 0.62);
     } else if (state === 'WAVERING') {
+      if (faction === 'ming') {
+        // P0 §5.1：明军进入 WAVERING 时播一次战鼓提醒（暂复用进攻军令三连擂鼓，待换专用音）
+        const ctx = this.ctx;
+        if (ctx) {
+          const now = ctx.currentTime;
+          const out = this.createSpatialOut(x, z, 0.5, now, 0.3, undefined, true);
+          if (out) {
+            this.playWarDrumRoll(out.input, now, 3, 0.095, 0.44, 92);
+            this.scheduleSpatialChainTimeout(out, 0.65);
+            return;
+          }
+        }
+      }
       this.playWarHorn(x, z, 134, 0.42);
     }
+  }
+
+  /** P0 §5.2「擂鼓稳阵」千总战鼓（暂复用三连擂鼓，待换专用音） */
+  private playRallyDrum(x: number, z: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createSpatialOut(x, z, 0.64, now, 0.42, undefined, true);
+    if (!out) return;
+    this.duckMusic(0.5, 0.85, 0.9);
+    this.playWarDrumRoll(out.input, now, 3, 0.095, 0.56, 88);
+    this.scheduleSpatialChainTimeout(out, 0.8);
   }
 
   /** 补全全部 6 类战术指令音效：HOLD_FORMATION / MOVE / ATTACK / CHARGE / STOP / WITHDRAW */

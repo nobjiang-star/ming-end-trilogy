@@ -247,7 +247,8 @@ export function evaluateSquadScreenState(
     const isScreener =
       ally.unitType === 'ming_shield_guard' ||
       ally.unitType === 'ming_spearman' ||
-      ally.unitType === 'ming_cavalry';
+      ally.unitType === 'ming_cavalry' ||
+      ally.unitType === 'ming_liaodong_cavalry';
     if (!isScreener) continue;
 
     const dx = ally.centerX - squad.centerX;

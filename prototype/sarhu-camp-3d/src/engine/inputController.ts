@@ -56,6 +56,8 @@ export interface RtsInputCallbacks {
   onSelectDigitSquad: (digitIndex0Based: number, additive: boolean, doubleTap: boolean) => void;
   onSaveControlGroup: (groupIndex0Based: number) => void;
   onCommandKey: (cmd: SquadCommand) => void;
+  onGarrisonToggle?: () => void;
+  onRallyDrum: () => void;
   onCycleFormationShape: () => void;
   onToggleFireAtWill: () => void;
   onToggleFireMode: () => void;
@@ -668,6 +670,10 @@ export class RtsInputController {
         this.cb.onUnlockAudio();
         this.cb.onCommandKey('STOP');
         break;
+      case 'KeyY':
+        this.cb.onUnlockAudio();
+        this.cb.onRallyDrum();
+        break;
       case 'KeyR':
         if (this.cb.getScenarioConfig().allowWithdraw) {
           this.cb.onUnlockAudio();
@@ -690,7 +696,13 @@ export class RtsInputController {
         this.cb.onFocusBookmark('vanguard', this.cb.getScenarioConfig().id);
         break;
       case 'KeyG':
-        this.cb.onFocusBookmark('fords', this.cb.getScenarioConfig().id);
+        if (ev.altKey) {
+          ev.preventDefault();
+          this.cb.onFocusBookmark('fords', this.cb.getScenarioConfig().id);
+        } else {
+          this.cb.onUnlockAudio();
+          this.cb.onGarrisonToggle?.();
+        }
         break;
       case 'KeyB':
         this.cb.onFocusBookmark('camp', this.cb.getScenarioConfig().id);

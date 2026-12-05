@@ -56,13 +56,44 @@ export class CampaignRoutes {
     return cache[i] = mask;
   }
 
-  waypoint(x: number, z: number, slotX: number, slotZ: number, targetX: number, targetZ: number, mounted: boolean): Vec2 {
-    if (clear(x, z, slotX, slotZ, mounted)) return { x: slotX, z: slotZ };
+  waypoint(
+    x: number,
+    z: number,
+    slotX: number,
+    slotZ: number,
+    targetX: number,
+    targetZ: number,
+    mounted: boolean,
+  ): Vec2 {
+    const out: Vec2 = { x, z };
+    this.waypointInto(x, z, slotX, slotZ, targetX, targetZ, mounted, out);
+    return out;
+  }
+
+  /** 热路径：按指令目标共用流场，写入 out，不分配临时对象。 */
+  waypointInto(
+    x: number,
+    z: number,
+    slotX: number,
+    slotZ: number,
+    targetX: number,
+    targetZ: number,
+    mounted: boolean,
+    out: Vec2,
+  ): void {
+    if (clear(x, z, slotX, slotZ, mounted)) {
+      out.x = slotX;
+      out.z = slotZ;
+      return;
+    }
     const start = accessNode(x, z, mounted);
-    // Near the rendezvous, a cliff can separate adjacent slots. Route the final approach individually.
-    const near = Math.hypot(x - targetX, z - targetZ) < 25;
-    const end = accessNode(near ? slotX : targetX, near ? slotZ : targetZ, mounted);
-    if (start < 0 || end < 0) return { x, z };
+    // 全队/同指令共用朝向目标的流场；近处若槽位可达再直接贴槽，避免每槽单独建场。
+    const end = accessNode(targetX, targetZ, mounted);
+    if (start < 0 || end < 0) {
+      out.x = x;
+      out.z = z;
+      return;
+    }
     const key = end + Number(mounted) * CELLS;
     let field = this.fields.get(key);
     if (!field) {
@@ -83,13 +114,25 @@ export class CampaignRoutes {
         field.queue[field.tail++] = n;
       }
     }
-    if (!field.parent[start]) return { x, z };
+    if (!field.parent[start]) {
+      out.x = x;
+      out.z = z;
+      return;
+    }
     let i = start;
     for (let k = 0; k < 5 && i !== end; k++) {
       const n = field.parent[i] - 1;
       if (!clear(x, z, posX(n), posZ(n), mounted)) break;
       i = n;
     }
-    return { x: posX(i), z: posZ(i) };
+    const nx = posX(i);
+    const nz = posZ(i);
+    if (clear(nx, nz, slotX, slotZ, mounted)) {
+      out.x = slotX;
+      out.z = slotZ;
+      return;
+    }
+    out.x = nx;
+    out.z = nz;
   }
 }

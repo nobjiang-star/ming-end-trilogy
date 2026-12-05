@@ -1,38 +1,60 @@
 /// <reference types="vite/client" />
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { GlbRegistry } from '../assets/glbRegistry';
+import {
+  GlbRegistry,
+  OFFICIAL_SLOT_TO_UNIT_TYPE,
+  doesInspectionSlotMatchUnits,
+  resolveAvailableLod0Slots,
+  type OfficialModelSlot,
+} from '../assets/glbRegistry';
 import type { UnitType } from '../shared/contracts';
 import { UNIT_LORE_LABELS } from '../shared/dispatches';
 import './unitModelInspection.css';
 
 // Keys only: Vite inventories public assets without importing or fetching binaries.
-const files = new Set(Object.keys(import.meta.glob('/public/models/*.glb')));
-export const inspectionSlots = (['ming_spearman', 'ming_matchlock', 'laterjin_archer'] as const)
-  .filter(unit => files.has(`/public/models/${unit}.glb`));
-type Slot = typeof inspectionSlots[number];
+const discoveredFiles = Object.keys(import.meta.glob('/public/models/*.glb'));
+export const inspectionSlots: readonly OfficialModelSlot[] = resolveAvailableLod0Slots(discoveredFiles);
+type Slot = OfficialModelSlot;
+
+const EXTRA_SLOT_LABELS: Partial<Record<OfficialModelSlot, { name: string; shortName: string }>> = {
+  ming_qianzong: { name: '明军指挥 · 认旗千总', shortName: '千总主将' },
+  horse_unarmored: { name: '通用坐骑 · 无铠战马', shortName: '无铠战马' },
+  ming_liaodong_cavalry_rider: { name: '明军骑兵 · 辽东游骑骑手', shortName: '辽东骑手' },
+  laterjin_cavalry_rider: { name: '后金骑兵 · 八旗游骑骑手', shortName: '后金骑手' },
+};
+
+function getInspectionLabel(slot: Slot): { name: string; shortName: string } {
+  const extra = EXTRA_SLOT_LABELS[slot];
+  if (extra) return extra;
+  const unitType = OFFICIAL_SLOT_TO_UNIT_TYPE[slot];
+  if (unitType) {
+    return UNIT_LORE_LABELS[unitType];
+  }
+  return { name: slot, shortName: slot };
+}
 
 let registry: GlbRegistry | undefined;
 
-export function inspectionButton(unit: Slot): HTMLButtonElement {
+export function inspectionButton(slot: Slot): HTMLButtonElement {
+  const label = getInspectionLabel(slot);
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'hud-btn';
-  button.dataset.inspectModel = unit;
-  button.textContent = `近检视 · ${UNIT_LORE_LABELS[unit].shortName}`;
-  button.addEventListener('click', () => void openInspection(unit));
+  button.dataset.inspectModel = slot;
+  button.textContent = `近检视 · ${label.shortName}`;
+  button.addEventListener('click', () => void openInspection(slot));
   return button;
 }
 
-async function openInspection(unit: Slot): Promise<void> {
-  registry ??= new GlbRegistry(Object.fromEntries(inspectionSlots.map(slot =>
-    [slot, `${import.meta.env.BASE_URL}models/${slot}.glb`],
-  )));
+async function openInspection(slot: Slot): Promise<void> {
+  registry ??= new GlbRegistry({ baseUrl: import.meta.env.BASE_URL });
+  const label = getInspectionLabel(slot);
   const dialog = document.createElement('dialog');
   dialog.className = 'unit-model-inspection';
   dialog.setAttribute('aria-label', '兵模近检视');
   dialog.innerHTML = `
-    <header><strong>${UNIT_LORE_LABELS[unit].name}</strong>
+    <header><strong>${label.name}</strong>
     <button type="button" class="hud-btn" autofocus>关闭</button></header>
     <div class="model-stage"></div><p role="status">正在载入兵模…</p>`;
   const stage = dialog.querySelector<HTMLElement>('.model-stage')!;
@@ -57,9 +79,9 @@ async function openInspection(unit: Slot): Promise<void> {
   document.body.append(dialog);
   dialog.showModal();
   try {
-    await registry.loadModel(unit);
+    await registry.loadSlot(slot, 'lod0');
     if (!dialog.open) return;
-    model = registry.cloneModel(unit);
+    model = registry.cloneSlot(slot, 'lod0');
     if (!model) throw new Error('Model unavailable');
     const sphere = new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere());
     if (!(sphere.radius > 0 && Number.isFinite(sphere.radius))) throw new Error('Empty model');
@@ -101,6 +123,7 @@ async function openInspection(unit: Slot): Promise<void> {
 
 export function showSelectedModels(host: HTMLElement, units: readonly UnitType[]): void {
   for (const button of host.querySelectorAll<HTMLButtonElement>('[data-inspect-model]')) {
-    button.classList.toggle('hidden', !units.includes(button.dataset.inspectModel as Slot));
+    const slot = button.dataset.inspectModel as Slot | undefined;
+    button.classList.toggle('hidden', !slot || !doesInspectionSlotMatchUnits(slot, units));
   }
 }

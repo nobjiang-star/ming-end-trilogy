@@ -70,6 +70,14 @@ import {
   resolveOrderPoint,
   resolvePalisadeCollision,
 } from '../src/sim/formations';
+import {
+  LEVEL1_CAPTURE_POINTS,
+  LEVEL1_FORT_EAST_PASS,
+  LEVEL1_FORT_SUZI_CAMP,
+  LEVEL1_OPENING_JIN_TOTAL,
+  LEVEL1_VANGUARD_ALL_TOTAL,
+  LEVEL1_VANGUARD_TOTAL,
+} from '../src/shared/level1Campaign';
 import { BattleSimulation } from '../src/sim/simulation';
 import { TRAINING_ASSEMBLY, TRAINING_DRILLS, TRAINING_ROSTER } from '../src/shared/trainingRoster';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
@@ -151,9 +159,9 @@ test('Repeated scenario switching preserves exact Sarhu force counts across grap
   const client = new SyncSimulationClient(0.5, 'sarhu');
   const s1 = client.getMetaState();
   assert.equal(s1.scenario, 'sarhu');
-  assert.equal(s1.mingInitial, 200);
+  assert.equal(s1.mingInitial, LEVEL1_VANGUARD_ALL_TOTAL);
   assert.equal(s1.halfCrossingInitial, 0);
-  assert.equal(s1.jinInitial, 20);
+  assert.equal(s1.jinInitial, LEVEL1_OPENING_JIN_TOTAL);
 
   client.reset(0.5, 'training');
   const t1 = client.getMetaState();
@@ -164,15 +172,15 @@ test('Repeated scenario switching preserves exact Sarhu force counts across grap
   client.reset(0.5, 'sarhu');
   const s2 = client.getMetaState();
   assert.equal(s2.scenario, 'sarhu');
-  assert.equal(s2.mingInitial, 200);
+  assert.equal(s2.mingInitial, LEVEL1_VANGUARD_ALL_TOTAL);
   assert.equal(s2.halfCrossingInitial, 0);
-  assert.equal(s2.jinInitial, 20);
+  assert.equal(s2.jinInitial, LEVEL1_OPENING_JIN_TOTAL);
 
   client.reset(1.0, 'sarhu');
   const sUltra = client.getMetaState();
-  assert.equal(sUltra.mingInitial, 200);
+  assert.equal(sUltra.mingInitial, LEVEL1_VANGUARD_ALL_TOTAL);
   assert.equal(sUltra.halfCrossingInitial, 0);
-  assert.equal(sUltra.jinInitial, 20);
+  assert.equal(sUltra.jinInitial, LEVEL1_OPENING_JIN_TOTAL);
 
   // ADR-044 方案 A：四波次总编制 1,840 @ 1.0x（骑兵占 52.2% >= 50%）且全生成点不落深水
   const allJinSpecs = [...INITIAL_JIN_SQUADS, ...REINFORCEMENT_WAVES.map((w) => w.spec)];
@@ -523,7 +531,8 @@ test('Sarhu opening vanguard depth, contact gap, delayed ambush and training spa
   assert.ok(metaAmbush.timeSec >= 15 && metaAmbush.timeSec <= 40);
   const ambushReport = metaAmbush.reports.find((r) => r.id === 'disp-dyn-vanguard-ambush');
   assert.ok(ambushReport, 'expected 先行军遇袭 dispatch');
-  assert.ok(ambushReport!.title.includes('【玩法改编】'));
+  assert.equal(ambushReport!.title.includes('【'), false);
+  assert.ok(ambushReport!.title.includes('先锋在东坡遇敌接战'));
   assert.equal(ambushReport!.theater, 'player');
   const jilinReport = metaAmbush.reports.find((r) => r.id === 'disp-020-flashpoint2');
   assert.equal(jilinReport, undefined, 'Jilin cliff dispatch must not fire at opening ambush');
@@ -669,6 +678,36 @@ test('Phase 1: 960m baked 512x512 terrain, infantry >24deg & cavalry >20deg hard
     isTraversableTarget(cliffOrder.point.x, cliffOrder.point.z, false),
     true,
     'Snapped order point must be traversable',
+  );
+});
+
+test('Campaign ford camp has no >24deg dry cells; Jilin/Tiebei cliffs stay steep', () => {
+  setActiveScenario('sarhu');
+  invalidateTerrainCache();
+
+  const ford = LEVEL1_CAPTURE_POINTS[0];
+  let drySteepInFord = 0;
+  for (let x = ford.x - 36; x <= ford.x + 36; x += 2) {
+    for (let z = ford.z - 36; z <= ford.z + 36; z += 2) {
+      if ((x - ford.x) ** 2 + (z - ford.z) ** 2 > 36 * 36) continue;
+      if (isDeepWater(x, z)) continue;
+      if (sampleTerrainSlope(x, z) > MAX_INFANTRY_SLOPE) drySteepInFord++;
+    }
+  }
+  assert.equal(drySteepInFord, 0, 'Ford-camp radius must not contain dry infantry-blocking >24deg cells');
+
+  const jilin = WORLD.jilinCliffCenter;
+  let drySteepAtJilin = 0;
+  for (let x = jilin.x - 50; x <= jilin.x + 50; x += 4) {
+    for (let z = jilin.z - 50; z <= jilin.z + 50; z += 4) {
+      if ((x - jilin.x) ** 2 + (z - jilin.z) ** 2 > 50 * 50) continue;
+      if (isDeepWater(x, z)) continue;
+      if (sampleTerrainSlope(x, z) > MAX_INFANTRY_SLOPE) drySteepAtJilin++;
+    }
+  }
+  assert.ok(
+    drySteepAtJilin >= 80,
+    `Jilin cliff 50m should keep many >24deg dry cells, got ${drySteepAtJilin}`,
   );
 });
 
@@ -1494,8 +1533,12 @@ test('S3 Regression: Garrison auto-selection avoids cross-river forts when a sam
   setActiveScenario('sarhu');
   invalidateTerrainCache();
 
-  assert.deepEqual(getFortificationsForScenario('sarhu'), []);
+  const sarhuForts = getFortificationsForScenario('sarhu');
+  assert.deepEqual(sarhuForts.map((f) => f.id).sort(), [LEVEL1_FORT_EAST_PASS, LEVEL1_FORT_SUZI_CAMP].sort());
+  assert.ok(sarhuForts.every((f) => f.faction === 'laterjin' && (f.kind === 'earth_palisade' || f.kind === 'earthwork_redoubt')));
+  assert.deepEqual(getFortificationsForScenario('training'), []);
   const probeEast = { x: -40, z: 120 };
+  // 两座野战营垒属后金，明军友军营垒选择仍应为空。
   assert.equal(selectBestFriendlyFortForGarrison('sarhu', probeEast.x, probeEast.z), null);
   // Exercise the generic selector on synthetic candidates only.
   const nearCrossFort: import('../src/shared/fortifications').FortificationDef = {

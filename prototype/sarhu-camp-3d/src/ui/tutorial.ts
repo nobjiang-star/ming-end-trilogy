@@ -82,7 +82,7 @@ export const TUTORIAL_DONE_STORAGE_KEY = 'sarhu_tutorial_done_v1';
 const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
   {
     id: 'basics', shortName: '一·点兵', tag: '幕一 · 千总点兵', title: '点齐十阵，向东行军',
-    bodyHtml: '【玩法改编】十位把总各领百人。<strong>Ctrl+A</strong> 全选 → <strong>快速行军</strong> → 右键东侧空地，向东行进十米。暂停时按空格开操。',
+    bodyHtml: '十位把总各领百人。<strong>Ctrl+A</strong> 全选 → <strong>快速行军</strong> → 右键东侧空地，向东行进十米。暂停时按空格开操。',
     tip: '', counters: [],
     tasks: [
       { id: 'march', label: '下达快速行军阵势', actions: ['training_posture'] },
@@ -154,7 +154,7 @@ const KEY_REF_GROUPS: readonly {
   {
     title: '点选与编队',
     items: [
-      ['左键点兵 / 双击', '选营 / 双击全选同兵种'],
+      ['左键点兵 / 双击', '选营 / 双击只选当前这一队'],
       ['左键拖动框选', '框选多支方阵编队'],
       ['Shift + 左键 / Esc', '加选部队 / 退出或取消'],
       ['1–9/0 · Ctrl+1–9/0', '选营(双击定焦) / 设编组'],
@@ -164,7 +164,7 @@ const KEY_REF_GROUPS: readonly {
     title: '调兵与阵法',
     items: [
       ['右键地面 / 点舆图', '行军（Shift+右键设路标）'],
-      ['右键拖线 / L·Ctrl', '多阵分层拉阵 / 锁阵'],
+      ['右键拖线 / L·Ctrl', '各队并列结阵 / 锁阵（拖线将重新结阵）'],
       ['M+左键 / 右键敌阵', '推进接敌 / 集火冲锋'],
       ['Z · V · N', '轮换阵法 / 切弹种·齐射 / 停火'],
     ],
@@ -174,7 +174,7 @@ const KEY_REF_GROUPS: readonly {
     items: [
       ['H / C / T / X', '守阵 / 冲锋 / 集火 / 止步'],
       ['第一关 · 地面冲刺', '右键地面后按 C 加速；待命且无近敌时可先 C 再右键。有箭的弓手和有火器的部队仍行军到点。'],
-      ['R', '西渡抚顺关【正式战场】'],
+      ['R', '按 R 沿西南撤离路线突围'],
       ['Space · [ / ] · F1', '暂停 / 1×–4× / 克制图谱'],
     ],
   },
@@ -827,14 +827,16 @@ export class TutorialController {
       <div class="tut-ref-group">
         <div class="tut-ref-group-title">${grp.title}</div>
         ${grp.items
-          .map(
-            ([k, desc]) => `
+          .map(([k, desc]) => {
+            const shown =
+              isTraining && desc.includes('双击只选当前这一队') ? '选营 / 双击全选同兵种' : desc;
+            return `
           <div class="tut-ref-row">
             <span class="tut-kbd">${k}</span>
-            <span class="tut-ref-desc">${desc}</span>
+            <span class="tut-ref-desc">${shown}</span>
           </div>
-        `,
-          )
+        `;
+          })
           .join('')}
       </div>
     `,

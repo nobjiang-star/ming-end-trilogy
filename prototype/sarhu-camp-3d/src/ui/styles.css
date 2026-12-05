@@ -420,6 +420,12 @@ body {
   animation: routedPulse 1.4s ease-in-out infinite;
 }
 
+.squad-mini-card.wavering-hint {
+  border-left-color: #c9a227;
+  border-color: #c9a227;
+  box-shadow: 0 0 0 1.5px rgba(201, 162, 39, 0.72), 0 3px 10px rgba(201, 162, 39, 0.28);
+}
+
 .squad-mini-card.wiped {
   opacity: 0.52;
   filter: grayscale(0.6);
@@ -501,6 +507,12 @@ body {
 }
 .order-pill.WAVERING {
   background: var(--order-wavering);
+}
+.order-pill.WAVERING.wavering-hint {
+  background: #c9a227;
+  color: #1f1708;
+  box-shadow: 0 0 0 1.5px rgba(201, 162, 39, 0.9), 0 0 8px rgba(201, 162, 39, 0.55);
+  opacity: 1;
 }
 .order-pill.ROUTED {
   background: var(--order-routed);
@@ -788,6 +800,20 @@ body {
 .cmd-btn.withdraw-cmd.active {
   border-color: #8b5c0c;
   box-shadow: inset 0 0 0 1.5px var(--gold-withdraw), 0 0 12px rgba(217, 167, 74, 0.35);
+}
+
+.cmd-btn.rally-drum-cmd {
+  border-color: #c9a227;
+  background: linear-gradient(180deg, rgba(250, 239, 205, 0.96), rgba(235, 211, 146, 0.94));
+}
+
+.cmd-btn.rally-drum-cmd .cmd-icon {
+  color: #8c620a;
+}
+
+.cmd-btn.rally-drum-cmd.on-cd {
+  border-color: var(--bronze);
+  background: linear-gradient(180deg, rgba(232, 224, 208, 0.85), rgba(216, 206, 186, 0.85));
 }
 
 .cmd-btn:disabled {
@@ -2079,6 +2105,25 @@ body {
 .world-banner.routed {
   opacity: 0.76;
   border-color: #e25343;
+}
+
+@keyframes waveringAmberPulse {
+  0%, 100% {
+    border-color: #c9a227;
+    box-shadow: 0 0 0 1.5px rgba(201, 162, 39, 0.88), 0 0 12px rgba(201, 162, 39, 0.65);
+    background: rgba(68, 52, 16, 0.94);
+  }
+  50% {
+    border-color: rgba(214, 186, 134, 0.75);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+    background: rgba(34, 28, 18, 0.82);
+  }
+}
+
+.world-banner.wavering-ming {
+  border-top-color: #c9a227;
+  animation: waveringAmberPulse 0.4s ease-in-out infinite;
+  z-index: 5;
 }
 
 /* S7：远距旗牌分级降级（compact / dot-only），避免 18+ 营交汇屏面拥挤 */
@@ -3424,6 +3469,15 @@ body:has(.cutscene-overlay) #hud-root { visibility: hidden; }
   font-size: 16px;
   line-height: 1.75;
   color: #f7f0e2;
+}
+
+.cutscene-dialogue-card.is-offscreen .cutscene-speaker,
+.cutscene-dialogue-card.is-offscreen .cutscene-role {
+  color: #cbbfa8;
+}
+
+.cutscene-dialogue-card.is-offscreen .cutscene-text {
+  color: #efe6d4;
 }
 
 .cutscene-footer {

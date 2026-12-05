@@ -22,17 +22,17 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
   {
     id: 'disp-000-flashpoint1',
     timeSec: 0,
-    tag: '河口军令',
-    title: '【玩法改编】先遣队往浅滩接人',
-    body: '东岸接应旗立起后，后队再动。各队渡河时认清自己的旗。',
+    tag: '渡口军令',
+    title: '先遣各营强渡苏子河木栅渡口营',
+    body: '车营火器滞留浑河西岸，过不来。先遣各营涉渡浅滩抢占东岸木栅渡口营。',
     theater: 'player',
   },
   {
     id: 'disp-020-flashpoint2',
     timeSec: 330,
-    tag: '吉林崖远报',
-    title: '【玩法改编】崖下有败兵回来',
-    body: '来人只见崖下队伍散开，杜总兵下落未明。河口各队听本部号令。',
+    tag: '吉林崖烽火 · 萨尔浒急报',
+    title: '吉林崖烽火已起，南岸萨尔浒大营告急',
+    body: '南岸急报与崖下散兵传来消息：萨尔浒山大营遭八旗猛攻，杜总兵主力失联。东坡各队就地固守或择机突围。',
     urgent: true,
     theater: 'distant-jilin',
   },
@@ -40,24 +40,24 @@ export const DISPATCH_TIMELINE: DispatchReport[] = [
     id: 'disp-045-flashpoint3-wind',
     timeSec: 750,
     tag: '河口传话',
-    title: '【玩法改编】水边看不清队旗',
-    body: '浅滩上传话的人回来了。认得本队的往本队去，走散的先跟最近的旗走。',
+    title: '暮风起沙，传令辨清认旗',
+    body: '风沙渐紧、水边难辨旗号。各队紧随素色或镶边认旗，勿使建制散乱。',
     urgent: true,
   },
   {
     id: 'disp-075-flashpoint3-night',
     timeSec: 1140,
     tag: '河口传话',
-    title: '【玩法改编】天色渐暗，照应掉队的人',
-    body: '暮色里已难辨旗色。相识的应一声，叫身边的人也跟得上。',
+    title: '天色渐暗，照应掉队官兵',
+    body: '暮色里已难辨认旗。相识的应一声，呼应身边官兵收拢阵脚。',
     urgent: true,
   },
   {
     id: 'disp-100-flashpoint4-confluence',
     timeSec: 1440,
-    tag: '河口军令',
-    title: '【玩法改编】西撤仍走浅滩',
-    body: '要撤的队伍听金声向西。选中本队按 R 下令，撤出的人另行清点。',
+    tag: '突围军令',
+    title: '合围渐紧，可按 R 沿西南撤离路线突围',
+    body: '若要保存残部，选中各队按 R 鸣金沿西南撤离路线突围；突围出的东岸兵员将另行清点。',
     urgent: true,
   },
 ];
@@ -66,9 +66,9 @@ export function makeVanguardAmbushDispatch(timeSec: number): DispatchReport {
   return {
     id: 'disp-dyn-vanguard-ambush',
     timeSec,
-    tag: '东坡前哨',
-    title: '【玩法改编】先行军在东坡遇敌',
-    body: '坡上有人马逼近。报的是眼前这片坡地，吉林崖的消息尚未到。',
+    tag: '东坡土垒要隘',
+    title: '先锋在东坡遇敌接战',
+    body: '东坡土垒要隘方向已有敌军兵马压近，正面与南侧均可迎击或迂回抢占。',
     urgent: true,
     theater: 'player',
   };
@@ -78,9 +78,9 @@ export function makeHalfCrossingRescuedDispatch(timeSec: number, squadName: stri
   return {
     id: `disp-dyn-half-rescued-${squadName}`,
     timeSec,
-    tag: '河口接应',
-    title: `【玩法改编】${squadName} 已归队`,
-    body: '后队已登岸，现在可以点选这支队伍。',
+    tag: '渡口归建',
+    title: `${squadName} 已过河归建`,
+    body: '该队已踏上东岸并归入指挥，现在可以点选调度。',
     urgent: false,
     theater: 'player',
   };
@@ -90,9 +90,9 @@ export function makeSarhuCampFallenDispatch(timeSec: number): DispatchReport {
   return {
     id: 'disp-dyn-sarhu-camp-fallen',
     timeSec,
-    tag: '萨尔浒山远报',
-    title: '【玩法改编】山上那一路也败了',
-    body: '从萨尔浒山方向回来的人说，原先聚在山上的明兵已经散了。河口各队就地清点人数。',
+    tag: '萨尔浒大营急报',
+    title: '南岸萨尔浒大营已陷，主力失散',
+    body: '自萨尔浒山方向奔来的人报称，南岸大营与西路主力已陷于八旗重围，我部仅余东岸残兵自谋固守或突围。',
     urgent: true,
   };
 }
@@ -103,37 +103,74 @@ export const TRAINING_DISPATCHES: DispatchReport[] = [
     timeSec: 0,
     tag: '演武校场 · 千总点兵',
     title: '千总点将，十阵听令',
-    body: '【玩法改编】你以千总身份指挥十个把总方阵，每阵一百人，车辆另计。可在空场练习变阵、部署弓炮。点「开始迎敌」后，敌军十阵共一千人从东侧入场。',
+    body: '你以千总身份指挥十个把总方阵，每阵一百人，车辆另计。可在空场练习变阵、部署弓炮。点「开始迎敌」后，敌军十阵共一千人从东侧入场。',
   },
 ];
 
-const CAMPAIGN_OUTCOME_NOTE = '【史实】杜松阵亡，1619 年西路军历史总败局不变。【玩法改编】结算只记本局先锋的遭遇。';
+/** 死守断后结局定稿字幕，须逐字上屏。 */
+export const LEVEL1_HOLD_ENDING_LINES = [
+  '东坡要隘再守得住，',
+  '南岸萨尔浒大营仍告失陷。',
+  '大营举火，反被暗处所射。',
+  '吉林崖下，杜军亦遭合围。',
+  '万历四十七年三月初一，',
+  '杜松、王宣、赵梦麟皆死。',
+  '西路军主力覆灭于此。',
+] as const;
+
+/** 按 R 沿西南撤离路线突围结局定稿字幕，须逐字上屏。 */
+export const LEVEL1_BREAKOUT_ENDING_LINES = [
+  '残部沿西南撤离路线突围。',
+  '浑河春寒，溺死者众。',
+  '杜松、王宣、赵梦麟皆死。',
+  '西路军主力仍告覆灭。',
+  '此一退，不改当日总败局。',
+] as const;
+
+/** 结局各句标注，仅存文案表，不跟到结算屏幕。 */
+export const LEVEL1_OUTCOME_LINE_TAGS: Readonly<Record<string, string>> = {
+  '东坡要隘再守得住，': '【玩法改编】',
+  '南岸萨尔浒大营仍告失陷。': '【史实】',
+  '大营举火，反被暗处所射。': '【史实】',
+  '吉林崖下，杜军亦遭合围。': '【史实】',
+  '万历四十七年三月初一，': '【史实】',
+  '杜松、王宣、赵梦麟皆死。': '【史实】',
+  '西路军主力覆灭于此。': '【史实】',
+  '残部沿西南撤离路线突围。': '【玩法改编】',
+  '浑河春寒，溺死者众。': '【史实】',
+  '西路军主力仍告覆灭。': '【史实】',
+  '此一退，不改当日总败局。': '【玩法改编】',
+};
+
+const HOLD_ENDING_SUBTITLES = LEVEL1_HOLD_ENDING_LINES.join('<br>');
+const BREAKOUT_ENDING_SUBTITLES = LEVEL1_BREAKOUT_ENDING_LINES.join('<br>');
 
 export const OUTCOME_COPY: Record<FinalBattleOutcome, OutcomeCopy> = {
   TRAINING_VICTORY: {
-    badge: '【新军操演 · 会操告捷】',
+    badge: '新军操演 · 会操告捷',
     title: '东侧会操完毕，十阵收旗！',
     body: '东侧界旗集结完毕。可继续演练，或开赴第一关《先锋渡浑河》！',
     historicalNote:
-      '【演武边界声明】「辽东演武校场 · 千总会操」属【玩法改编】独立操作训练场，无水体阻隔与天变减益；正式第一关对应万历四十七年（1619）的杜松西路战事。',
+      '演武边界声明：「辽东演武校场 · 千总会操」属独立操作训练场（玩法改编），无水体阻隔与天变减益；正式第一关对应万历四十七年（1619）的杜松西路战事。',
   },
+  // 定稿结局字幕写入 historicalNote（现有结算栏）；body 留空以免与该栏重复。
   TACTICAL_BREAKTHROUGH: {
-    badge: '【玩法改编】局部解围',
-    title: '河口的敌兵退了',
-    body: '眼前的敌兵已经退开。你部得以重新点名，远处的军情仍由来人传报。',
-    historicalNote: CAMPAIGN_OUTCOME_NOTE,
+    badge: '死守断后',
+    title: '死守断后结算',
+    body: '',
+    historicalNote: HOLD_ENDING_SUBTITLES,
   },
   EVACUATED_PARTIAL: {
-    badge: '【玩法改编】局部撤离',
-    title: '西岸点名，有人应声',
-    body: '已有兵员撤出河口。点得出来的，是你这一部回来的人。',
-    historicalNote: CAMPAIGN_OUTCOME_NOTE,
+    badge: '残部突围',
+    title: '残部突围结算',
+    body: '',
+    historicalNote: BREAKOUT_ENDING_SUBTITLES,
   },
   OVERRUN: {
-    badge: '【玩法改编】先锋失散',
-    title: '收队的旗再也聚不起人了',
-    body: '河口各队失去联络，本次未能撤出兵员。',
-    historicalNote: CAMPAIGN_OUTCOME_NOTE,
+    badge: '先锋失散',
+    title: '先锋失散结算',
+    body: '东岸先锋各队被八旗合围击散，未能沿西南撤离路线突围；西路军主力亦覆灭于萨尔浒。',
+    historicalNote: '杜松、王宣、赵梦麟皆死。西路军主力覆灭。当日总败局不变。',
   },
 };
 
@@ -157,7 +194,7 @@ export const UNIT_LORE_LABELS: Record<UnitType, UnitLoreLabel> = {
     shortName: '火绳鸟铳',
     role: '前装火绳鸟铳平射，出手前须留出射界。',
     evidenceTag: '【玩法改编】',
-    note: '把鸟铳手编为单独可选队伍，便于玩家调度。',
+    note: '火绳鸟铳编在先遣各队后层，不单独编为可选队伍。',
   },
   ming_archer: {
     name: '明军步兵 · 步弓手',
@@ -172,6 +209,13 @@ export const UNIT_LORE_LABELS: Record<UnitType, UnitLoreLabel> = {
     role: '机动接应，照看步队的侧翼。',
     evidenceTag: '【合理复原】',
     note: '本关采用普通无马铠战马。各队的将领归属待考。',
+  },
+  ming_liaodong_cavalry: {
+    name: '明军骑兵 · 辽东轻骑',
+    shortName: '辽东轻骑',
+    role: '先锋直属轻骑翼，巡弋外侧翼、驱散外围游骑。',
+    evidenceTag: '【合理复原】',
+    note: '无马铠轻骑，不编入五队步兵小阵。',
   },
   ming_wagon_artillery: {
     name: '明军车营 · 佛郎机炮车',

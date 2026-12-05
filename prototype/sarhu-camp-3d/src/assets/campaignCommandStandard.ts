@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STANDARD_BEARER_ID } from '../shared/level1Campaign';
 
-// spawnInitialForces creates the left shield squad first. Neither the worker's stable simIndex
+// Campaign spawnCrossingEchelon creates 先遣一队 shield first. Neither the worker's stable simIndex
 // nor the snapshot soldier ID changes when the render list is reordered or compacted.
 export const STANDARD_BEARER_INDEX = 0;
-export const STANDARD_BEARER_ID = 'ming-shield-1-s1';
+export { STANDARD_BEARER_ID };
 
 export function createCampaignCommandStandard() {
   const canvas = document.createElement('canvas');
@@ -46,6 +47,7 @@ export function createCampaignCommandStandard() {
   const material = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'campaign_qianzong_standard';
+  mesh.scale.setScalar(1.35);
   mesh.visible = false;
   return { mesh, dispose() { geometry.dispose(); material.dispose(); map.dispose(); } };
 }

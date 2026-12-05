@@ -74,20 +74,25 @@ export type TrainingDrillId =
   | 'drill_wagon_artillery'
   | 'final_assault';
 
-/** 九类实战步骑炮兵种（车营火炮目前仅投放于演武训练场） */
+/** 十类实战步骑炮兵种（车营火炮目前仅投放于演武训练场；辽东轻骑投放于第一关先锋翼） */
 export type UnitType =
   | 'ming_spearman'
   | 'ming_shield_guard'
   | 'ming_matchlock'
   | 'ming_archer'
   | 'ming_cavalry'
+  | 'ming_liaodong_cavalry'
   | 'ming_wagon_artillery'
   | 'laterjin_archer'
   | 'laterjin_heavy_melee'
   | 'laterjin_cavalry';
 
 export function isCavalryUnit(unitType: UnitType): boolean {
-  return unitType === 'ming_cavalry' || unitType === 'laterjin_cavalry';
+  return (
+    unitType === 'ming_cavalry' ||
+    unitType === 'ming_liaodong_cavalry' ||
+    unitType === 'laterjin_cavalry'
+  );
 }
 
 export function isArtilleryUnit(unitType: UnitType): boolean {
@@ -101,6 +106,7 @@ export function isMingUnit(unitType: UnitType): boolean {
     unitType === 'ming_matchlock' ||
     unitType === 'ming_archer' ||
     unitType === 'ming_cavalry' ||
+    unitType === 'ming_liaodong_cavalry' ||
     unitType === 'ming_wagon_artillery'
   );
 }
@@ -252,10 +258,83 @@ export interface SquadSnapshot {
   screenState: SquadScreenState; // 营级前排掩护状态（SCREENED / EXPOSED）
   fireMode: RangedFireMode; // 远程发射模式（RANK_FIRE / SALVO_FIRE / ARC_FIRE / NONE）
   isVanguardPlayer: boolean;
+  /** 战役先遣混编队 ID；同队盾/枪/铳子队共享，点选任一分队即选整队 */
+  companyId?: string | null;
+  /** 演武当前课目是否可点选该队；战役恒为 true */
+  isDrillSelectable?: boolean;
   /** 外围非受控散兵/溃兵/友军哨营 */
   isAmbient?: boolean;
   /** 当前驻防或登墙的营垒 ID */
   garrisonFortId?: string | null;
+  /** 明军进入 WAVERING 后的操作提示窗倒计时（秒，P0 初版待测） */
+  waveringHintTimer?: number;
+}
+
+/** 战役 HUD/热键：把同 companyId 的盾/枪/铳子队合成一张队卡。 */
+export function aggregateVanguardCompanies(squads: readonly SquadSnapshot[]): SquadSnapshot[] {
+  const groups = new Map<string, SquadSnapshot[]>();
+  const order: string[] = [];
+  const leftovers: SquadSnapshot[] = [];
+  for (const sq of squads) {
+    if (!sq.companyId) {
+      leftovers.push(sq);
+      continue;
+    }
+    if (!groups.has(sq.companyId)) {
+      groups.set(sq.companyId, []);
+      order.push(sq.companyId);
+    }
+    groups.get(sq.companyId)!.push(sq);
+  }
+  const cards: SquadSnapshot[] = order.map((companyId) => {
+    const members = groups.get(companyId)!;
+    const primary =
+      members.find((m) => m.unitType === 'ming_shield_guard') ??
+      members.find((m) => m.unitType === 'ming_spearman') ??
+      members[0];
+    const aliveMembers = members.filter((m) => m.aliveCount > 0 && !m.evacuated);
+    const selected =
+      aliveMembers.length > 0
+        ? aliveMembers.every((m) => m.selected)
+        : members.every((m) => m.selected);
+    let cx = 0;
+    let cz = 0;
+    let weight = 0;
+    for (const m of members) {
+      if (m.aliveCount <= 0) continue;
+      cx += m.centerX * m.aliveCount;
+      cz += m.centerZ * m.aliveCount;
+      weight += m.aliveCount;
+    }
+    if (weight <= 0) {
+      cx = primary.centerX;
+      cz = primary.centerZ;
+    } else {
+      cx /= weight;
+      cz /= weight;
+    }
+    return {
+      ...primary,
+      id: companyId,
+      name: primary.name,
+      unitType: 'ming_shield_guard',
+      aliveCount: members.reduce((n, m) => n + m.aliveCount, 0),
+      initialCount: members.reduce((n, m) => n + m.initialCount, 0),
+      selected,
+      companyId,
+      centerX: cx,
+      centerZ: cz,
+      inFord: members.some((m) => m.inFord),
+      evacuated: members.every((m) => m.evacuated),
+      orderState: members.some((m) => m.aliveCount > 0 && !m.evacuated && m.orderState === 'ROUTED')
+        ? 'ROUTED'
+        : members.some((m) => m.aliveCount > 0 && !m.evacuated && m.orderState === 'WAVERING')
+          ? 'WAVERING'
+          : primary.orderState,
+      waveringHintTimer: Math.max(0, ...members.map((m) => m.waveringHintTimer ?? 0)),
+    };
+  });
+  return cards.length > 0 ? [...cards, ...leftovers] : [...leftovers];
 }
 
 export interface FortificationRuntimeState {
@@ -325,6 +404,7 @@ export interface BattleEvent {
     | 'soldier_down'
     | 'order_changed'
     | 'command_issued'
+    | 'rally_drum'
     | 'squad_evacuated'
     | 'report_added'
     | 'story_cutscene';
@@ -393,6 +473,8 @@ export interface SimulationState {
   fortifications?: FortificationRuntimeState[];
   capturePoints?: CapturePointState[];
   campaignAct?: number;
+  /** 第一关千总「擂鼓稳阵」全局冷却剩余秒数（仅 sarhu 有效，training 恒 0） */
+  rallyDrumCd?: number;
   reports: DispatchReport[];
   events: BattleEvent[];
 }
@@ -642,6 +724,25 @@ export function getHunNorthFordCenter(): Vec2 {
 export function isInRiverFord(x: number, z: number): boolean {
   if (activeScenario === 'training') return false;
   return sarhuIsInFord(x, z);
+}
+
+/** 三处浅滩 radius+16m 及开局涉渡带：残冰视觉应归零，不改变涉渡判定。 */
+export function isCampaignResidualIceSuppressed(x: number, z: number): boolean {
+  if (activeScenario === 'training') return false;
+  const fords = [WORLD.suziConfluenceFord, WORLD.suziSouthFord, WORLD.hunNorthFord];
+  for (let i = 0; i < fords.length; i++) {
+    const f = fords[i];
+    if (Math.hypot(x - f.x, z - f.z) <= f.radius + 16) return true;
+  }
+  const ford = WORLD.suziConfluenceFord;
+  const facing = 1.55;
+  const fwdX = Math.sin(facing);
+  const fwdZ = Math.cos(facing);
+  const originX = ford.x - 70 * fwdX;
+  const originZ = ford.z - 70 * fwdZ;
+  const along = (x - originX) * fwdX + (z - originZ) * fwdZ;
+  const lat = (x - originX) * Math.cos(facing) + (z - originZ) * -Math.sin(facing);
+  return along >= -8 && along <= 70 + ford.radius && Math.abs(lat) <= 22;
 }
 
 export function isDeepWater(x: number, z: number): boolean {

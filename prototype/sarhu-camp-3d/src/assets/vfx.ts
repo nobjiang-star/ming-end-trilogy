@@ -18,13 +18,17 @@ import {
   sampleTerrainHeight,
   sampleTerrainNormal,
   type BattleEvent,
-  type OrderState,
   type ScenarioId,
   type SimulationState,
   type SquadSnapshot,
   type Vec2,
 } from '../shared/contracts';
 import { getFortificationsForScenario } from '../shared/fortifications';
+import { CAMPAIGN_CAMPFIRE_SPOTS } from '../shared/campaignCampDressing';
+import {
+  SOUTH_SHORE_OMEN_ORIGIN,
+  type CampaignStoryOmens,
+} from '../shared/campaignStoryOmens';
 import {
   MING_ARCHER_TUNING,
   VFX_ARCHER_TUNING,
@@ -177,7 +181,6 @@ interface PooledCannonball {
 const MAX_SQUAD_BANNERS = 128;
 
 const RING_SEGMENTS = 28;
-const FRONT_ARC_STEPS = 16;
 const CMD_STEPS = 14;
 
 function clamp(v: number, min: number, max: number): number {
@@ -185,8 +188,8 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function buildSwallowtailFlagGeometry(
-  width = 1.02,
-  height = 0.54,
+  width = 1.55,
+  height = 0.82,
   cols = 10,
   rows = 4,
 ): THREE.BufferGeometry {
@@ -561,19 +564,6 @@ function createSlashPool(capacity: number): SlashPool {
   };
 }
 
-function orderStateColor(order: OrderState, isMing: boolean): number {
-  switch (order) {
-    case 'STEADY':
-      return isMing ? 0xc29f6d : 0x5c7d9e;
-    case 'SHAKEN':
-      return 0xd6a64c;
-    case 'WAVERING':
-      return 0xd97336;
-    case 'ROUTED':
-      return 0xd44638;
-  }
-}
-
 export class BattleVfxManager {
   private readonly scene: THREE.Scene;
   private readonly textures: AssetTextureSet;
@@ -658,10 +648,17 @@ export class BattleVfxManager {
     uWind: { value: 0.7 },
   };
 
-  // 右键拖拽拉阵地面预览（含不可通行区红色截断尾段）
+  // 右键拖拽拉阵地面预览（淡金方阵足迹框 #E8D5A3 线宽 0.14 透明度 0.40）
   private readonly previewGroup = new THREE.Group();
   private readonly previewLine: THREE.Line;
   private readonly previewFootprintLine: THREE.Line;
+  private readonly previewFootprintRibbon: THREE.Mesh;
+  private readonly previewFootprintRibbonPositions = new Float32Array(256 * 3);
+  private readonly previewFootprintRibbonPosAttr: THREE.BufferAttribute;
+  private readonly hoverFootprintRibbon: THREE.Mesh;
+  private readonly hoverFootprintRibbonPositions = new Float32Array(1536 * 3);
+  private readonly hoverFootprintRibbonPosAttr: THREE.BufferAttribute;
+  private hoverFootprintVertCount = 0;
   private readonly previewBlockedLine: THREE.Line;
   private readonly previewBlockedCross: THREE.LineSegments;
   private readonly previewArrows: THREE.Line[] = [];
@@ -670,6 +667,11 @@ export class BattleVfxManager {
   private clock = 0;
   private campfireTimer = 0;
   private campfireCursor = 0;
+  private omenDustTimer = 0;
+  private omenVolleyTimer = 0;
+  private omenFlagsPlaced = false;
+  private readonly omenPoleInst: THREE.InstancedMesh;
+  private readonly omenFlagInst: THREE.InstancedMesh;
 
   // 零分配临时演算对象
   private readonly lookScratch = new THREE.Vector3();
@@ -823,9 +825,9 @@ export class BattleVfxManager {
       });
     }
 
-    // 2.6 佛郎机炮弹/霰弹池（仅飞行期绘制，0 空闲 DC）
+    // 2.6 佛郎机炮弹/霰弹池（暗红灼热铁弹微弱烟尾，严禁现代高亮曳光）
     this.cannonballGeo = new THREE.SphereGeometry(0.18, 8, 6);
-    this.cannonballMat = new THREE.MeshBasicMaterial({ color: 0xffb85c });
+    this.cannonballMat = new THREE.MeshBasicMaterial({ color: 0x8c2a18 });
     this.cannonballMesh = new THREE.InstancedMesh(
       this.cannonballGeo,
       this.cannonballMat,
@@ -952,8 +954,9 @@ export class BattleVfxManager {
     this.overlayLineMat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.4,
       depthWrite: false,
+      blending: THREE.NormalBlending,
     });
     this.overlayLines = new THREE.LineSegments(this.overlayLineGeo, this.overlayLineMat);
     this.overlayLines.name = 'vfx_squad_overlays_batched';
@@ -962,12 +965,51 @@ export class BattleVfxManager {
     this.overlayLines.userData.excludeFromAO = true;
     this.root.add(this.overlayLines);
 
-    this.bannerPoleGeo = new THREE.CylinderGeometry(0.028, 0.036, 2.85, 6);
-    this.bannerPoleGeo.translate(0, 1.425, 0);
+    // 淡金方阵足迹框（#E8D5A3、线宽 0.14m、透明度 0.40、NormalBlending，仅悬停或拖阵预览显示）
+    const footprintRibbonMat = new THREE.MeshBasicMaterial({
+      color: 0xe8d5a3,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+    });
+    const hoverRibbonGeo = new THREE.BufferGeometry();
+    this.hoverFootprintRibbonPosAttr = new THREE.BufferAttribute(
+      this.hoverFootprintRibbonPositions,
+      3,
+    );
+    this.hoverFootprintRibbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+    hoverRibbonGeo.setAttribute('position', this.hoverFootprintRibbonPosAttr);
+    hoverRibbonGeo.setDrawRange(0, 0);
+    this.hoverFootprintRibbon = new THREE.Mesh(hoverRibbonGeo, footprintRibbonMat);
+    this.hoverFootprintRibbon.name = 'vfx_hover_footprint_box';
+    this.hoverFootprintRibbon.frustumCulled = false;
+    this.hoverFootprintRibbon.renderOrder = 6;
+    this.hoverFootprintRibbon.userData.excludeFromAO = true;
+    this.root.add(this.hoverFootprintRibbon);
+
+    const previewRibbonGeo = new THREE.BufferGeometry();
+    this.previewFootprintRibbonPosAttr = new THREE.BufferAttribute(
+      this.previewFootprintRibbonPositions,
+      3,
+    );
+    this.previewFootprintRibbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+    previewRibbonGeo.setAttribute('position', this.previewFootprintRibbonPosAttr);
+    previewRibbonGeo.setDrawRange(0, 0);
+    this.previewFootprintRibbon = new THREE.Mesh(previewRibbonGeo, footprintRibbonMat);
+    this.previewFootprintRibbon.name = 'vfx_preview_footprint_box';
+    this.previewFootprintRibbon.frustumCulled = false;
+    this.previewFootprintRibbon.renderOrder = 7;
+    this.previewFootprintRibbon.userData.excludeFromAO = true;
+    this.previewGroup.add(this.previewFootprintRibbon);
+
+    this.bannerPoleGeo = new THREE.CylinderGeometry(0.028, 0.036, 3.55, 6);
+    this.bannerPoleGeo.translate(0, 1.775, 0);
     this.bannerTipGeo = new THREE.ConeGeometry(0.032, 0.12, 6);
-    this.bannerTipGeo.translate(0, 2.9, 0);
-    this.bannerFlagGeo = buildSwallowtailFlagGeometry(1.02, 0.54, 10, 4);
-    this.bannerFlagGeo.translate(0.025, 2.52, 0);
+    this.bannerTipGeo.translate(0, 3.62, 0);
+    this.bannerFlagGeo = buildSwallowtailFlagGeometry(1.55, 0.82, 10, 4);
+    this.bannerFlagGeo.translate(0.025, 3.1, 0);
     this.bannerFlagPhaseAttr = new THREE.InstancedBufferAttribute(
       new Float32Array(MAX_SQUAD_BANNERS),
       1,
@@ -1009,9 +1051,9 @@ uniform float uWind;`,
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-float fx = clamp((transformed.x - 0.025) / 1.02, 0.0, 1.0);
+float fx = clamp((transformed.x - 0.025) / 1.55, 0.0, 1.0);
 float wave = sin(fx * 6.5 - uTime * (4.8 + uWind * 3.2) + aFlagPhase) * (0.09 + uWind * 0.06) * fx
-           + sin(fx * 12.0 - uTime * 8.4 + (transformed.y - 2.52) * 5.0 + aFlagPhase) * 0.03 * fx;
+           + sin(fx * 12.0 - uTime * 8.4 + (transformed.y - 3.10) * 5.0 + aFlagPhase) * 0.03 * fx;
 transformed.z += wave;
 transformed.y -= fx * fx * 0.055;`,
         );
@@ -1063,14 +1105,39 @@ transformed.y -= fx * fx * 0.055;`,
 
     this.root.add(this.bannerPoleInst, this.bannerTipInst, this.bannerFlagInst);
 
-    // 6. 右键拖拽拉阵地面预览
+    const omenFlagGeo = this.bannerFlagGeo.clone();
+    omenFlagGeo.deleteAttribute('aFlagPhase');
+    omenFlagGeo.setAttribute(
+      'aFlagPhase',
+      new THREE.InstancedBufferAttribute(new Float32Array([0.4, 1.3, 2.2, 3.5]), 1),
+    );
+    this.omenPoleInst = new THREE.InstancedMesh(this.bannerPoleGeo, this.bannerPoleMat, 4);
+    this.omenPoleInst.name = 'vfx_south_shore_omen_poles';
+    this.omenPoleInst.frustumCulled = true;
+    this.omenPoleInst.userData.excludeFromAO = true;
+    this.omenPoleInst.count = 0;
+    this.omenPoleInst.visible = false;
+    this.omenFlagInst = new THREE.InstancedMesh(omenFlagGeo, this.bannerFlagMat, 4);
+    this.omenFlagInst.name = 'vfx_south_shore_omen_flags';
+    this.omenFlagInst.frustumCulled = true;
+    this.omenFlagInst.userData.excludeFromAO = true;
+    this.omenFlagInst.setColorAt(0, this.tmpCol);
+    if (this.omenFlagInst.instanceColor) {
+      this.omenFlagInst.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.omenFlagInst.count = 0;
+    this.omenFlagInst.visible = false;
+    this.root.add(this.omenPoleInst, this.omenFlagInst);
+
+    // 6. 右键拖拽拉阵地面预览（淡金方阵足迹框 #E8D5A3 透明度 0.40，禁 Additive/Bloom）
     const previewGeo = new THREE.BufferGeometry();
     previewGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 3), 3));
     const previewMat = new THREE.LineBasicMaterial({
-      color: 0xe6be5c,
+      color: 0xe8d5a3,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.4,
       depthWrite: false,
+      blending: THREE.NormalBlending,
     });
     this.previewLine = new THREE.Line(previewGeo, previewMat);
     this.previewLine.renderOrder = 8;
@@ -1079,10 +1146,11 @@ transformed.y -= fx * fx * 0.055;`,
     const footprintGeo = new THREE.BufferGeometry();
     footprintGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(5 * 3), 3));
     const footprintMat = new THREE.LineBasicMaterial({
-      color: 0xe6be5c,
+      color: 0xe8d5a3,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.4,
       depthWrite: false,
+      blending: THREE.NormalBlending,
     });
     this.previewFootprintLine = new THREE.Line(footprintGeo, footprintMat);
     this.previewFootprintLine.renderOrder = 7;
@@ -1240,20 +1308,23 @@ transformed.y -= fx * fx * 0.055;`,
         color: 0xff9b38,
       });
 
-      for (let s = 0; s < 3; s++) {
+      const smokePuffs = isCanister ? 4 : 3;
+      const lateralSpread = isCanister ? 2.4 : 0.9;
+      for (let s = 0; s < smokePuffs; s++) {
+        const latJitter = (Math.random() - 0.5) * lateralSpread;
         this.spawnNormalParticle({
           kind: 'smoke',
-          x: mx + dirX * (0.4 + s * 0.65),
+          x: mx + dirX * (0.4 + s * 0.65) + perpX * latJitter * 0.35,
           y: my + 0.15 + s * 0.22,
-          z: mz + dirZ * (0.4 + s * 0.65),
-          vx: dirX * (2.6 - s * 0.4) + (Math.random() - 0.5) * 0.9,
+          z: mz + dirZ * (0.4 + s * 0.65) + perpZ * latJitter * 0.35,
+          vx: dirX * (isCanister ? 3.4 - s * 0.35 : 2.6 - s * 0.4) + perpX * latJitter,
           vy: 0.75 + Math.random() * 0.55,
-          vz: dirZ * (2.6 - s * 0.4) + (Math.random() - 0.5) * 0.9,
+          vz: dirZ * (isCanister ? 3.4 - s * 0.35 : 2.6 - s * 0.4) + perpZ * latJitter,
           life: 4.5 + Math.random() * 2.0,
-          startScale: 1.15,
-          endScale: 4.8 + Math.random() * 1.4,
-          peakOpacity: 0.64,
-          color: s === 0 ? 0xf2ede4 : 0xc7c2ba,
+          startScale: isCanister ? 1.35 : 1.15,
+          endScale: (isCanister ? 5.6 : 4.8) + Math.random() * 1.4,
+          peakOpacity: isCanister ? 0.68 : 0.64,
+          color: s <= 1 ? 0xf2ede4 : 0xc7c2ba,
         });
       }
 
@@ -1600,13 +1671,20 @@ transformed.y -= fx * fx * 0.055;`,
           color: 0xd8e8f8,
           style: 0,
         });
-      } else if (ev.unitType === 'ming_spearman' || ev.unitType === 'ming_cavalry') {
+      } else if (
+        ev.unitType === 'ming_spearman' ||
+        ev.unitType === 'ming_cavalry' ||
+        ev.unitType === 'ming_liaodong_cavalry'
+      ) {
         this.spawnSlashArc({
           x: ev.x,
           y: hitY + 0.08,
           z: ev.z,
           yaw,
-          scale: ev.unitType === 'ming_cavalry' ? 1.65 : 1.45,
+          scale:
+            ev.unitType === 'ming_cavalry' || ev.unitType === 'ming_liaodong_cavalry'
+              ? 1.65
+              : 1.45,
           pitch: 0.08,
           roll: 0.1 * flip,
           life: 0.095,
@@ -1739,6 +1817,9 @@ transformed.y -= fx * fx * 0.055;`,
     this.previewGroup.visible = false;
     this.overlayLineVertCount = 0;
     this.overlayLineGeo.setDrawRange(0, 0);
+    this.hoverFootprintVertCount = 0;
+    this.hoverFootprintRibbon.geometry.setDrawRange(0, 0);
+    this.previewFootprintRibbon.geometry.setDrawRange(0, 0);
     this.bannerPoleInst.count = 0;
     this.bannerTipInst.count = 0;
     this.bannerFlagInst.count = 0;
@@ -1753,7 +1834,10 @@ transformed.y -= fx * fx * 0.055;`,
       else if (ev.type === 'melee_clash') this.spawnMeleeClash(ev, camPos);
       else if (ev.type === 'cavalry_charge') this.spawnCavalryChargeDust(ev);
       else if (ev.type === 'soldier_down') {
-        const isCav = ev.unitType === 'ming_cavalry' || ev.unitType === 'laterjin_cavalry';
+        const isCav =
+          ev.unitType === 'ming_cavalry' ||
+          ev.unitType === 'ming_liaodong_cavalry' ||
+          ev.unitType === 'laterjin_cavalry';
         this.spawnSnowStain(ev.x, ev.z, isCav);
       }
     }
@@ -1798,21 +1882,42 @@ transformed.y -= fx * fx * 0.055;`,
     const rightZ = -Math.sin(facing);
 
     if (rankDepthMeters > 1.2 && validSpan >= 1.5) {
-      this.previewFootprintLine.visible = true;
-      const fp = this.previewFootprintLine.geometry.attributes.position as THREE.BufferAttribute;
+      this.previewFootprintLine.visible = false;
+      this.previewFootprintRibbon.visible = true;
       const d = rankDepthMeters;
-      const sx2 = start.x - fwdX * d;
-      const sz2 = start.z - fwdZ * d;
-      const ex2 = end.x - fwdX * d;
-      const ez2 = end.z - fwdZ * d;
-      fp.setXYZ(0, start.x, sampleTerrainHeight(start.x, start.z) + 0.3, start.z);
-      fp.setXYZ(1, sx2, sampleTerrainHeight(sx2, sz2) + 0.3, sz2);
-      fp.setXYZ(2, ex2, sampleTerrainHeight(ex2, ez2) + 0.3, ez2);
-      fp.setXYZ(3, end.x, sampleTerrainHeight(end.x, end.z) + 0.3, end.z);
-      fp.setXYZ(4, start.x, sampleTerrainHeight(start.x, start.z) + 0.3, start.z);
-      fp.needsUpdate = true;
+      const pad = 0.45; // 外扩 ≤ 0.6m
+      const lineDirX = (end.x - start.x) / Math.max(1e-4, validSpan);
+      const lineDirZ = (end.z - start.z) / Math.max(1e-4, validSpan);
+      const p0x = start.x - lineDirX * pad + fwdX * pad;
+      const p0z = start.z - lineDirZ * pad + fwdZ * pad;
+      const p1x = end.x + lineDirX * pad + fwdX * pad;
+      const p1z = end.z + lineDirZ * pad + fwdZ * pad;
+      const p2x = end.x + lineDirX * pad - fwdX * (d + pad);
+      const p2z = end.z + lineDirZ * pad - fwdZ * (d + pad);
+      const p3x = start.x - lineDirX * pad - fwdX * (d + pad);
+      const p3z = start.z - lineDirZ * pad - fwdZ * (d + pad);
+      let vCount = 0;
+      vCount = this.writeRibbonRect(
+        this.previewFootprintRibbonPositions,
+        vCount,
+        p0x,
+        p0z,
+        p1x,
+        p1z,
+        p2x,
+        p2z,
+        p3x,
+        p3z,
+        0.14,
+        0.24,
+        -Infinity,
+      );
+      this.previewFootprintRibbonPosAttr.needsUpdate = true;
+      this.previewFootprintRibbon.geometry.setDrawRange(0, vCount);
     } else {
       this.previewFootprintLine.visible = false;
+      this.previewFootprintRibbon.visible = false;
+      this.previewFootprintRibbon.geometry.setDrawRange(0, 0);
     }
 
     if (blockedTail && blockedSpan >= 0.8) {
@@ -1927,12 +2032,83 @@ transformed.y -= fx * fx * 0.055;`,
     }
   }
 
+  private writeRibbonEdge(
+    out: Float32Array,
+    vertCount: number,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    width: number,
+    yLift: number,
+    minY: number,
+    steps = 4,
+  ): number {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) return vertCount;
+    const halfW = width * 0.5;
+    const px = (-dz / len) * halfW;
+    const pz = (dx / len) * halfW;
+    const maxVerts = Math.floor(out.length / 3);
+    let v = vertCount;
+    for (let i = 0; i < steps; i++) {
+      if (v + 6 > maxVerts) break;
+      const t0 = i / steps;
+      const t1 = (i + 1) / steps;
+      const x0 = ax + dx * t0;
+      const z0 = az + dz * t0;
+      const x1 = ax + dx * t1;
+      const z1 = az + dz * t1;
+      const y0 = Math.max(sampleTerrainHeight(x0, z0) + yLift, minY + yLift);
+      const y1 = Math.max(sampleTerrainHeight(x1, z1) + yLift, minY + yLift);
+      const b = v * 3;
+      out[b] = x0 - px; out[b + 1] = y0; out[b + 2] = z0 - pz;
+      out[b + 3] = x0 + px; out[b + 4] = y0; out[b + 5] = z0 + pz;
+      out[b + 6] = x1 + px; out[b + 7] = y1; out[b + 8] = z1 + pz;
+      out[b + 9] = x0 - px; out[b + 10] = y0; out[b + 11] = z0 - pz;
+      out[b + 12] = x1 + px; out[b + 13] = y1; out[b + 14] = z1 + pz;
+      out[b + 15] = x1 - px; out[b + 16] = y1; out[b + 17] = z1 - pz;
+      v += 6;
+    }
+    return v;
+  }
+
+  private writeRibbonRect(
+    out: Float32Array,
+    vertCount: number,
+    p0x: number,
+    p0z: number,
+    p1x: number,
+    p1z: number,
+    p2x: number,
+    p2z: number,
+    p3x: number,
+    p3z: number,
+    width: number,
+    yLift: number,
+    minY: number,
+  ): number {
+    let v = vertCount;
+    v = this.writeRibbonEdge(out, v, p0x, p0z, p1x, p1z, width, yLift, minY, 4);
+    v = this.writeRibbonEdge(out, v, p1x, p1z, p2x, p2z, width, yLift, minY, 4);
+    v = this.writeRibbonEdge(out, v, p2x, p2z, p3x, p3z, width, yLift, minY, 4);
+    v = this.writeRibbonEdge(out, v, p3x, p3z, p0x, p0z, width, yLift, minY, 4);
+    return v;
+  }
+
   private updateSquadOverlays(squads: SquadSnapshot[], scenario: ScenarioId = 'sarhu'): void {
     this.overlayLineVertCount = 0;
+    this.hoverFootprintVertCount = 0;
     let bannerWrite = 0;
     const flagPhaseArr = this.bannerFlagPhaseAttr.array as Float32Array;
     const col = this.tmpCol;
     const forts = getFortificationsForScenario(scenario);
+    const hoveredSq = this.hoveredSquadId
+      ? squads.find((s) => s.id === this.hoveredSquadId && !s.evacuated && s.aliveCount > 0)
+      : undefined;
+    const hoveredCompanyId = hoveredSq?.companyId ?? null;
 
     for (let sIdx = 0; sIdx < squads.length; sIdx++) {
       const sq = squads[sIdx];
@@ -1941,103 +2117,56 @@ transformed.y -= fx * fx * 0.055;`,
       const isMing = sq.faction === 'ming';
       const onRampart = (sq.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0;
       const ringMinY = onRampart ? sq.centerY : -Infinity;
-      const spreadBoost = 1 + (1 - sq.cohesion) * 0.35;
-      const cavMult = sq.isCavalry ? 1.4 : 1.0;
-      const baseRx = Math.max(4.6, Math.sqrt(sq.aliveCount) * 1.15 * cavMult) * spreadBoost;
-      const baseRz = Math.max(3.2, Math.sqrt(sq.aliveCount) * 0.72 * cavMult) * spreadBoost;
 
-      // 1. 秩序外环（颜色明度替代原单线透明度）
-      col.setHex(orderStateColor(sq.orderState, isMing));
-      const orderTone =
-        sq.orderState === 'ROUTED'
-          ? 0.75 + Math.abs(Math.sin(this.clock * 7.0)) * 0.45
-          : sq.orderState === 'WAVERING'
-            ? 0.65 + Math.sin(this.clock * 4.0) * 0.2
-            : isMing
-              ? 0.68
-              : 0.52;
-      this.pushOverlayRing(
-        sq.centerX,
-        sq.centerZ,
-        baseRx + 0.4,
-        baseRz + 0.4,
-        sq.facing,
-        0.18,
-        col.r * orderTone,
-        col.g * orderTone,
-        col.b * orderTone,
-        RING_SEGMENTS,
-        ringMinY,
-      );
-
-      // 2. 选中内环
-      const isSelectedMing = isMing && sq.isVanguardPlayer && sq.selected;
-      if (isSelectedMing) {
-        col.setHex(0xfaf7ef);
-        this.pushOverlayRing(
-          sq.centerX,
-          sq.centerZ,
-          baseRx + 0.12,
-          baseRz + 0.12,
-          sq.facing,
-          0.24,
-          col.r,
-          col.g,
-          col.b,
-          RING_SEGMENTS,
+      // 取消常驻黄/蓝椭圆与选中椭圆；仅 hoveredSquadId（含同队子队）显示贴地淡金方阵足迹框
+      // （#E8D5A3，线宽 0.14m，透明度 0.40，外扩 ≤0.6m，禁 Additive/Bloom/大椭圆）。
+      const isHoveredTarget =
+        this.hoveredSquadId !== null &&
+        (sq.id === this.hoveredSquadId ||
+          (hoveredCompanyId !== null && sq.companyId === hoveredCompanyId));
+      if (isHoveredTarget) {
+        const cols =
+          sq.customCols && sq.customCols > 0
+            ? sq.customCols
+            : sq.aliveCount > 35
+              ? Math.max(10, Math.min(22, Math.round(Math.sqrt(sq.aliveCount * 3.2))))
+              : Math.min(9, sq.aliveCount);
+        const rows = Math.max(1, Math.ceil(sq.aliveCount / Math.max(1, cols)));
+        const colStep = sq.isCavalry ? 2.1 : 1.32;
+        const rowStep = sq.isCavalry ? 2.5 : 1.34;
+        const pad = 0.48; // 外扩 ≤ 0.6m
+        const halfW = Math.max(2.0, ((cols - 1) * colStep) * 0.5) + pad;
+        const halfD = Math.max(1.6, ((rows - 1) * rowStep) * 0.5) + pad;
+        const fwdX = Math.sin(sq.facing);
+        const fwdZ = Math.cos(sq.facing);
+        const rightX = Math.cos(sq.facing);
+        const rightZ = -Math.sin(sq.facing);
+        const p0x = sq.centerX - rightX * halfW + fwdX * halfD;
+        const p0z = sq.centerZ - rightZ * halfW + fwdZ * halfD;
+        const p1x = sq.centerX + rightX * halfW + fwdX * halfD;
+        const p1z = sq.centerZ + rightZ * halfW + fwdZ * halfD;
+        const p2x = sq.centerX + rightX * halfW - fwdX * halfD;
+        const p2z = sq.centerZ + rightZ * halfW - fwdZ * halfD;
+        const p3x = sq.centerX - rightX * halfW - fwdX * halfD;
+        const p3z = sq.centerZ - rightZ * halfW - fwdZ * halfD;
+        this.hoverFootprintVertCount = this.writeRibbonRect(
+          this.hoverFootprintRibbonPositions,
+          this.hoverFootprintVertCount,
+          p0x,
+          p0z,
+          p1x,
+          p1z,
+          p2x,
+          p2z,
+          p3x,
+          p3z,
+          0.14,
+          0.22,
           ringMinY,
         );
       }
 
-      // 3. 悬停高亮环
-      if (this.hoveredSquadId === sq.id) {
-        col.setHex(isMing ? 0xf6cf68 : 0xe85846);
-        this.pushOverlayRing(
-          sq.centerX,
-          sq.centerZ,
-          baseRx + 0.85,
-          baseRz + 0.85,
-          sq.facing,
-          0.28,
-          col.r,
-          col.g,
-          col.b,
-          RING_SEGMENTS,
-          ringMinY,
-        );
-      }
-
-      // 4. 阵面朝向弧
-      if (isSelectedMing && sq.orderState !== 'ROUTED') {
-        const isCircle = sq.formationShape === 'special' && !sq.isCavalry;
-        const spanHalf = isCircle ? Math.PI : Math.PI * 0.34;
-        col.setHex(
-          sq.command === 'CHARGE' || sq.command === 'ATTACK'
-            ? 0xe85a48
-            : sq.command === 'HOLD_FORMATION' || isCircle
-              ? 0x7ae394
-              : 0xf4cf6b,
-        );
-        const arcR = Math.max(baseRx, baseRz) + 1.15;
-        let prevX = 0;
-        let prevY = 0;
-        let prevZ = 0;
-        for (let i = 0; i <= FRONT_ARC_STEPS; i++) {
-          const t = -spanHalf + (i / FRONT_ARC_STEPS) * spanHalf * 2;
-          const ang = sq.facing + t;
-          const wx = sq.centerX + Math.sin(ang) * arcR;
-          const wz = sq.centerZ + Math.cos(ang) * arcR;
-          const wy = Math.max(sampleTerrainHeight(wx, wz) + 0.28, ringMinY + 0.28);
-          if (i > 0) {
-            this.pushOverlaySegment(prevX, prevY, prevZ, wx, wy, wz, col.r, col.g, col.b);
-          }
-          prevX = wx;
-          prevY = wy;
-          prevZ = wz;
-        }
-      }
-
-      // 5. 鸟铳 / 步弓射程环与孤立预警脉冲环
+      // 5. 功能射程环（保持克制，不恢复常驻敌我色椭圆）
       if (isMing && sq.selected) {
         const fortKind =
           onRampart && sq.garrisonFortId
@@ -2048,7 +2177,7 @@ transformed.y -= fx * fx * 0.055;`,
         if (sq.unitType === 'ming_matchlock') {
           const rangeR =
             (isOnJilinCliff(sq.centerX, sq.centerZ) ? 52.8 : 44.0) * rampartRangeMul;
-          col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe6ad52);
+          col.setHex(sq.losState === 'OBSTRUCTED' ? 0xd96836 : 0xe8d5a3);
           this.pushOverlayRing(
             sq.centerX,
             sq.centerZ,
@@ -2056,16 +2185,16 @@ transformed.y -= fx * fx * 0.055;`,
             rangeR,
             0,
             0.2,
-            col.r * 0.65,
-            col.g * 0.65,
-            col.b * 0.65,
+            col.r * 0.72,
+            col.g * 0.72,
+            col.b * 0.72,
           );
         } else if (sq.unitType === 'ming_archer') {
           const rangeR =
             MING_ARCHER_TUNING.RANGED_RANGE_M *
             (isOnJilinCliff(sq.centerX, sq.centerZ) ? 1.2 : 1.0) *
             rampartRangeMul;
-          col.setHex(0x88c990);
+          col.setHex(0xe8d5a3);
           this.pushOverlayRing(
             sq.centerX,
             sq.centerZ,
@@ -2073,16 +2202,16 @@ transformed.y -= fx * fx * 0.055;`,
             rangeR,
             0,
             0.22,
-            col.r * 0.65,
-            col.g * 0.65,
-            col.b * 0.65,
+            col.r * 0.72,
+            col.g * 0.72,
+            col.b * 0.72,
           );
         } else if (sq.unitType === 'ming_wagon_artillery') {
           const isCanister = sq.fireMode === 'SALVO_FIRE';
           const rangeR = isCanister
             ? WAGON_ARTILLERY_TUNING.CANISTER_RANGE_M
             : WAGON_ARTILLERY_TUNING.IRON_RANGE_M;
-          col.setHex(isCanister ? 0xe58a42 : 0xeb6c3c);
+          col.setHex(isCanister ? 0xe58a42 : 0xe8d5a3);
           this.pushOverlayRing(
             sq.centerX,
             sq.centerZ,
@@ -2090,13 +2219,13 @@ transformed.y -= fx * fx * 0.055;`,
             rangeR,
             0,
             0.24,
-            col.r * 0.72,
-            col.g * 0.72,
-            col.b * 0.72,
+            col.r * 0.75,
+            col.g * 0.75,
+            col.b * 0.75,
           );
           // 驻定车营 11.5m 重车掩体庇护光环
           if ((sq.tacticalFlags & TACTICAL_FLAG.WAGON_COVER) !== 0) {
-            col.setHex(0x6fd492);
+            col.setHex(0xe8d5a3);
             this.pushOverlayRing(
               sq.centerX,
               sq.centerZ,
@@ -2109,28 +2238,6 @@ transformed.y -= fx * fx * 0.055;`,
               col.b * 0.75,
             );
           }
-        }
-        if (
-          (sq.unitType === 'ming_matchlock' ||
-            sq.unitType === 'ming_archer' ||
-            sq.unitType === 'ming_wagon_artillery') &&
-          (sq.tacticalFlags & TACTICAL_FLAG.EXPOSED_ALERT) !== 0
-        ) {
-          const pulse = 0.6 + 0.4 * Math.sin(this.clock * 6.5);
-          col.setHex(0xe04234);
-          this.pushOverlayRing(
-            sq.centerX,
-            sq.centerZ,
-            baseRx + 2.4 + pulse * 0.6,
-            baseRz + 2.4 + pulse * 0.6,
-            sq.facing,
-            0.34,
-            col.r * pulse,
-            col.g * pulse,
-            col.b * pulse,
-            RING_SEGMENTS,
-            ringMinY,
-          );
         }
       }
 
@@ -2262,6 +2369,14 @@ transformed.y -= fx * fx * 0.055;`,
       this.overlayLineColAttr.needsUpdate = true;
     }
 
+    this.hoverFootprintRibbon.geometry.setDrawRange(0, this.hoverFootprintVertCount);
+    this.hoverFootprintRibbon.visible = this.hoverFootprintVertCount > 0;
+    if (this.hoverFootprintVertCount > 0) {
+      this.hoverFootprintRibbonPosAttr.clearUpdateRanges();
+      this.hoverFootprintRibbonPosAttr.addUpdateRange(0, this.hoverFootprintVertCount * 3);
+      this.hoverFootprintRibbonPosAttr.needsUpdate = true;
+    }
+
     this.bannerPoleInst.count = bannerWrite;
     this.bannerTipInst.count = bannerWrite;
     this.bannerFlagInst.count = bannerWrite;
@@ -2293,40 +2408,50 @@ transformed.y -= fx * fx * 0.055;`,
     dt: number,
     state: Omit<SimulationState, 'soldiers'>,
     camPos?: THREE.Vector3,
+    storyOmens?: CampaignStoryOmens,
   ): void {
     const safeDt = Math.max(0.001, Math.min(dt, 0.1));
     this.clock += safeDt;
     this.flagShaderUniforms.uTime.value = this.clock;
-    this.flagShaderUniforms.uWind.value = 0.65 + state.windSandIntensity * 1.1;
+    const visualSand = Math.max(state.windSandIntensity, storyOmens?.afternoonSand ? 0.62 : 0);
+    this.flagShaderUniforms.uWind.value = 0.65 + visualSand * 1.1;
 
-    // 校场环境烟，只在演武地图生成。
-    if (state.scenario === 'training' && !state.paused) {
+    // 校场火盆青烟仅在演武生成；战役两寨篝火走同一套普通粒子池，不用荧光红/青 bloom。
+    if ((state.scenario === 'training' || state.scenario === 'sarhu') && !state.paused) {
       this.campfireTimer += safeDt;
       if (this.campfireTimer >= 0.45) {
         this.campfireTimer = 0;
-        const spots = [
-          { x: TRAINING_WORLD.enemyCampCenter.x - 21, z: TRAINING_WORLD.enemyCampCenter.z - 8 },
-          { x: TRAINING_WORLD.enemyCampCenter.x + 7, z: TRAINING_WORLD.enemyCampCenter.z + 7 },
-          { x: TRAINING_WORLD.mingBaseCenter.x + 5, z: TRAINING_WORLD.mingBaseCenter.z - 7 },
+        const { x: campX, z: campZ } = TRAINING_WORLD.enemyCampCenter;
+        const { x: baseX, z: baseZ } = TRAINING_WORLD.mingBaseCenter;
+        const spots = state.scenario === 'sarhu'
+          ? CAMPAIGN_CAMPFIRE_SPOTS
+          : [
+          { x: baseX + 7.0, z: baseZ - 3.4 },
+          { x: baseX + 7.0, z: baseZ + 3.4 },
+          { x: baseX - 1.6, z: baseZ - 13.8 },
+          { x: campX - 0.8, z: campZ - 22.2 },
+          { x: campX - 0.8, z: campZ + 22.2 },
         ];
         const sp = spots[this.campfireCursor++ % spots.length];
-        const darkBurn = state.nightTorchIntensity > 0.3 ? 0x4b433a : 0xb2b6bc;
+        const darkBurn = state.nightTorchIntensity > 0.3 ? 0x4b433a : 0x9aa4b2;
         this.spawnNormalParticle({
           kind: 'smoke',
-          x: sp.x + (Math.random() - 0.5) * 1.2,
-          y: sampleTerrainHeight(sp.x, sp.z) + 0.65,
-          z: sp.z + (Math.random() - 0.5) * 1.2,
+          x: sp.x + (Math.random() - 0.5) * 0.6,
+          y: sampleTerrainHeight(sp.x, sp.z) + 1.05,
+          z: sp.z + (Math.random() - 0.5) * 0.6,
           vx: 0.7 + (Math.random() - 0.5) * 0.4,
           vy: 1.05 + Math.random() * 0.4,
           vz: 0.5 + (Math.random() - 0.5) * 0.4,
           life: 5.5,
-          startScale: 0.75,
-          endScale: 3.4,
-          peakOpacity: 0.34,
+          startScale: 0.65,
+          endScale: 3.1,
+          peakOpacity: 0.26,
           color: darkBurn,
         });
       }
     }
+
+    this.tickSouthShoreOmenVisuals(safeDt, storyOmens, state.paused);
 
     // 1. 普通粒子合批池（硝烟 + 尘土 + 飘雪/黄沙）
     const normPS = this.normalPool.posScaleAttr.array as Float32Array;
@@ -2345,8 +2470,8 @@ transformed.y -= fx * fx * 0.055;`,
 
       const t = p.age / p.life;
       if (p.kind === 'smoke') {
-        p.vx += (1.1 + state.windSandIntensity * 3.5 - p.vx) * safeDt * 0.7;
-        p.vz += (0.8 + state.windSandIntensity * 1.8 - p.vz) * safeDt * 0.7;
+        p.vx += (1.1 + visualSand * 3.5 - p.vx) * safeDt * 0.7;
+        p.vz += (0.8 + visualSand * 1.8 - p.vz) * safeDt * 0.7;
         p.vy *= 1 - safeDt * 0.35;
       } else {
         p.vx *= 1 - safeDt * 1.1;
@@ -2380,7 +2505,7 @@ transformed.y -= fx * fx * 0.055;`,
     }
 
     if (camPos) {
-      const sandWind = state.windSandIntensity;
+      const sandWind = visualSand;
       const windX = 1.6 + sandWind * 14.0;
       const windZ = 0.9 + sandWind * 6.5;
       for (let i = 0; i < this.flakes.length && normWrite < MAX_NORMAL_POOL; i++) {
@@ -2603,11 +2728,11 @@ transformed.y -= fx * fx * 0.055;`,
           vx: 0,
           vy: 0.25,
           vz: 0,
-          life: 0.75,
-          startScale: 0.28,
-          endScale: 0.95,
-          peakOpacity: 0.34,
-          color: 0xd8d3ca,
+          life: 0.7,
+          startScale: 0.22,
+          endScale: 0.72,
+          peakOpacity: 0.24,
+          color: 0xc4c8ce,
         });
       }
       this.tmpPos.copy(cb.pos);
@@ -2718,6 +2843,131 @@ transformed.y -= fx * fx * 0.055;`,
     this.updateSquadOverlays(state.squads, state.scenario);
   }
 
+
+  private ensureSouthShoreOmenFlags(): void {
+    if (this.omenFlagsPlaced) return;
+    this.omenFlagsPlaced = true;
+    const origin = SOUTH_SHORE_OMEN_ORIGIN;
+    const spots = [
+      { x: origin.x + 8, z: origin.z - 14, color: 0xe6dfd0, yaw: 0.4 },
+      { x: origin.x - 16, z: origin.z + 6, color: 0xd8d0c0, yaw: 0.9 },
+      { x: origin.x + 22, z: origin.z + 18, color: 0xd2a44a, yaw: 1.5 },
+      { x: origin.x - 6, z: origin.z + 28, color: 0xc49438, yaw: 2.1 },
+    ];
+    const scale = 1.85;
+    for (let i = 0; i < spots.length; i++) {
+      const s = spots[i];
+      const y = sampleTerrainHeight(s.x, s.z);
+      this.tmpPos.set(s.x, y + 0.2, s.z);
+      this.tmpYawQuat.setFromAxisAngle(this.tmpUp, s.yaw);
+      this.tmpScale.set(scale, scale, scale);
+      this.tmpMat.compose(this.tmpPos, this.tmpYawQuat, this.tmpScale);
+      this.omenPoleInst.setMatrixAt(i, this.tmpMat);
+      this.omenFlagInst.setMatrixAt(i, this.tmpMat);
+      this.tmpCol.setHex(s.color);
+      this.omenFlagInst.setColorAt(i, this.tmpCol);
+    }
+    this.omenPoleInst.instanceMatrix.needsUpdate = true;
+    this.omenFlagInst.instanceMatrix.needsUpdate = true;
+    if (this.omenFlagInst.instanceColor) this.omenFlagInst.instanceColor.needsUpdate = true;
+    this.omenPoleInst.count = spots.length;
+    this.omenFlagInst.count = spots.length;
+  }
+
+  /** 南岸远景尘头/旗影与死守结局大营火光被暗处弓矢覆盖；复用现有粒子与箭池，不新刷兵。 */
+  private tickSouthShoreOmenVisuals(
+    dt: number,
+    storyOmens: CampaignStoryOmens | undefined,
+    paused: boolean,
+  ): void {
+    const showFlags = !!storyOmens?.southShoreDust;
+    this.omenPoleInst.visible = showFlags;
+    this.omenFlagInst.visible = showFlags;
+    if (showFlags) this.ensureSouthShoreOmenFlags();
+    if (paused) return;
+
+    if (storyOmens?.southShoreDust) {
+      this.omenDustTimer += dt;
+      if (this.omenDustTimer >= 0.38) {
+        this.omenDustTimer = 0;
+        const o = SOUTH_SHORE_OMEN_ORIGIN;
+        const ox = o.x + (Math.random() - 0.5) * 36;
+        const oz = o.z + (Math.random() - 0.5) * 28;
+        this.spawnNormalParticle({
+          kind: 'dust',
+          x: ox,
+          y: sampleTerrainHeight(ox, oz) + 2.4,
+          z: oz,
+          vx: (Math.random() - 0.35) * 1.4,
+          vy: 2.8 + Math.random() * 1.6,
+          vz: (Math.random() - 0.2) * 1.2,
+          life: 7.5,
+          startScale: 2.4,
+          endScale: 9.5,
+          peakOpacity: 0.22,
+          color: 0x7a6a55,
+        });
+      }
+    } else if (storyOmens?.afternoonSand) {
+      this.omenDustTimer += dt;
+      if (this.omenDustTimer >= 0.7) {
+        this.omenDustTimer = 0;
+        const o = SOUTH_SHORE_OMEN_ORIGIN;
+        const ox = o.x + (Math.random() - 0.5) * 28;
+        const oz = o.z + (Math.random() - 0.5) * 22;
+        this.spawnNormalParticle({
+          kind: 'dust',
+          x: ox,
+          y: sampleTerrainHeight(ox, oz) + 1.6,
+          z: oz,
+          vx: 3.4 + Math.random() * 1.8,
+          vy: 0.6 + Math.random() * 0.5,
+          vz: 1.6 + Math.random() * 0.9,
+          life: 5.8,
+          startScale: 1.8,
+          endScale: 6.4,
+          peakOpacity: 0.2,
+          color: 0xb89a6a,
+        });
+      }
+    }
+
+    if (storyOmens?.holdEndingVolley) {
+      this.omenVolleyTimer += dt;
+      if (this.omenVolleyTimer >= 2.8) {
+        this.omenVolleyTimer = 0;
+        const o = SOUTH_SHORE_OMEN_ORIGIN;
+        const y = sampleTerrainHeight(o.x, o.z);
+        this.spawnNormalParticle({
+          kind: 'smoke',
+          x: o.x + (Math.random() - 0.5) * 10,
+          y: y + 2.2,
+          z: o.z + (Math.random() - 0.5) * 10,
+          vx: 0.5,
+          vy: 2.2,
+          vz: 0.35,
+          life: 6.2,
+          startScale: 1.8,
+          endScale: 7.2,
+          peakOpacity: 0.3,
+          color: 0x5a4336,
+        });
+        this.spawnArrowVolley({
+          type: 'arrow_volley',
+          x: o.x - 22,
+          y: y + 8,
+          z: o.z - 18,
+          targetX: o.x + 4,
+          targetY: y + 3,
+          targetZ: o.z + 4,
+          faction: 'laterjin',
+          count: 14,
+          squadId: 'omen-hold-ending',
+        });
+      }
+    }
+  }
+
   public dispose(): void {
     this.scene.remove(this.root);
 
@@ -2747,9 +2997,15 @@ transformed.y -= fx * fx * 0.055;`,
 
     this.overlayLineGeo.dispose();
     this.overlayLineMat.dispose();
+    this.hoverFootprintRibbon.geometry.dispose();
+    (this.hoverFootprintRibbon.material as THREE.Material).dispose();
+    this.previewFootprintRibbon.geometry.dispose();
     this.bannerPoleInst.dispose();
     this.bannerTipInst.dispose();
     this.bannerFlagInst.dispose();
+    this.omenPoleInst.dispose();
+    this.omenFlagInst.geometry.dispose();
+    this.omenFlagInst.dispose();
     this.bannerPoleGeo.dispose();
     this.bannerTipGeo.dispose();
     this.bannerFlagGeo.dispose();

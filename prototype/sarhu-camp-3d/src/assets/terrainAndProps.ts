@@ -22,9 +22,11 @@ import {
   getSouthSuziFordCenter,
   isInCampZone,
   isInForestZone,
+  isCampaignResidualIceSuppressed,
   isInRiverFord,
   isOnJilinCliff,
   isOnVanguardApproach,
+  SARHU_OPENING,
   sampleHunRiverCenterZ,
   sampleHunRiverHalfWidth,
   sampleRiverSignedDist,
@@ -37,9 +39,15 @@ import {
 } from '../shared/contracts';
 import { sarhuBaihuaCreekDist, sarhuTiebeiRidgeDist } from '../shared/sarhuTerrain';
 import { getAssetTextures, type AssetTextureSet } from './textures';
+import { injectValleyHeightFogShader, type SkyAtmosphereOverrides } from './atmosphereAndPost';
 
 import { createCampaignLandmarks, type CampaignPointVisualState } from './campaignLandmarks';
 import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
+import {
+  campaignWoodsHash,
+  isCampaignFringeWoods,
+  isCampaignMarchClearing,
+} from '../shared/campaignBattlefieldWoods';
 
 const TRAINING_TERRAIN_SIZE = 360;
 const TRAINING_TERRAIN_HALF = 180;
@@ -47,7 +55,12 @@ const TRAINING_TERRAIN_HALF = 180;
 export interface SceneAtmosphereLights {
   scene: THREE.Scene;
   skyMat?: THREE.MeshBasicMaterial;
-  skyUpdater?: (fogColor: THREE.Color, windSand: number, nightTorch: number) => void;
+  skyUpdater?: (
+    fogColor: THREE.Color,
+    windSand: number,
+    nightTorch: number,
+    overrides?: SkyAtmosphereOverrides,
+  ) => void;
   setNightGradeMix?: (nightMix: number) => void;
   baseEnvIntensity?: number;
   sunLight: THREE.DirectionalLight;
@@ -58,7 +71,12 @@ export interface SceneAtmosphereLights {
 export interface BattlefieldEnv {
   terrainMesh: THREE.Object3D;
   group: THREE.Group;
-  update(timeSec: number, campaignAct?: number, capturePoints?: readonly CampaignPointVisualState[]): void;
+  update(
+    timeSec: number,
+    campaignAct?: number,
+    capturePoints?: readonly CampaignPointVisualState[],
+    camPos?: THREE.Vector3,
+  ): void;
   applyStageAtmosphere(
     battleStage: number,
     windSandIntensity: number,
@@ -176,11 +194,8 @@ function writeSarhuVertexColor(
     tmp.lerp(pal.colCreekMud, (1 - creekDist / 15) * 0.5);
   }
 
-  // 初春背阴残雪（【审美复原变体·玩法改编】克制点缀于高地背阴处，绝不盖白核心作战区与 ≥32° 崖壁）
-  if (snow > 0.08 && slope < CLIFF_ROCK_SLOPE && y > 11.5) {
-    const shadeMask = clamp01((y - 11.5) / 14.0);
-    tmp.lerp(pal.colSnow, snow * shadeMask * 0.58);
-  }
+  // 残雪不再涂白在顶点色上，改由 4 层 PBR 的 spring_snow 贴图（权重上限 0.45）承担。
+  void snow;
 
   // 中坡碎石土与倒石堆提示（>15°..32°）
   if (slope > COMBAT_MAIN_SLOPE && slope < CLIFF_ROCK_SLOPE) {
@@ -225,14 +240,170 @@ function writeSarhuVertexColor(
   outColors[idx3 + 2] = tmp.b;
 }
 
+const GNEISS_ROCK_SLOPE_TAN = Math.tan((26 * Math.PI) / 180); // ~0.4877 (≥26° 切片麻岩)
+
+interface TerrainPbrLayerMaps {
+  albedo: THREE.Texture;
+  normal: THREE.Texture;
+  orm: THREE.Texture;
+}
+
+interface TerrainPbrTextureBundle {
+  mudWet: TerrainPbrLayerMaps;
+  frozenGrass: TerrainPbrLayerMaps;
+  springSnow: TerrainPbrLayerMaps;
+  gneissRock: TerrainPbrLayerMaps;
+}
+
+let cachedTerrainPbrBundle: TerrainPbrTextureBundle | null = null;
+
+function makeFallbackSolidTex(r: number, g: number, b: number, isSrgb: boolean): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function getTerrainPbrTextureBundle(): TerrainPbrTextureBundle {
+  if (cachedTerrainPbrBundle) return cachedTerrainPbrBundle;
+  const hasBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  if (!hasBrowser) {
+    cachedTerrainPbrBundle = {
+      mudWet: {
+        albedo: makeFallbackSolidTex(92, 82, 68, true),
+        normal: makeFallbackSolidTex(128, 128, 255, false),
+        orm: makeFallbackSolidTex(220, 175, 0, false),
+      },
+      frozenGrass: {
+        albedo: makeFallbackSolidTex(138, 124, 92, true),
+        normal: makeFallbackSolidTex(128, 128, 255, false),
+        orm: makeFallbackSolidTex(235, 220, 0, false),
+      },
+      springSnow: {
+        albedo: makeFallbackSolidTex(214, 222, 232, true),
+        normal: makeFallbackSolidTex(128, 128, 255, false),
+        orm: makeFallbackSolidTex(255, 210, 0, false),
+      },
+      gneissRock: {
+        albedo: makeFallbackSolidTex(104, 102, 98, true),
+        normal: makeFallbackSolidTex(128, 128, 255, false),
+        orm: makeFallbackSolidTex(215, 210, 0, false),
+      },
+    };
+    return cachedTerrainPbrBundle;
+  }
+
+  const loader = new THREE.TextureLoader();
+  const loadLayer = (prefix: string): TerrainPbrLayerMaps => {
+    const configure = (url: string, isSrgb: boolean): THREE.Texture => {
+      const tex = loader.load(url);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = 4;
+      tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      return tex;
+    };
+    return {
+      albedo: configure(`./textures/terrain/${prefix}_albedo.jpg`, true),
+      normal: configure(`./textures/terrain/${prefix}_normal.jpg`, false),
+      orm: configure(`./textures/terrain/${prefix}_orm.jpg`, false),
+    };
+  };
+
+  cachedTerrainPbrBundle = {
+    mudWet: loadLayer('mud_wet'),
+    frozenGrass: loadLayer('frozen_grass'),
+    springSnow: loadLayer('spring_snow'),
+    gneissRock: loadLayer('gneiss_rock'),
+  };
+  return cachedTerrainPbrBundle;
+}
+
+/** 写入第一关 4 层 PBR splat 权重：(mud_wet, frozen_grass, spring_snow<=0.45, gneiss_rock@>=26°) */
+function writeSarhuTerrainSplat(
+  x: number,
+  z: number,
+  outSplats: Float32Array,
+  idx4: number,
+): void {
+  const y = sampleTerrainHeight(x, z);
+  const slope = sampleTerrainSlope(x, z);
+  const snow = sampleSnowMask(x, z);
+  const riverDist = sampleRiverSignedDist(x, z);
+  const inFord = isInRiverFord(x, z);
+  const baihuaDist = sarhuBaihuaCreekDist(x, z);
+  const creekDist = distToPath(x, z, WORLD.midValleyCreek);
+  const roadDist = Math.min(
+    distToPath(x, z, WORLD.fushunNorthRoad),
+    distToPath(x, z, WORLD.fushunSouthRoad),
+    distToPath(x, z, WORLD.withdrawalWaypoints),
+  );
+  const patch =
+    Math.sin(x * 0.032 + 1.2) * Math.cos(z * 0.028 - 0.7) * 0.5 +
+    Math.sin((x + z) * 0.018) * 0.3 +
+    0.5;
+
+  // 1. 湿泥为底；riverDist < 12 湿泥权重抬升
+  let wMud = 0.28 + clamp01(1 - patch) * 0.16;
+  if (inFord || riverDist < 12.0) {
+    const nearWater = clamp01(1 - Math.max(0, riverDist) / 12.0);
+    wMud = Math.max(wMud, 0.48 + nearWater * 0.52);
+  }
+  if (baihuaDist < 12.0 && riverDist > 4.0) {
+    wMud = Math.max(wMud, 0.35 + (1 - baihuaDist / 12.0) * 0.5);
+  }
+  if (creekDist < 12.0 && riverDist > 6.0) {
+    wMud = Math.max(wMud, 0.32 + (1 - creekDist / 12.0) * 0.42);
+  }
+  if (roadDist < 6.5 && riverDist > 2.5) {
+    wMud = Math.max(wMud, 0.42 + (1 - roadDist / 6.5) * 0.36);
+  }
+
+  // 2. 坡地 / 主坪枯草抬升
+  let wGrass = riverDist >= 4.0 ? 0.52 + clamp01(patch) * 0.36 : 0.06;
+  if (riverDist < 12.0) {
+    wGrass *= clamp01((riverDist - 2.0) / 10.0);
+  }
+
+  // 3. 凹洼 / 背阴残雪薄斑，权重硬上限 0.45，禁止整坡盖白
+  let wSnow = 0;
+  if (snow > 0.06 && slope < GNEISS_ROCK_SLOPE_TAN && y > 8.5) {
+    const shadeMask = clamp01((y - 8.5) / 14.0);
+    wSnow = Math.min(0.45, snow * shadeMask * 0.45);
+  }
+
+  // 4. 坡度 ≥ 26° 切片麻岩（陡坡 triplanar）
+  let wRock = 0;
+  if (slope >= GNEISS_ROCK_SLOPE_TAN * 0.82 || isOnJilinCliff(x, z)) {
+    wRock = clamp01(
+      (slope - GNEISS_ROCK_SLOPE_TAN * 0.82) / (GNEISS_ROCK_SLOPE_TAN * 0.24),
+    );
+    if (slope >= GNEISS_ROCK_SLOPE_TAN || isOnJilinCliff(x, z)) {
+      wRock = Math.max(wRock, 0.88);
+    }
+    wMud *= 1 - wRock * 0.82;
+    wGrass *= 1 - wRock * 0.9;
+    wSnow *= 1 - wRock * 0.92;
+  }
+
+  const sum = wMud + wGrass + wSnow + wRock || 1;
+  outSplats[idx4] = wMud / sum;
+  outSplats[idx4 + 1] = wGrass / sum;
+  outSplats[idx4 + 2] = Math.min(0.45, wSnow / sum);
+  outSplats[idx4 + 3] = wRock / sum;
+}
+
 /**
  * 1. 构建 960m×960m 4×4=16 块分块地形网格（每块 240m，64×64 分段，按块视锥裁剪）+ 1020m 渲染裙边
  */
-function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
+function buildSarhuTerrainChunks(_textures: AssetTextureSet): THREE.Group {
   const terrainGroup = new THREE.Group();
   terrainGroup.name = 'sarhu_terrain_chunks';
 
-  const mat = createTerrainStandardMaterial(textures, 20);
+  // 单套 MeshStandardMaterial（1 draw pass，4 层 ambientCG 2K PBR，UV repeat 32，陡坡 gneiss triplanar + 河谷指数高度雾）
+  const mat = createPbrTerrainMaterial(WORLD.size, true);
   const pal = createSarhuTerrainPalette();
   const nOut = { x: 0, y: 1, z: 0 };
 
@@ -251,6 +422,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
       const pos = geo.attributes.position as THREE.BufferAttribute;
       const norm = geo.attributes.normal as THREE.BufferAttribute;
       const colors = new Float32Array(pos.count * 3);
+      const splats = new Float32Array(pos.count * 4);
 
       for (let i = 0; i < pos.count; i++) {
         const wx = pos.getX(i) + centerX;
@@ -262,9 +434,11 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
         norm.setXYZ(i, nOut.x, nOut.y, nOut.z);
 
         writeSarhuVertexColor(wx, wz, pal, colors, i * 3);
+        writeSarhuTerrainSplat(wx, wz, splats, i * 4);
       }
 
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.setAttribute('aTerrainSplat', new THREE.BufferAttribute(splats, 4));
       geo.computeBoundingBox();
       geo.computeBoundingSphere();
 
@@ -292,8 +466,10 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
     const normals: number[] = [];
     const uvs: number[] = [];
     const colors: number[] = [];
+    const splats: number[] = [];
     const indices: number[] = [];
     const cTmp = new Float32Array(3);
+    const sTmp = new Float32Array(4);
 
     for (let iv = 0; iv <= 2; iv++) {
       const v = iv / 2;
@@ -307,6 +483,8 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
         uvs.push(u * 40, v * 2.5);
         writeSarhuVertexColor(pt.x, pt.z, pal, cTmp, 0);
         colors.push(cTmp[0], cTmp[1], cTmp[2]);
+        writeSarhuTerrainSplat(pt.x, pt.z, sTmp, 0);
+        splats.push(sTmp[0], sTmp[1], sTmp[2], sTmp[3]);
       }
     }
 
@@ -326,6 +504,7 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
     sGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     sGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     sGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    sGeo.setAttribute('aTerrainSplat', new THREE.Float32BufferAttribute(splats, 4));
     sGeo.setIndex(indices);
     sGeo.computeBoundingBox();
     sGeo.computeBoundingSphere();
@@ -360,29 +539,154 @@ function buildSarhuTerrainChunks(textures: AssetTextureSet): THREE.Group {
 
 // 阶段 2 已移除阶段 1 五段白盒方块地标，改为辽东早春自然地貌实例化铺装（buildSarhuStage2Scenery）
 
-function createTerrainStandardMaterial(
-  textures: AssetTextureSet,
-  repeat = 34,
+/**
+ * 单套 4 层 ambientCG PBR 地形材质（1 draw pass，单套 MeshStandardMaterial，UV repeat 32，陡坡 triplanar 仅 gneiss，
+ * ORM = R AO / G Roughness / B Metal=0，含河谷指数高度雾 onBeforeCompile）。
+ */
+function createPbrTerrainMaterial(
+  worldSpan: number,
+  enableValleyFog: boolean,
 ): THREE.MeshStandardMaterial {
-  const diffuse = textures.terrainDiffuse.clone();
-  diffuse.needsUpdate = true;
-  diffuse.repeat.set(repeat, repeat);
-  const bump = textures.terrainBump.clone();
-  bump.needsUpdate = true;
-  bump.repeat.set(repeat, repeat);
-  const rough = textures.terrainRoughness.clone();
-  rough.needsUpdate = true;
-  rough.repeat.set(repeat, repeat);
-
-  return new THREE.MeshStandardMaterial({
+  const pbr = getTerrainPbrTextureBundle();
+  const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: diffuse,
-    bumpMap: bump,
-    bumpScale: 0.42,
-    roughnessMap: rough,
-    roughness: 0.94,
-    metalness: 0.02,
+    roughness: 1.0,
+    metalness: 0.0,
   });
+
+  const tileScale = 32.0 / Math.max(1, worldSpan);
+  const valleyFogEnabled = { value: enableValleyFog ? 1.0 : 0.0 };
+
+  mat.customProgramCacheKey = () =>
+    enableValleyFog ? 'sarhu_terrain_pbr4_vfog_v2' : 'training_terrain_pbr4_v2';
+  mat.onBeforeCompile = (shader) => {
+    injectValleyHeightFogShader(shader, valleyFogEnabled);
+    shader.uniforms.uTerrainTileScale = { value: tileScale };
+    shader.uniforms.uMudAlbedo = { value: pbr.mudWet.albedo };
+    shader.uniforms.uMudNormal = { value: pbr.mudWet.normal };
+    shader.uniforms.uMudOrm = { value: pbr.mudWet.orm };
+    shader.uniforms.uGrassAlbedo = { value: pbr.frozenGrass.albedo };
+    shader.uniforms.uGrassNormal = { value: pbr.frozenGrass.normal };
+    shader.uniforms.uGrassOrm = { value: pbr.frozenGrass.orm };
+    shader.uniforms.uSnowAlbedo = { value: pbr.springSnow.albedo };
+    shader.uniforms.uSnowNormal = { value: pbr.springSnow.normal };
+    shader.uniforms.uSnowOrm = { value: pbr.springSnow.orm };
+    shader.uniforms.uRockAlbedo = { value: pbr.gneissRock.albedo };
+    shader.uniforms.uRockNormal = { value: pbr.gneissRock.normal };
+    shader.uniforms.uRockOrm = { value: pbr.gneissRock.orm };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute vec4 aTerrainSplat;
+varying vec4 vTerrainSplat;
+varying vec3 vTerrainWorldPos;
+varying vec3 vTerrainWorldNormal;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vTerrainSplat = aTerrainSplat;
+vTerrainWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uTerrainTileScale;
+uniform sampler2D uMudAlbedo;
+uniform sampler2D uMudNormal;
+uniform sampler2D uMudOrm;
+uniform sampler2D uGrassAlbedo;
+uniform sampler2D uGrassNormal;
+uniform sampler2D uGrassOrm;
+uniform sampler2D uSnowAlbedo;
+uniform sampler2D uSnowNormal;
+uniform sampler2D uSnowOrm;
+uniform sampler2D uRockAlbedo;
+uniform sampler2D uRockNormal;
+uniform sampler2D uRockOrm;
+varying vec4 vTerrainSplat;
+varying vec3 vTerrainWorldPos;
+varying vec3 vTerrainWorldNormal;
+
+vec3 sampleTriplanarColor( sampler2D tex, vec3 wp, vec3 triW, float scale ) {
+  return texture2D( tex, wp.yz * scale ).rgb * triW.x
+       + texture2D( tex, wp.xz * scale ).rgb * triW.y
+       + texture2D( tex, wp.xy * scale ).rgb * triW.z;
+}
+
+vec3 sampleTriplanarNormal( sampler2D tex, vec3 wp, vec3 triW, float scale ) {
+  vec3 nx = texture2D( tex, wp.yz * scale ).xyz * 2.0 - 1.0;
+  vec3 ny = texture2D( tex, wp.xz * scale ).xyz * 2.0 - 1.0;
+  vec3 nz = texture2D( tex, wp.xy * scale ).xyz * 2.0 - 1.0;
+  return normalize( nx * triW.x + ny * triW.y + nz * triW.z );
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+vec2 pbrUv = vTerrainWorldPos.xz * uTerrainTileScale;
+vec3 pbrWn = normalize( vTerrainWorldNormal );
+vec4 pbrW = max( vTerrainSplat, vec4( 0.0 ) );
+pbrW.z = min( pbrW.z, 0.45 );
+float pbrSum = max( 1e-4, pbrW.x + pbrW.y + pbrW.z + pbrW.w );
+pbrW /= pbrSum;
+
+vec3 mudAlb = texture2D( uMudAlbedo, pbrUv ).rgb;
+vec3 grassAlb = texture2D( uGrassAlbedo, pbrUv ).rgb * vec3( 1.08, 0.82, 0.55 );
+vec3 snowAlb = texture2D( uSnowAlbedo, pbrUv ).rgb;
+
+vec3 rockAlb = vec3( 0.0 );
+vec3 rockOrm = vec3( 1.0, 0.85, 0.0 );
+vec3 rockNrm = vec3( 0.0, 0.0, 1.0 );
+if ( pbrW.w > 0.01 ) {
+  vec3 triW = pow( abs( pbrWn ), vec3( 4.0 ) );
+  triW /= max( 1e-4, triW.x + triW.y + triW.z );
+  float rockScale = uTerrainTileScale * 1.35;
+  rockAlb = sampleTriplanarColor( uRockAlbedo, vTerrainWorldPos, triW, rockScale );
+  rockOrm = sampleTriplanarColor( uRockOrm, vTerrainWorldPos, triW, rockScale );
+  rockNrm = sampleTriplanarNormal( uRockNormal, vTerrainWorldPos, triW, rockScale );
+}
+
+vec3 mudOrm = texture2D( uMudOrm, pbrUv ).rgb;
+vec3 grassOrm = texture2D( uGrassOrm, pbrUv ).rgb;
+vec3 snowOrm = texture2D( uSnowOrm, pbrUv ).rgb;
+
+vec3 pbrAlbedo = mudAlb * pbrW.x + grassAlb * pbrW.y + snowAlb * pbrW.z + rockAlb * pbrW.w;
+float pbrAo = clamp( mudOrm.r * pbrW.x + grassOrm.r * pbrW.y + snowOrm.r * pbrW.z + rockOrm.r * pbrW.w, 0.25, 1.0 );
+float pbrRough = clamp( mudOrm.g * pbrW.x + grassOrm.g * pbrW.y + snowOrm.g * pbrW.z + rockOrm.g * pbrW.w, 0.28, 0.96 );
+
+// Canvas 程序底不再承担主视觉；顶点色仅作轻度宏观路迹/林下微调
+diffuseColor.rgb = pbrAlbedo * mix( vec3( 1.0 ), vColor.rgb, 0.20 ) * mix( 0.62, 1.0, pbrAo );`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = pbrRough;`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+metalnessFactor = 0.0;`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+vec3 nMud = texture2D( uMudNormal, pbrUv ).xyz * 2.0 - 1.0;
+vec3 nGrass = texture2D( uGrassNormal, pbrUv ).xyz * 2.0 - 1.0;
+vec3 nSnow = texture2D( uSnowNormal, pbrUv ).xyz * 2.0 - 1.0;
+vec3 nBlend = normalize( nMud * pbrW.x + nGrass * pbrW.y + nSnow * pbrW.z + rockNrm * pbrW.w );
+vec3 tViewX = normalize( ( viewMatrix * vec4( 1.0, 0.0, 0.0, 0.0 ) ).xyz );
+vec3 tViewZ = normalize( ( viewMatrix * vec4( 0.0, 0.0, 1.0, 0.0 ) ).xyz );
+normal = normalize( normal + ( tViewX * nBlend.x + tViewZ * nBlend.y ) * 0.95 );`,
+      );
+  };
+
+  return mat;
 }
 
 function patchMainFlagMaterial(
@@ -419,9 +723,11 @@ transformed.z += flagWave;`,
 function createWavingFlagMesh(
   phase: number,
   mat: THREE.MeshStandardMaterial,
+  width = 1.9,
+  height = 1.12,
 ): THREE.Mesh {
-  const flagGeo = new THREE.PlaneGeometry(1.9, 1.12, 12, 6);
-  flagGeo.translate(0.95, 0, 0);
+  const flagGeo = new THREE.PlaneGeometry(width, height, 12, 6);
+  flagGeo.translate(width * 0.5, 0, 0);
   const phaseArr = new Float32Array(flagGeo.attributes.position.count);
   phaseArr.fill(phase);
   flagGeo.setAttribute('aFlagPhase', new THREE.BufferAttribute(phaseArr, 1));
@@ -546,15 +852,15 @@ function buildHunSuziRiverAndIceFloes(
   const floeGeo = new THREE.DodecahedronGeometry(1.0, 0);
   floeGeo.scale(1.1, 0.14, 0.85);
   const floeMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd6de,
+    color: 0x7c7b70,
     map: textures.terrainDiffuse,
-    roughness: 0.42,
-    metalness: 0.06,
+    roughness: 0.72,
+    metalness: 0.04,
   });
 
   const floes: IceFloeEntry[] = [];
-  for (let i = 0; i < 64; i++) {
-    const isHun = i < 40;
+  for (let i = 0; i < 36; i++) {
+    const isHun = i < 22;
     const bankSide = rng() > 0.5 ? 1 : -1;
     floes.push({
       branch: isHun ? 'main' : 'west',
@@ -576,24 +882,29 @@ function buildHunSuziRiverAndIceFloes(
 }
 
 /** 4. 训练场专属围山林木与山石（仅用于 training 独立校场，第一关阶段 1 暂不铺成片草木） */
-function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THREE.Group {
+function buildForestAndRocks(
+  textures: AssetTextureSet,
+  rng: () => number,
+  theme: 'sarhu' | 'training_overcast' = 'sarhu',
+): THREE.Group {
   const group = new THREE.Group();
   group.name = 'forest_and_rocks';
+  const isOvercast = theme === 'training_overcast';
 
   const barkMat = new THREE.MeshStandardMaterial({
-    color: 0xa69888,
+    color: isOvercast ? 0x5c5147 : 0xa69888,
     map: textures.woodBark.map,
     roughness: 0.94,
   });
   const deciduousMat = new THREE.MeshStandardMaterial({
-    color: 0xcab99c,
-    map: textures.deciduousFoliage,
-    alphaTest: 0.36,
+    color: isOvercast ? 0x7d6752 : 0xcab99c,
+    map: isOvercast ? textures.earlySpringOakTwigs : textures.deciduousFoliage,
+    alphaTest: 0.34,
     roughness: 0.92,
     side: THREE.DoubleSide,
   });
   const pineMat = new THREE.MeshStandardMaterial({
-    color: 0x8ea68e,
+    color: isOvercast ? 0x556c5e : 0x8ea68e,
     map: textures.pineFoliage,
     alphaTest: 0.36,
     roughness: 0.9,
@@ -606,33 +917,51 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
   const decCardGeo = new THREE.PlaneGeometry(3.5, 3.5);
 
   const inTraining = getActiveScenario() === 'training';
-  const inParadeGround = (x: number, z: number) => inTraining &&
-    Math.abs(x) <= TRAINING_WORLD.playableHalfX && Math.abs(z) <= TRAINING_WORLD.playableHalfZ;
+  const inParadeGround = (x: number, z: number) =>
+    inTraining &&
+    Math.abs(x) <= TRAINING_WORLD.playableHalfX + (isOvercast ? 2 : 0) &&
+    Math.abs(z) <= TRAINING_WORLD.playableHalfZ + (isOvercast ? 2 : 0);
+  const targetTreeCount = isOvercast ? 340 : 180;
+  const maxTreeTries = isOvercast ? 4200 : 2400;
   const treeTransforms: { x: number; y: number; z: number; s: number; rot: number; pine: boolean }[] = [];
   let tries = 0;
-  while (treeTransforms.length < 180 && tries < 2400) {
+  while (treeTransforms.length < targetTreeCount && tries < maxTreeTries) {
     tries++;
-    const x = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 16);
-    const z = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 16);
+    const x = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
+    const z = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
     if (inParadeGround(x, z)) continue;
     if (sampleRiverSignedDist(x, z) < 7.5) continue;
     if (isOnVanguardApproach(x, z)) continue;
-    if (!isInForestZone(x, z) && rng() > 0.1) continue;
-    if (sampleTerrainSlope(x, z) > 0.52) continue;
+    if (isOvercast) {
+      const dWest = Math.hypot(
+        x - TRAINING_WORLD.mingBaseCenter.x,
+        z - TRAINING_WORLD.mingBaseCenter.z,
+      );
+      if (dWest < 25) continue;
+      if (distToPath(x, z, TRAINING_WORLD.drillRoad) < 14) continue;
+      const onEastOrNorthRidge = x > 62 || z < -58 || z > 58;
+      if (!isInForestZone(x, z) && !(onEastOrNorthRidge && rng() < 0.48) && rng() > 0.14) continue;
+    } else if (!isInForestZone(x, z) && rng() > 0.1) {
+      continue;
+    }
+    if (sampleTerrainSlope(x, z) > 0.54) continue;
     treeTransforms.push({
       x,
       y: sampleTerrainHeight(x, z),
       z,
-      s: 0.9 + rng() * 0.65,
+      s: 0.9 + rng() * 0.75,
       rot: rng() * Math.PI * 2,
-      pine: rng() < 0.48,
+      pine: isOvercast ? rng() < 0.58 : rng() < 0.48,
     });
   }
 
   const trunkInst = new THREE.InstancedMesh(trunkGeo, barkMat, treeTransforms.length);
   const pineCards: THREE.Matrix4[] = [];
+  const pineColors: THREE.Color[] = [];
   const decCards: THREE.Matrix4[] = [];
+  const decColors: THREE.Color[] = [];
   const dummy = new THREE.Object3D();
+  const cTmp = new THREE.Color();
 
   for (let i = 0; i < treeTransforms.length; i++) {
     const tr = treeTransforms[i];
@@ -642,6 +971,9 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     dummy.updateMatrix();
     trunkInst.setMatrixAt(i, dummy.matrix);
 
+    const snowTint = isOvercast ? clamp01((tr.y - 8.0) / 14.0) * 0.28 : 0;
+    const shade = 0.84 + rng() * 0.28;
+
     if (tr.pine) {
       for (const tierY of [2.9, 4.4, 5.6]) {
         for (let k = 0; k < 2; k++) {
@@ -650,6 +982,11 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
           dummy.scale.setScalar(tr.s * (1.28 - (tierY - 2.9) * 0.18));
           dummy.updateMatrix();
           pineCards.push(dummy.matrix.clone());
+          if (isOvercast) {
+            const frost = tierY > 5.0 ? snowTint * 1.15 : snowTint * 0.45;
+            cTmp.setRGB(shade * 0.92 + frost, shade * 1.0 + frost, shade * 0.98 + frost * 1.15);
+            pineColors.push(cTmp.clone());
+          }
         }
       }
     } else {
@@ -659,6 +996,10 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
         dummy.scale.setScalar(tr.s * 1.15);
         dummy.updateMatrix();
         decCards.push(dummy.matrix.clone());
+        if (isOvercast) {
+          cTmp.setRGB(shade * 1.02, shade * 0.95, shade * 0.88);
+          decColors.push(cTmp.clone());
+        }
       }
     }
   }
@@ -669,42 +1010,66 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
 
   if (pineCards.length > 0) {
     const pInst = new THREE.InstancedMesh(pineCardGeo, pineMat, pineCards.length);
-    for (let i = 0; i < pineCards.length; i++) pInst.setMatrixAt(i, pineCards[i]);
+    for (let i = 0; i < pineCards.length; i++) {
+      pInst.setMatrixAt(i, pineCards[i]);
+      if (isOvercast) pInst.setColorAt(i, pineColors[i]);
+    }
     pInst.castShadow = true;
     pInst.userData.excludeFromAO = true;
     pInst.instanceMatrix.needsUpdate = true;
+    if (pInst.instanceColor) pInst.instanceColor.needsUpdate = true;
     group.add(pInst);
   }
   if (decCards.length > 0) {
     const dInst = new THREE.InstancedMesh(decCardGeo, deciduousMat, decCards.length);
-    for (let i = 0; i < decCards.length; i++) dInst.setMatrixAt(i, decCards[i]);
+    for (let i = 0; i < decCards.length; i++) {
+      dInst.setMatrixAt(i, decCards[i]);
+      if (isOvercast) dInst.setColorAt(i, decColors[i]);
+    }
     dInst.castShadow = true;
     dInst.userData.excludeFromAO = true;
     dInst.instanceMatrix.needsUpdate = true;
+    if (dInst.instanceColor) dInst.instanceColor.needsUpdate = true;
     group.add(dInst);
   }
 
-  // 140 块山岩巨石（InstancedMesh）
-  const rockGeo = new THREE.IcosahedronGeometry(1.0, 1);
-  const posAttr = rockGeo.attributes.position as THREE.BufferAttribute;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < posAttr.count; i++) {
-    v.fromBufferAttribute(posAttr, i);
-    v.multiplyScalar(1 + Math.sin(v.x * 3.1) * Math.cos(v.y * 2.7) * 0.22);
-    v.y *= 0.66;
-    posAttr.setXYZ(i, v.x, v.y, v.z);
+  // 山岩与片麻岩露头（InstancedMesh）
+  let rockGeo: THREE.BufferGeometry;
+  let rockMat: THREE.MeshStandardMaterial;
+  if (isOvercast) {
+    rockGeo = createGneissOutcropGeometry();
+    rockMat = new THREE.MeshStandardMaterial({
+      color: 0x6f757e,
+      map: textures.gneissRock.map,
+      bumpMap: textures.gneissRock.bumpMap,
+      bumpScale: 0.34,
+      roughnessMap: textures.gneissRock.roughnessMap,
+      roughness: 0.92,
+      flatShading: true,
+    });
+  } else {
+    rockGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    const posAttr = rockGeo.attributes.position as THREE.BufferAttribute;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i);
+      v.multiplyScalar(1 + Math.sin(v.x * 3.1) * Math.cos(v.y * 2.7) * 0.22);
+      v.y *= 0.66;
+      posAttr.setXYZ(i, v.x, v.y, v.z);
+    }
+    rockGeo.computeVertexNormals();
+    rockMat = new THREE.MeshStandardMaterial({
+      color: 0x76726a,
+      map: textures.terrainDiffuse,
+      roughness: 0.92,
+      flatShading: true,
+    });
   }
-  rockGeo.computeVertexNormals();
-
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x76726a,
-    map: textures.terrainDiffuse,
-    roughness: 0.92,
-    flatShading: true,
-  });
 
   const rockMatrices: THREE.Matrix4[] = [];
-  for (let i = 0; i < 140; i++) {
+  const rockColors: THREE.Color[] = [];
+  const rockAttempts = isOvercast ? 240 : 140;
+  for (let i = 0; i < rockAttempts && rockMatrices.length < (isOvercast ? 165 : 140); i++) {
     const x = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
     const z = (rng() - 0.5) * (TRAINING_TERRAIN_SIZE - 14);
     if (inParadeGround(x, z)) continue;
@@ -720,20 +1085,33 @@ function buildForestAndRocks(textures: AssetTextureSet, rng: () => number): THRE
     const slope = sampleTerrainSlope(x, z);
     if (slope < 0.16 && !isInRiverFord(x, z) && rng() > 0.3) continue;
     const y = sampleTerrainHeight(x, z);
-    dummy.position.set(x, y - 0.2, z);
+    dummy.position.set(x, y - 0.24, z);
     dummy.rotation.set((rng() - 0.5) * 0.4, rng() * Math.PI * 2, (rng() - 0.5) * 0.4);
-    dummy.scale.set(0.7 + rng() * 1.9, 0.5 + rng() * 1.4, 0.7 + rng() * 1.8);
+    const baseS = isOvercast ? 0.85 + rng() * 2.2 : 0.7 + rng() * 1.9;
+    dummy.scale.set(baseS, baseS * (0.65 + rng() * 0.45), baseS * (0.85 + rng() * 0.35));
     dummy.updateMatrix();
     rockMatrices.push(dummy.matrix.clone());
+    if (isOvercast) {
+      const tone = 0.76 + rng() * 0.32;
+      cTmp.setRGB(tone * 0.96, tone * 0.99, tone * 1.05);
+      rockColors.push(cTmp.clone());
+    }
   }
 
   if (rockMatrices.length > 0) {
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockMatrices.length);
     rockInst.receiveShadow = true;
     rockInst.castShadow = true;
-    for (let i = 0; i < rockMatrices.length; i++) rockInst.setMatrixAt(i, rockMatrices[i]);
+    for (let i = 0; i < rockMatrices.length; i++) {
+      rockInst.setMatrixAt(i, rockMatrices[i]);
+      if (isOvercast) rockInst.setColorAt(i, rockColors[i]);
+    }
     rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
     group.add(rockInst);
+  } else {
+    rockGeo.dispose();
+    rockMat.dispose();
   }
 
   return group;
@@ -843,10 +1221,15 @@ function buildMountainLayerMesh(opts: {
   return mesh;
 }
 
-function buildDistantMountainRing(terrainHalf = TRAINING_TERRAIN_HALF): THREE.Group {
+function buildDistantMountainRing(
+  terrainHalf = TRAINING_TERRAIN_HALF,
+  theme: 'sarhu' | 'training_overcast' = 'sarhu',
+  textures?: AssetTextureSet,
+): THREE.Group {
   const group = new THREE.Group();
   group.name = 'distant_liaodong_snow_mountains';
 
+  const isOvercast = theme === 'training_overcast';
   const scale = terrainHalf / TRAINING_TERRAIN_HALF;
   const terrainEdgeR = (ang: number, margin: number) =>
     margin / Math.max(Math.abs(Math.cos(ang)), Math.abs(Math.sin(ang)), 1e-4);
@@ -867,11 +1250,11 @@ function buildDistantMountainRing(terrainHalf = TRAINING_TERRAIN_HALF): THREE.Gr
         return (26 + ridge) * (scale > 1.5 ? 2.1 : 1.0);
       },
       skirtY: -24,
-      colBase: new THREE.Color('#6b6358'),
-      colPeak: new THREE.Color('#9ca3a9'),
-      colMist: new THREE.Color('#8e9ba6'),
-      snowStart: 42 * (scale > 1.5 ? 1.9 : 1.0),
-      snowSpan: 28 * (scale > 1.5 ? 1.8 : 1.0),
+      colBase: new THREE.Color(isOvercast ? '#384352' : '#6b6358'),
+      colPeak: new THREE.Color(isOvercast ? '#7e8e9f' : '#9ca3a9'),
+      colMist: new THREE.Color(isOvercast ? '#52647d' : '#8e9ba6'),
+      snowStart: (isOvercast ? 32 : 42) * (scale > 1.5 ? 1.9 : 1.0),
+      snowSpan: (isOvercast ? 24 : 28) * (scale > 1.5 ? 1.8 : 1.0),
     }),
   );
 
@@ -891,11 +1274,11 @@ function buildDistantMountainRing(terrainHalf = TRAINING_TERRAIN_HALF): THREE.Gr
         return (56 + ridge) * (scale > 1.5 ? 2.1 : 1.0);
       },
       skirtY: -28,
-      colBase: new THREE.Color('#5c6670'),
-      colPeak: new THREE.Color('#b6c3ce'),
-      colMist: new THREE.Color('#8d9ca9'),
-      snowStart: 56 * (scale > 1.5 ? 1.8 : 1.0),
-      snowSpan: 36 * (scale > 1.5 ? 1.8 : 1.0),
+      colBase: new THREE.Color(isOvercast ? '#3b495c' : '#5c6670'),
+      colPeak: new THREE.Color(isOvercast ? '#96a6b8' : '#b6c3ce'),
+      colMist: new THREE.Color(isOvercast ? '#52647d' : '#8d9ca9'),
+      snowStart: (isOvercast ? 44 : 56) * (scale > 1.5 ? 1.8 : 1.0),
+      snowSpan: (isOvercast ? 30 : 36) * (scale > 1.5 ? 1.8 : 1.0),
     }),
   );
 
@@ -915,14 +1298,47 @@ function buildDistantMountainRing(terrainHalf = TRAINING_TERRAIN_HALF): THREE.Gr
         return (84 + ridge) * (scale > 1.5 ? 2.0 : 1.0);
       },
       skirtY: -34,
-      colBase: new THREE.Color('#738290'),
-      colPeak: new THREE.Color('#b6c5d2'),
-      colMist: new THREE.Color('#9cabba'),
-      snowStart: 50 * (scale > 1.5 ? 1.8 : 1.0),
-      snowSpan: 44 * (scale > 1.5 ? 1.8 : 1.0),
+      colBase: new THREE.Color(isOvercast ? '#46586e' : '#738290'),
+      colPeak: new THREE.Color(isOvercast ? '#90a2b6' : '#b6c5d2'),
+      colMist: new THREE.Color(isOvercast ? '#52647d' : '#9cabba'),
+      snowStart: (isOvercast ? 42 : 50) * (scale > 1.5 ? 1.8 : 1.0),
+      snowSpan: (isOvercast ? 38 : 44) * (scale > 1.5 ? 1.8 : 1.0),
       excludeFromAO: true,
     }),
   );
+
+  // 校场东侧/外围河谷低凹雾带（贴地软雾片，非体积光柱）
+  if (isOvercast && textures) {
+    const mistGeo = new THREE.PlaneGeometry(52, 22);
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: textures.smokeSprite,
+      color: 0x677e9c,
+      transparent: true,
+      opacity: 0.17,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mistCount = 26;
+    const mistInst = new THREE.InstancedMesh(mistGeo, mistMat, mistCount);
+    mistInst.name = 'training_valley_mist';
+    mistInst.userData.excludeFromAO = true;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < mistCount; i++) {
+      const t = i / (mistCount - 1);
+      const ang = -0.95 + t * 1.9; // 聚焦东侧、东北与东南山麓
+      const radius = 148 + (i % 3) * 26;
+      const mx = Math.cos(ang) * radius;
+      const mz = Math.sin(ang) * radius;
+      const my = 6.5 + (i % 4) * 1.6;
+      dummy.position.set(mx, my, mz);
+      dummy.rotation.set(0, -ang + Math.PI * 0.5, 0);
+      dummy.scale.set(0.95 + (i % 3) * 0.35, 0.8 + (i % 2) * 0.3, 1);
+      dummy.updateMatrix();
+      mistInst.setMatrixAt(i, dummy.matrix);
+    }
+    mistInst.instanceMatrix.needsUpdate = true;
+    group.add(mistInst);
+  }
 
   return group;
 }
@@ -1115,7 +1531,7 @@ function isInCampaignPointClearing(x: number, z: number): boolean {
   return LEVEL1_CAPTURE_POINTS.some(point => Math.hypot(x - point.x, z - point.z) < point.radius + 2);
 }
 
-function buildSarhuStage2Scenery(
+export function buildSarhuStage2Scenery(
   textures: AssetTextureSet,
   rng: () => number,
 ): THREE.Group {
@@ -1168,6 +1584,7 @@ function buildSarhuStage2Scenery(
       flatShading: true,
     });
     const outInst = new THREE.InstancedMesh(outGeo, outMat, outcropMatrices.length);
+    outInst.name = 'sarhu_early_spring_outcrops';
     outInst.castShadow = true;
     outInst.receiveShadow = true;
     for (let i = 0; i < outcropMatrices.length; i++) {
@@ -1182,17 +1599,28 @@ function buildSarhuStage2Scenery(
   // 2. 崖脚崩积碎石与倒石堆 (DC 2)
   const talusMatrices: THREE.Matrix4[] = [];
   const talusColors: THREE.Color[] = [];
-  for (let i = 0; i < 3600 && talusMatrices.length < 360; i++) {
-    const x = (rng() - 0.5) * (WORLD.size - 32);
-    const z = (rng() - 0.5) * (WORLD.size - 32);
+  for (let i = 0; i < 5200 && talusMatrices.length < 520; i++) {
+    let x: number;
+    let z: number;
+    if (i < 1600) {
+      const a = rng() * Math.PI * 2;
+      const focus = rng() < 0.5 ? LEVEL1_CAPTURE_POINTS[0] : LEVEL1_CAPTURE_POINTS[1];
+      const r = 22 + rng() * 56;
+      x = focus.x + Math.cos(a) * r;
+      z = focus.z + Math.sin(a) * r;
+    } else {
+      x = (rng() - 0.5) * (WORLD.size - 32);
+      z = (rng() - 0.5) * (WORLD.size - 32);
+    }
     if (sampleRiverSignedDist(x, z) < 3.5) continue;
-    if (isOnVanguardApproach(x, z) || isInCampaignPointClearing(x, z)) continue;
+    if (isCampaignMarchClearing(x, z)) continue;
     const slope = sampleTerrainSlope(x, z);
-    const nearSlope = slope >= 0.28 && slope <= 0.65;
+    const nearSlope = slope >= 0.16 && slope <= 0.65;
     const nearMidFlank = Math.hypot(x - WORLD.southFlankMidSlopeCenter.x, z - WORLD.southFlankMidSlopeCenter.z) < 48;
     const nearTiebeiFoot = sarhuTiebeiRidgeDist(x, z) >= 24 && sarhuTiebeiRidgeDist(x, z) <= 68;
-    if (!nearSlope && !nearMidFlank && !nearTiebeiFoot) continue;
-    if (slope < 0.22 && rng() > 0.25) continue;
+    const fringe = isCampaignFringeWoods(x, z);
+    if (!nearSlope && !nearMidFlank && !nearTiebeiFoot && !fringe) continue;
+    if (slope < 0.16 && rng() > 0.3) continue;
 
     const y = sampleTerrainHeight(x, z);
     dummy.position.set(x, y - 0.16, z);
@@ -1214,6 +1642,7 @@ function buildSarhuStage2Scenery(
       flatShading: true,
     });
     const talusInst = new THREE.InstancedMesh(talusGeo, talusMat, talusMatrices.length);
+    talusInst.name = 'sarhu_early_spring_rocks';
     talusInst.receiveShadow = true;
     talusInst.castShadow = true;
     for (let i = 0; i < talusMatrices.length; i++) {
@@ -1298,48 +1727,72 @@ function buildSarhuStage2Scenery(
   // 4. 辽东早春枯枝辽东栎/蒙古栎（DC 4 树干 + DC 5 枯枝微芽冠）& 5. 散生红松/油松（DC 6 树干 + DC 7 常绿针叶冠）
   const oakMatrices: THREE.Matrix4[] = [];
   const pineMatrices: THREE.Matrix4[] = [];
-  for (let tries = 0; tries < 5600 && (oakMatrices.length < 400 || pineMatrices.length < 190); tries++) {
+  const pushTreeAt = (x: number, z: number): boolean => {
+    if (isCampaignMarchClearing(x, z)) return false;
+    if (sampleRiverSignedDist(x, z) < 12.0) return false;
+    if (sarhuBaihuaCreekDist(x, z) < 5.0) return false;
+    const slope = sampleTerrainSlope(x, z);
+    if (slope > 0.54) return false;
+    const y = sampleTerrainHeight(x, z);
+    const isPine = (y > 12.5 || slope > 0.24) ? rng() < 0.52 : rng() < 0.28;
+    if (isPine && pineMatrices.length >= 360) return false;
+    if (!isPine && oakMatrices.length >= 760) return false;
+    dummy.position.set(x, y - 0.18, z);
+    dummy.rotation.set((rng() - 0.5) * 0.1, rng() * Math.PI * 2, (rng() - 0.5) * 0.1);
+    dummy.scale.setScalar(0.92 + rng() * 0.82);
+    dummy.updateMatrix();
+    if (isPine) pineMatrices.push(dummy.matrix.clone());
+    else oakMatrices.push(dummy.matrix.clone());
+    return true;
+  };
+
+  for (let tries = 0; tries < 7200 && (oakMatrices.length < 520 || pineMatrices.length < 240); tries++) {
     const x = (rng() - 0.5) * (WORLD.size - 32);
     const z = (rng() - 0.5) * (WORLD.size - 32);
-    if (sampleRiverSignedDist(x, z) < 13.0) continue;
-    if (sarhuBaihuaCreekDist(x, z) < 5.0) continue;
-    if (isOnVanguardApproach(x, z)) continue;
-    if (isInCampaignPointClearing(x, z)) continue;
-    if (
-      distToPath(x, z, WORLD.fushunNorthRoad) < 15 ||
-      distToPath(x, z, WORLD.fushunSouthRoad) < 15 ||
-      distToPath(x, z, WORLD.withdrawalWaypoints) < 15
-    ) {
-      continue;
-    }
-    if (Math.hypot(x - WORLD.vanguardCenter.x, z - WORLD.vanguardCenter.z) < 78) continue;
-
-    const slope = sampleTerrainSlope(x, z);
-    if (slope > 0.54) continue;
     const inForest = isInForestZone(x, z);
     const nearTiebei = sarhuTiebeiRidgeDist(x, z) < 64 && !isOnJilinCliff(x, z);
     const nearSarhuOuter =
       Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z) > WORLD.campRadius + 16 &&
       Math.hypot(x - WORLD.campCenter.x, z - WORLD.campCenter.z) < 135;
+    const fringe = isCampaignFringeWoods(x, z);
+    if (!inForest && !nearTiebei && !nearSarhuOuter && !fringe && rng() > 0.12) continue;
+    if (fringe && campaignWoodsHash(x, z) < 0.28 && rng() > 0.55) continue;
+    pushTreeAt(x, z);
+  }
 
-    if (!inForest && !nearTiebei && !nearSarhuOuter && rng() > 0.14) continue;
-
-    const y = sampleTerrainHeight(x, z);
-    const isPine = (y > 12.5 || slope > 0.24) ? rng() < 0.52 : rng() < 0.24;
-
-    if (isPine && pineMatrices.length < 190) {
-      dummy.position.set(x, y - 0.18, z);
-      dummy.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
-      dummy.scale.setScalar(0.88 + rng() * 0.72);
-      dummy.updateMatrix();
-      pineMatrices.push(dummy.matrix.clone());
-    } else if (!isPine && oakMatrices.length < 400) {
-      dummy.position.set(x, y - 0.18, z);
-      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
-      dummy.scale.setScalar(0.85 + rng() * 0.75);
-      dummy.updateMatrix();
-      oakMatrices.push(dummy.matrix.clone());
+  // 主战场定向补种：渡口营/东坡外缘、涉渡接近地侧翼、河岸外缘、要隘后侧。
+  const fordPt = LEVEL1_CAPTURE_POINTS[0];
+  const passPt = LEVEL1_CAPTURE_POINTS[1];
+  for (let tries = 0; tries < 5200 && (oakMatrices.length < 760 || pineMatrices.length < 360); tries++) {
+    const pick = tries % 5;
+    let x = 0;
+    let z = 0;
+    if (pick === 0) {
+      const a = rng() * Math.PI * 2;
+      const r = 24 + rng() * 42;
+      x = fordPt.x + Math.cos(a) * r;
+      z = fordPt.z + Math.sin(a) * r;
+    } else if (pick === 1) {
+      const a = rng() * Math.PI * 2;
+      const r = 28 + rng() * 48;
+      x = passPt.x + Math.cos(a) * r;
+      z = passPt.z + Math.sin(a) * r;
+    } else if (pick === 2) {
+      const along = 18 + rng() * 170;
+      const side = rng() < 0.5 ? -1 : 1;
+      const lat = (SARHU_OPENING.approachHalfWidth + 8 + rng() * 62) * side;
+      const ford = WORLD.suziConfluenceFord;
+      x = ford.x + along * SARHU_OPENING.axisX + lat * SARHU_OPENING.perpX;
+      z = ford.z + along * SARHU_OPENING.axisZ + lat * SARHU_OPENING.perpZ;
+    } else if (pick === 3) {
+      x = passPt.x + 20 + rng() * 52;
+      z = passPt.z + (rng() - 0.5) * 70;
+    } else {
+      x = fordPt.x + (rng() - 0.55) * 90;
+      z = fordPt.z + (rng() - 0.5) * 80;
     }
+    if (!isCampaignFringeWoods(x, z) && campaignWoodsHash(x * 0.7, z * 0.7) > 0.42) continue;
+    pushTreeAt(x, z);
   }
 
   const barkMat = new THREE.MeshStandardMaterial({
@@ -1351,6 +1804,7 @@ function buildSarhuStage2Scenery(
   if (oakMatrices.length > 0) {
     const oakTrunkGeo = createLiaodongOakTrunkGeometry();
     const oakTrunkInst = new THREE.InstancedMesh(oakTrunkGeo, barkMat, oakMatrices.length);
+    oakTrunkInst.name = 'sarhu_early_spring_oak_trunks';
     oakTrunkInst.castShadow = true;
     oakTrunkInst.receiveShadow = true;
 
@@ -1363,6 +1817,7 @@ function buildSarhuStage2Scenery(
       side: THREE.DoubleSide,
     });
     const oakCrownInst = new THREE.InstancedMesh(oakCrownGeo, oakCrownMat, oakMatrices.length);
+    oakCrownInst.name = 'sarhu_early_spring_oak_crowns';
     oakCrownInst.castShadow = true;
     oakCrownInst.userData.excludeFromAO = true;
 
@@ -1379,6 +1834,7 @@ function buildSarhuStage2Scenery(
     const pineTrunkGeo = new THREE.CylinderGeometry(0.12, 0.28, 4.6, 6);
     pineTrunkGeo.translate(0, 2.2, 0);
     const pineTrunkInst = new THREE.InstancedMesh(pineTrunkGeo, barkMat, pineMatrices.length);
+    pineTrunkInst.name = 'sarhu_early_spring_pine_trunks';
     pineTrunkInst.castShadow = true;
     pineTrunkInst.receiveShadow = true;
 
@@ -1391,6 +1847,7 @@ function buildSarhuStage2Scenery(
       side: THREE.DoubleSide,
     });
     const pineBoughInst = new THREE.InstancedMesh(pineBoughGeo, pineBoughMat, pineMatrices.length);
+    pineBoughInst.name = 'sarhu_early_spring_pine_crowns';
     pineBoughInst.castShadow = true;
     pineBoughInst.userData.excludeFromAO = true;
 
@@ -1414,7 +1871,7 @@ function buildSarhuStage2Scenery(
     const slope = sampleTerrainSlope(x, z);
     if (slope >= CLIFF_ROCK_SLOPE) continue;
     if (isOnJilinCliff(x, z)) continue;
-    if (isInCampaignPointClearing(x, z) && rng() > 0.12) continue;
+    if (isCampaignMarchClearing(x, z) && rng() > 0.18) continue;
     if (
       distToPath(x, z, WORLD.fushunNorthRoad) < 6.5 ||
       distToPath(x, z, WORLD.fushunSouthRoad) < 6.5
@@ -1454,6 +1911,7 @@ transformed *= gFade;`,
       );
     };
     const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassMatrices.length);
+    grassInst.name = 'sarhu_early_spring_dry_grass';
     grassInst.receiveShadow = true;
     grassInst.userData.excludeFromAO = true;
     for (let i = 0; i < grassMatrices.length; i++) {
@@ -1486,6 +1944,63 @@ transformed *= gFade;`,
     group.add(creekMesh);
   }
 
+  // 10. 林缘灌木一层合批（仅 fringe woods，走同一套行军清空，>150m fade）。不提高乔木上限。
+  const shrubMatrices: THREE.Matrix4[] = [];
+  const shrubColors: THREE.Color[] = [];
+  for (let i = 0; i < 1800 && shrubMatrices.length < 280; i++) {
+    const x = (rng() - 0.5) * (WORLD.size - 48);
+    const z = (rng() - 0.5) * (WORLD.size - 48);
+    if (!isCampaignFringeWoods(x, z)) continue;
+    if (isCampaignMarchClearing(x, z)) continue;
+    if (isInRiverFord(x, z) || isOnJilinCliff(x, z)) continue;
+    if (sampleRiverSignedDist(x, z) < 6.0) continue;
+    const slope = sampleTerrainSlope(x, z);
+    if (slope > COMBAT_MAIN_SLOPE) continue;
+    const y = sampleTerrainHeight(x, z);
+    dummy.position.set(x, y + 0.12, z);
+    dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+    const s = 0.55 + rng() * 0.7;
+    dummy.scale.set(s * (0.9 + rng() * 0.3), s * (0.55 + rng() * 0.35), s * (0.9 + rng() * 0.3));
+    dummy.updateMatrix();
+    shrubMatrices.push(dummy.matrix.clone());
+    const tone = 0.72 + rng() * 0.28;
+    colTmp.setRGB(tone * 0.62, tone * 0.66, tone * 0.52);
+    shrubColors.push(colTmp.clone());
+  }
+  if (shrubMatrices.length > 0) {
+    const shrubGeo = new THREE.SphereGeometry(0.85, 6, 4);
+    shrubGeo.scale(1, 0.55, 1);
+    const shrubMat = new THREE.MeshStandardMaterial({
+      color: 0x6a6e58,
+      map: textures.dryGrassTuft,
+      alphaTest: 0.28,
+      roughness: 0.96,
+      side: THREE.DoubleSide,
+    });
+    shrubMat.customProgramCacheKey = () => 'sarhu_early_spring_shrub_dist_fade_v1';
+    shrubMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vec4 sWorldCenter = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+float sCamDist = length(cameraPosition - sWorldCenter.xyz);
+float sFade = 1.0 - smoothstep(150.0, 232.0, sCamDist);
+transformed *= sFade;`,
+      );
+    };
+    const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubMatrices.length);
+    shrubInst.name = 'sarhu_early_spring_shrubs';
+    shrubInst.receiveShadow = true;
+    shrubInst.userData.excludeFromAO = true;
+    for (let i = 0; i < shrubMatrices.length; i++) {
+      shrubInst.setMatrixAt(i, shrubMatrices[i]);
+      shrubInst.setColorAt(i, shrubColors[i]);
+    }
+    shrubInst.instanceMatrix.needsUpdate = true;
+    if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+    group.add(shrubInst);
+  }
+
   return group;
 }
 
@@ -1493,7 +2008,12 @@ function disposeGroupResources(scene: THREE.Scene, root: THREE.Group): void {
   scene.remove(root);
   const disposedMats = new Set<THREE.Material>();
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Sprite) {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.Line ||
+      obj instanceof THREE.Sprite ||
+      obj instanceof THREE.Points
+    ) {
       if ('geometry' in obj && obj.geometry) {
         obj.geometry.dispose();
       }
@@ -1536,7 +2056,7 @@ export function buildBattlefieldEnvironment(
   const river = buildHunSuziRiverAndIceFloes(tex, rng);
   root.add(river.group);
 
-  const landmarks = createCampaignLandmarks();
+  const landmarks = createCampaignLandmarks(tex);
   root.add(landmarks.group);
 
   const stage2Scenery = buildSarhuStage2Scenery(tex, rng);
@@ -1548,16 +2068,18 @@ export function buildBattlefieldEnvironment(
   scene.add(root);
 
   const iceDummy = new THREE.Object3D();
-  const colDaySky = new THREE.Color('#c2c8cc');
+  const colDaySky = new THREE.Color('#8A9AA8');
+  const colDayFog = new THREE.Color('#7E8C98');
   const colSandSky = new THREE.Color('#9e8865');
   const colNightSky = new THREE.Color('#192230');
-  const colSunDay = new THREE.Color('#ffe4bc');
+  const colSunDay = new THREE.Color('#e8d6b4');
   const colSunSand = new THREE.Color('#d9a466');
   const colSunNight = new THREE.Color('#6b82aa');
   const tmpColor = new THREE.Color();
+  const tmpFogColor = new THREE.Color();
 
   const update = (timeSec: number, campaignAct = 1, capturePoints: readonly CampaignPointVisualState[] = []): void => {
-    landmarks.update(capturePoints, campaignAct);
+    landmarks.update(capturePoints, campaignAct, timeSec);
     // 1. 顺流漂移浮冰（沿 960m 浑河—苏子河主河道）
     for (let i = 0; i < river.floes.length; i++) {
       const f = river.floes[i];
@@ -1579,7 +2101,11 @@ export function buildBattlefieldEnvironment(
 
       iceDummy.position.set(x, WORLD.waterLevel + 0.05, z);
       iceDummy.rotation.set(0, f.rotY + timeSec * f.rotSpeed, 0);
-      iceDummy.scale.set(f.sx, 1, f.sz);
+      if (isCampaignResidualIceSuppressed(x, z)) {
+        iceDummy.scale.set(0, 0, 0);
+      } else {
+        iceDummy.scale.set(f.sx, 1, f.sz);
+      }
       iceDummy.updateMatrix();
       river.floeMesh.setMatrixAt(i, iceDummy.matrix);
     }
@@ -1595,27 +2121,35 @@ export function buildBattlefieldEnvironment(
     lights: SceneAtmosphereLights,
   ): void => {
     tmpColor.copy(colDaySky);
+    tmpFogColor.copy(colDayFog);
     if (windSandIntensity > 0) {
       tmpColor.lerp(colSandSky, windSandIntensity * 0.72);
+      tmpFogColor.lerp(colSandSky, windSandIntensity * 0.72);
     }
     if (nightTorchIntensity > 0) {
       tmpColor.lerp(colNightSky, nightTorchIntensity * 0.92);
+      tmpFogColor.lerp(colNightSky, nightTorchIntensity * 0.92);
     }
 
-    if (lights.scene.background instanceof THREE.Color) {
+    if (lights.scene.background instanceof THREE.Texture) {
+      lights.scene.backgroundIntensity = Math.max(
+        0.2,
+        0.85 * (1 - windSandIntensity * 0.16 - nightTorchIntensity * 0.68),
+      );
+    } else if (lights.scene.background instanceof THREE.Color) {
       lights.scene.background.copy(tmpColor);
     } else {
       lights.scene.background = tmpColor.clone();
     }
     if (lights.scene.fog instanceof THREE.FogExp2) {
-      lights.scene.fog.color.copy(tmpColor);
-      // 960m 大地图雾距后移，入夜保留清晰战术轮廓避免黑雾吞没阵型（S4）
+      lights.scene.fog.color.copy(tmpFogColor);
+      // 2026-12-05 制作人收光锁定：远距底雾 FogExp2 #7E8C98 density 0.00085
       lights.scene.fog.density =
         0.00085 + windSandIntensity * 0.0012 + nightTorchIntensity * 0.00045;
     }
 
     if (lights.skyUpdater) {
-      lights.skyUpdater(tmpColor, windSandIntensity, nightTorchIntensity);
+      lights.skyUpdater(tmpFogColor, windSandIntensity, nightTorchIntensity);
     } else if (lights.skyMat) {
       const skyBri = 1.0 - windSandIntensity * 0.18 - nightTorchIntensity * 0.62;
       lights.skyMat.color.setScalar(Math.max(0.28, skyBri));
@@ -1625,16 +2159,19 @@ export function buildBattlefieldEnvironment(
       .copy(colSunDay)
       .lerp(colSunSand, windSandIntensity * 0.65)
       .lerp(colSunNight, nightTorchIntensity * 0.8);
-    // S4: 抬高夜间/举火阶段主光、半球环境光、轮廓光与 IBL 下限，保留夜战氛围同时保证部队轮廓与地形清晰可读
+    // 2026-12-05 制作人收光锁定（加曝前基线 ×0.95）：sun 2.30、hemi 0.55、rim 基值 0.59 / floor 0.62、env 0.52
     lights.sunLight.intensity = Math.max(
       0.68,
-      2.65 * (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.62),
+      2.30 * (1 - windSandIntensity * 0.28 - nightTorchIntensity * 0.62),
     );
-    lights.hemiLight.intensity = Math.max(0.48, 0.66 * (1 - nightTorchIntensity * 0.28));
-    lights.rimLight.intensity = Math.max(0.54, 0.46 * (1 + nightTorchIntensity * 0.58));
+    lights.hemiLight.color.set('#9eafbf');
+    lights.hemiLight.groundColor.set('#4e4a44');
+    lights.hemiLight.intensity = Math.max(0.32, 0.55 * (1 - nightTorchIntensity * 0.28));
+    lights.rimLight.color.set('#7c96b2');
+    lights.rimLight.intensity = Math.max(0.62, 0.59 * (1 + nightTorchIntensity * 0.58));
     lights.scene.environmentIntensity = Math.max(
-      0.28,
-      (lights.baseEnvIntensity ?? 0.68) *
+      0.24,
+      (lights.baseEnvIntensity ?? 0.52) *
         (1 - windSandIntensity * 0.22 - nightTorchIntensity * 0.48),
     );
     lights.setNightGradeMix?.(nightTorchIntensity);
@@ -1642,6 +2179,7 @@ export function buildBattlefieldEnvironment(
   };
 
   const dispose = (): void => {
+    landmarks.dispose();
     river.waterBump.dispose();
     disposeGroupResources(scene, root);
   };
@@ -1655,7 +2193,7 @@ export function buildBattlefieldEnvironment(
   };
 }
 
-/** 构造独立「辽东演武校场 · 千总会操」3D 训练场环境（开阔平缓、无河冰夜战干扰） */
+/** 构造独立「辽东演武校场 · 千总会操」3D 训练场环境（ADR-053 阴天隔离 + 4 层 PBR 共享视觉，已移除正圆水洼） */
 export function buildTrainingEnvironment(
   scene: THREE.Scene,
   textures?: AssetTextureSet,
@@ -1666,20 +2204,24 @@ export function buildTrainingEnvironment(
   const root = new THREE.Group();
   root.name = 'training_ground_env';
 
-  // 1. 演武校场原 380x380 小图地形网格（严格冻结，不随第一关放大）
+  // 1. 演武校场原 380x380 小图地形网格（保持 playable 尺寸冻结，接 4 层 ambientCG PBR，移除正圆水洼）
   const terrainSpan = TRAINING_TERRAIN_SIZE + 20;
-  const segments = 144;
+  const segments = 192;
   const geo = new THREE.PlaneGeometry(terrainSpan, terrainSpan, segments, segments);
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const colOchre = new THREE.Color('#947a58');
-  const colDryGrass = new THREE.Color('#a79263');
-  const colRockSlope = new THREE.Color('#635f59');
-  const colSnow = new THREE.Color('#d8e1ea');
-  const colCampEarth = new THREE.Color('#7a6247');
-  const colForestHumus = new THREE.Color('#534b3b');
+  const splats = new Float32Array(pos.count * 4);
+  const pbrSplats = new Float32Array(pos.count * 4);
+
+  const colFrozenEarth = new THREE.Color('#4f4940');
+  const colDampGrass = new THREE.Color('#5a5547');
+  const colWetMud = new THREE.Color('#302b26');
+  const colRockSlope = new THREE.Color('#4b5057');
+  const colSnow = new THREE.Color('#b4c2d3');
+  const colCampEarth = new THREE.Color('#3f3831');
+  const colForestHumus = new THREE.Color('#38362e');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -1696,114 +2238,196 @@ export function buildTrainingEnvironment(
       Math.sin(x * 0.055 + 1.2) * Math.cos(z * 0.048 - 0.7) * 0.5 +
       Math.sin((x + z) * 0.03) * 0.3 +
       0.5;
+    const mudWave =
+      Math.sin(x * 0.11 - 0.8) * Math.cos(z * 0.13 + 1.4) * 0.5 +
+      Math.sin(x * 0.043 + z * 0.061) * 0.32 +
+      0.42;
 
-    tmp.copy(colOchre).lerp(colDryGrass, clamp01(patch * 0.7));
-    if (inForest) tmp.lerp(colForestHumus, 0.52);
-
+    const inParade = Math.abs(x) <= 92 && Math.abs(z) <= 70;
     const roadDist = distToPath(x, z, TRAINING_WORLD.drillRoad);
-    if (roadDist < 6.5) {
-      tmp.lerp(colCampEarth, (1 - roadDist / 6.5) * 0.58);
-    }
-
+    const laneDist = Math.min(Math.abs(z), Math.abs(z - 27), Math.abs(z + 27));
     const dWest = Math.hypot(
       x - TRAINING_WORLD.mingBaseCenter.x,
       z - TRAINING_WORLD.mingBaseCenter.z,
     );
-    if (dWest < 18) {
-      tmp.lerp(colCampEarth, (1 - dWest / 18) * 0.65);
-    }
-    if (inCamp) {
-      const dCamp = Math.hypot(
-        x - TRAINING_WORLD.enemyCampCenter.x,
-        z - TRAINING_WORLD.enemyCampCenter.z,
-      );
-      tmp.lerp(colCampEarth, clamp01(1 - dCamp / (TRAINING_WORLD.enemyCampRadius + 4)) * 0.68);
+    const dShed = Math.hypot(x - (TRAINING_WORLD.mingBaseCenter.x - 3), z + 16);
+    const dCamp = Math.hypot(
+      x - TRAINING_WORLD.enemyCampCenter.x,
+      z - TRAINING_WORLD.enemyCampCenter.z,
+    );
+
+    // 湿泥权重：操练主道、点将台踏阶前、车营整备区及中区校场踏泥
+    let wetMud = inParade ? clamp01(mudWave * 0.65) : clamp01((mudWave - 0.25) * 0.45);
+    if (roadDist < 8.5) wetMud = Math.max(wetMud, (1 - roadDist / 8.5) * 0.92);
+    if (inParade && laneDist < 5.5) wetMud = Math.max(wetMud, (1 - laneDist / 5.5) * 0.68);
+    if (dWest < 22) wetMud = Math.max(wetMud, (1 - dWest / 22) * 0.88);
+    if (dShed < 14) wetMud = Math.max(wetMud, (1 - dShed / 14) * 0.82);
+    if (inCamp) wetMud = Math.max(wetMud, clamp01(1 - dCamp / (TRAINING_WORLD.enemyCampRadius + 5)) * 0.78);
+
+    // 非圆形低洼潮湿噪声（已彻底删除正圆 heroPuddles 与水洼镜面高光）
+    let dampBasin = 0;
+    if (slope < 0.12 && dWest > 5.8 && inParade) {
+      const basinNoise =
+        Math.sin(x * 0.16 + 0.5) * Math.cos(z * 0.19 - 0.9) * 0.5 +
+        Math.sin((x - z) * 0.085) * 0.5;
+      if (basinNoise > 0.52) {
+        dampBasin = clamp01((basinNoise - 0.52) * 2.2);
+      }
     }
 
-    const rockMask = clamp01((slope - 0.24) * 3.2);
-    if (rockMask > 0) tmp.lerp(colRockSlope, rockMask * 0.82);
-    if (snow > 0.02) tmp.lerp(colSnow, snow * 0.84);
+    // 斑驳残雪权重：克制点缀于场边与背阴处，PBR 权重硬上限 0.45
+    let patchySnow = snow;
+    if (inParade && slope < 0.22) {
+      const edgeBias = clamp01(Math.max((Math.abs(x) - 52) / 42, (Math.abs(z) - 34) / 36));
+      const northShade = clamp01((-z - 16) / 48) * 0.34;
+      const daisNorthShade =
+        x < -64 && x > -104 && z < -6 && z > -36 ? 0.42 : 0;
+      const snowNoise =
+        Math.sin(x * 0.13 + 2.3) * Math.cos(z * 0.14 - 1.1) * 0.5 +
+        Math.cos(x * 0.065 - z * 0.075) * 0.35 +
+        0.35;
+      const centerSuppress = roadDist < 7.5 || dWest < 14 ? 0.12 : 1.0;
+      patchySnow = Math.max(
+        patchySnow,
+        clamp01((edgeBias * 0.68 + northShade + daisNorthShade) * snowNoise * centerSuppress),
+      );
+    }
+    patchySnow *= 1 - clamp01(dampBasin * 1.2);
+
+    const rockMask = clamp01((slope - GNEISS_ROCK_SLOPE_TAN * 0.82) / (GNEISS_ROCK_SLOPE_TAN * 0.24));
+    patchySnow *= 1 - rockMask * 0.85;
+
+    // 顶点色仅作温和底色微调，主地表视觉交由 4 层 ambientCG PBR
+    tmp.copy(colFrozenEarth).lerp(colDampGrass, clamp01(patch * 0.62));
+    if (inForest) tmp.lerp(colForestHumus, 0.55);
+    tmp.lerp(colCampEarth, clamp01(wetMud * 0.48));
+    tmp.lerp(colWetMud, clamp01(wetMud * 0.56));
+    if (rockMask > 0) tmp.lerp(colRockSlope, rockMask * 0.86);
+    if (patchySnow > 0.02) tmp.lerp(colSnow, clamp01(patchySnow * 0.35));
 
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
+
+    const s4 = i * 4;
+    splats[s4] = wetMud;
+    splats[s4 + 1] = dampBasin;
+    splats[s4 + 2] = patchySnow;
+    splats[s4 + 3] = rockMask;
+
+    const pMud = Math.max(0.22, wetMud + dampBasin * 0.35);
+    const pGrass = Math.max(0.08, (1 - wetMud * 0.65) * (0.55 + patch * 0.35)) * (1 - rockMask * 0.85);
+    const pSnow = Math.min(0.45, patchySnow * 0.45);
+    const pRock = rockMask;
+    const pSum = pMud + pGrass + pSnow + pRock || 1;
+    pbrSplats[s4] = pMud / pSum;
+    pbrSplats[s4 + 1] = pGrass / pSum;
+    pbrSplats[s4 + 2] = Math.min(0.45, pSnow / pSum);
+    pbrSplats[s4 + 3] = pRock / pSum;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aTrainSplat', new THREE.BufferAttribute(splats, 4));
+  geo.setAttribute('aTerrainSplat', new THREE.BufferAttribute(pbrSplats, 4));
   geo.computeVertexNormals();
 
-  const terrainMesh = new THREE.Mesh(geo, createTerrainStandardMaterial(tex));
+  const trainTimeUniform = { value: 0 };
+  const terrainMesh = new THREE.Mesh(
+    geo,
+    createPbrTerrainMaterial(terrainSpan, false),
+  );
   terrainMesh.name = 'training_terrain';
   terrainMesh.receiveShadow = true;
   terrainMesh.castShadow = false;
   root.add(terrainMesh);
 
-  // 2. 西侧点将台、露天草靶与东侧会操界旗
+  // 2. 西侧点将台、车营炮械整备区、火盆火把、木靶墙与旗海
   const propsGroup = new THREE.Group();
   propsGroup.name = 'training_props';
   const woodCrateMat = new THREE.MeshStandardMaterial({
-    color: 0x7b5c3e,
+    color: 0x5c4430,
     map: tex.woodBark.map,
     roughness: 0.9,
   });
-
-  // 2A. 西侧明军演武点将帅台（阶梯夯土台基 + 木踏阶 + 四柱重檐点将亭 + 围栏 + 战鼓金锣 + 车炮军械棚）
-  const baseX = TRAINING_WORLD.mingBaseCenter.x;
-  const baseZ = TRAINING_WORLD.mingBaseCenter.z;
-  const baseY = sampleTerrainHeight(baseX, baseZ);
-
   const earthBermMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.terrainDiffuse,
     vertexColors: true,
     roughness: 0.96,
   });
+  const fortStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x727880,
+    map: tex.gneissRock.map,
+    bumpMap: tex.gneissRock.bumpMap,
+    bumpScale: 0.25,
+    roughnessMap: tex.gneissRock.roughnessMap,
+    roughness: 0.9,
+  });
   const fortRoofMat = new THREE.MeshStandardMaterial({
-    color: 0x564330,
+    color: 0x363d46,
     map: tex.woodBark.map,
-    roughness: 0.94,
+    roughness: 0.88,
   });
   const fortIronMat = new THREE.MeshStandardMaterial({
-    color: 0x3b3e42,
-    roughness: 0.56,
-    metalness: 0.65,
+    color: 0x3b4046,
+    map: tex.darkIron.map,
+    roughness: 0.44,
+    metalness: 0.72,
   });
+  const drumLacquerMat = new THREE.MeshStandardMaterial({
+    color: 0x7d251d,
+    map: tex.woodPolished.map,
+    roughness: 0.62,
+  });
+  const drumHeadMat = new THREE.MeshStandardMaterial({
+    color: 0xc8b896,
+    map: tex.leather.map,
+    roughness: 0.82,
+  });
+
   const fortTimberParts: THREE.BufferGeometry[] = [];
   const fortRoofParts: THREE.BufferGeometry[] = [];
   const fortEarthParts: THREE.BufferGeometry[] = [];
+  const fortStoneParts: THREE.BufferGeometry[] = [];
   const fortIronParts: THREE.BufferGeometry[] = [];
+  const fortDrumParts: THREE.BufferGeometry[] = [];
+  const fortDrumHeadParts: THREE.BufferGeometry[] = [];
 
   const normPropGeo = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
     const ng = g.index ? g.toNonIndexed() : g.clone();
     if (!ng.getAttribute('normal')) ng.computeVertexNormals();
     if (!ng.getAttribute('uv')) {
-      ng.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(ng.getAttribute('position').count * 2), 2));
+      ng.setAttribute(
+        'uv',
+        new THREE.BufferAttribute(new Float32Array(ng.getAttribute('position').count * 2), 2),
+      );
     }
     for (const k of Object.keys(ng.attributes)) {
       if (k !== 'position' && k !== 'normal' && k !== 'uv') ng.deleteAttribute(k);
     }
     return ng;
   };
-  const pushEarthBox = (w: number, h: number, d: number, px: number, py: number, pz: number, rotY = 0, shade = 0.52): void => {
-    const b = new THREE.BoxGeometry(w, h, d);
+
+  const pushTransformed = (
+    bucket: THREE.BufferGeometry[],
+    src: THREE.BufferGeometry,
+    px: number,
+    py: number,
+    pz: number,
+    rotY = 0,
+    rotX = 0,
+    rotZ = 0,
+  ): void => {
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(px, py, pz),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0)),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ')),
       new THREE.Vector3(1, 1, 1),
     );
-    b.applyMatrix4(m);
-    const nb = normPropGeo(b);
-    b.dispose();
-    const posAttr = nb.getAttribute('position');
-    const colArr = new Float32Array(posAttr.count * 3);
-    for (let i = 0; i < posAttr.count; i++) {
-      colArr[i * 3] = shade;
-      colArr[i * 3 + 1] = shade * 0.84;
-      colArr[i * 3 + 2] = shade * 0.66;
-    }
-    nb.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
-    fortEarthParts.push(nb);
+    src.applyMatrix4(m);
+    bucket.push(normPropGeo(src));
+    src.dispose();
   };
-  const pushTimberBox = (
+
+  const pushBox = (
     bucket: THREE.BufferGeometry[],
     w: number,
     h: number,
@@ -1815,17 +2439,10 @@ export function buildTrainingEnvironment(
     rotX = 0,
     rotZ = 0,
   ): void => {
-    const b = new THREE.BoxGeometry(w, h, d);
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(px, py, pz),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, rotZ, 'YXZ')),
-      new THREE.Vector3(1, 1, 1),
-    );
-    b.applyMatrix4(m);
-    bucket.push(normPropGeo(b));
-    b.dispose();
+    pushTransformed(bucket, new THREE.BoxGeometry(w, h, d), px, py, pz, rotY, rotX, rotZ);
   };
-  const pushTimberCyl = (
+
+  const pushCyl = (
     bucket: THREE.BufferGeometry[],
     rt: number,
     rb: number,
@@ -1836,79 +2453,191 @@ export function buildTrainingEnvironment(
     pz: number,
     rotX = 0,
     rotZ = 0,
+    rotY = 0,
   ): void => {
-    const c = new THREE.CylinderGeometry(rt, rb, h, segs);
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(px, py, pz),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, 0, rotZ, 'YXZ')),
-      new THREE.Vector3(1, 1, 1),
+    pushTransformed(
+      bucket,
+      new THREE.CylinderGeometry(rt, rb, h, segs),
+      px,
+      py,
+      pz,
+      rotY,
+      rotX,
+      rotZ,
     );
-    c.applyMatrix4(m);
-    bucket.push(normPropGeo(c));
-    c.dispose();
   };
 
-  // 西侧点将台夯土双层帅台 + 正东踏阶 + 围栏 + 四柱点将亭披檐顶
-  pushEarthBox(12.2, 1.35, 15.0, baseX, baseY + 0.15, baseZ, 0, 0.50);
-  pushEarthBox(7.4, 0.85, 9.2, baseX - 0.8, baseY + 1.15, baseZ, 0, 0.56);
-  pushTimberBox(fortTimberParts, 11.4, 0.22, 14.2, baseX, baseY + 0.86, baseZ);
-  pushTimberBox(fortTimberParts, 6.8, 0.22, 8.6, baseX - 0.8, baseY + 1.62, baseZ);
+  const pushEarthBox = (
+    w: number,
+    h: number,
+    d: number,
+    px: number,
+    py: number,
+    pz: number,
+    shade = 0.42,
+  ): void => {
+    const b = new THREE.BoxGeometry(w, h, d);
+    b.translate(px, py, pz);
+    const nb = normPropGeo(b);
+    b.dispose();
+    const posAttr = nb.getAttribute('position');
+    const colArr = new Float32Array(posAttr.count * 3);
+    for (let i = 0; i < posAttr.count; i++) {
+      colArr[i * 3] = shade;
+      colArr[i * 3 + 1] = shade * 0.91;
+      colArr[i * 3 + 2] = shade * 0.80;
+    }
+    nb.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+    fortEarthParts.push(nb);
+  };
+
+  // 2A. 西侧明军点将台（双层夯土片麻岩条石基座 + 木踏阶 + 四柱双檐点将亭 + 漆红战鼓）
+  const baseX = TRAINING_WORLD.mingBaseCenter.x;
+  const baseZ = TRAINING_WORLD.mingBaseCenter.z;
+  const baseY = sampleTerrainHeight(baseX, baseZ);
+
+  pushEarthBox(12.2, 1.35, 15.0, baseX, baseY + 0.15, baseZ, 0.36);
+  pushEarthBox(7.4, 0.85, 9.2, baseX - 0.8, baseY + 1.15, baseZ, 0.41);
+  // 石砌压边条石（明确呈现双层夯土石基轮廓）
+  pushBox(fortStoneParts, 12.5, 0.32, 0.48, baseX, baseY + 0.74, baseZ - 7.35);
+  pushBox(fortStoneParts, 12.5, 0.32, 0.48, baseX, baseY + 0.74, baseZ + 7.35);
+  pushBox(fortStoneParts, 0.48, 0.32, 15.2, baseX - 6.0, baseY + 0.74, baseZ);
+  pushBox(fortStoneParts, 0.48, 0.32, 5.4, baseX + 6.0, baseY + 0.74, baseZ - 4.9);
+  pushBox(fortStoneParts, 0.48, 0.32, 5.4, baseX + 6.0, baseY + 0.74, baseZ + 4.9);
+  pushBox(fortStoneParts, 7.6, 0.24, 0.4, baseX - 0.8, baseY + 1.50, baseZ - 4.5);
+  pushBox(fortStoneParts, 7.6, 0.24, 0.4, baseX - 0.8, baseY + 1.50, baseZ + 4.5);
+  pushBox(fortStoneParts, 0.4, 0.24, 9.4, baseX - 4.4, baseY + 1.50, baseZ);
+  // 踏阶两侧斜向石护帮
+  pushBox(fortStoneParts, 2.35, 0.64, 0.34, baseX + 5.15, baseY + 0.48, baseZ - 2.05, 0, 0, -0.32);
+  pushBox(fortStoneParts, 2.35, 0.64, 0.34, baseX + 5.15, baseY + 0.48, baseZ + 2.05, 0, 0, -0.32);
+
+  pushBox(fortTimberParts, 11.4, 0.22, 14.2, baseX, baseY + 0.86, baseZ);
+  pushBox(fortTimberParts, 6.8, 0.22, 8.6, baseX - 0.8, baseY + 1.62, baseZ);
   for (let st = 0; st < 4; st++) {
-    pushTimberBox(fortTimberParts, 0.72, 0.24, 3.8, baseX + 5.75 - st * 0.52, baseY + 0.12 + st * 0.21, baseZ);
+    pushBox(fortTimberParts, 0.72, 0.24, 3.8, baseX + 5.75 - st * 0.52, baseY + 0.12 + st * 0.21, baseZ);
   }
   for (let i = -3; i <= 3; i++) {
     if (Math.abs(i) <= 1) continue;
-    pushTimberCyl(fortTimberParts, 0.09, 0.11, 0.95, 6, baseX + 5.5, baseY + 1.32, baseZ + i * 2.1);
+    pushCyl(fortTimberParts, 0.09, 0.11, 0.95, 6, baseX + 5.5, baseY + 1.32, baseZ + i * 2.1);
   }
+  // 前檐护栏横木
+  pushBox(fortTimberParts, 0.14, 0.12, 4.4, baseX + 5.5, baseY + 1.72, baseZ - 4.35);
+  pushBox(fortTimberParts, 0.14, 0.12, 4.4, baseX + 5.5, baseY + 1.72, baseZ + 4.35);
+
+  // 四柱重檐披檐点将亭
   for (const px of [-3.6, 2.0]) {
     for (const pz of [-3.6, 3.6]) {
-      pushTimberCyl(fortTimberParts, 0.14, 0.17, 3.35, 8, baseX + px, baseY + 3.25, baseZ + pz);
+      pushCyl(fortTimberParts, 0.15, 0.18, 3.45, 8, baseX + px, baseY + 3.3, baseZ + pz);
     }
   }
-  pushTimberBox(fortTimberParts, 6.2, 0.28, 7.6, baseX - 0.8, baseY + 4.78, baseZ);
-  const daisRoof = new THREE.ConeGeometry(5.6, 1.75, 4);
-  daisRoof.rotateY(Math.PI * 0.25);
-  daisRoof.translate(baseX - 0.8, baseY + 5.65, baseZ);
-  fortRoofParts.push(normPropGeo(daisRoof));
-  daisRoof.dispose();
-  pushTimberCyl(fortIronParts, 0.06, 0.14, 0.7, 8, baseX - 0.8, baseY + 6.72, baseZ);
-  // 双战鼓与铜锣架
+  pushBox(fortTimberParts, 6.2, 0.28, 7.8, baseX - 0.8, baseY + 4.82, baseZ);
+  const lowerRoof = new THREE.ConeGeometry(5.85, 1.35, 4);
+  lowerRoof.rotateY(Math.PI * 0.25);
+  lowerRoof.translate(baseX - 0.8, baseY + 5.42, baseZ);
+  fortRoofParts.push(normPropGeo(lowerRoof));
+  lowerRoof.dispose();
+  const upperRoof = new THREE.ConeGeometry(4.15, 1.25, 4);
+  upperRoof.rotateY(Math.PI * 0.25);
+  upperRoof.translate(baseX - 0.8, baseY + 6.22, baseZ);
+  fortRoofParts.push(normPropGeo(upperRoof));
+  upperRoof.dispose();
+  pushCyl(fortIronParts, 0.06, 0.14, 0.65, 8, baseX - 0.8, baseY + 6.95, baseZ);
+
+  // 双漆红牛皮战鼓（木鼓架 + 红漆鼓身 + 鼓面 + 铁环）
   for (const dz of [-4.2, 4.2]) {
-    pushTimberBox(fortTimberParts, 0.95, 0.85, 0.95, baseX + 3.5, baseY + 1.28, baseZ + dz);
-    pushTimberCyl(fortIronParts, 0.44, 0.44, 0.72, 10, baseX + 3.5, baseY + 1.82, baseZ + dz, 0, Math.PI * 0.5);
+    const drumY = baseY + 1.82;
+    pushBox(fortTimberParts, 0.96, 0.72, 0.14, baseX + 3.5, baseY + 1.24, baseZ + dz - 0.42);
+    pushBox(fortTimberParts, 0.96, 0.72, 0.14, baseX + 3.5, baseY + 1.24, baseZ + dz + 0.42);
+    pushBox(fortTimberParts, 0.78, 0.16, 0.92, baseX + 3.5, baseY + 1.12, baseZ + dz);
+    pushCyl(fortDrumParts, 0.46, 0.46, 0.74, 12, baseX + 3.5, drumY, baseZ + dz, 0, Math.PI * 0.5);
+    pushCyl(fortDrumHeadParts, 0.43, 0.43, 0.78, 12, baseX + 3.5, drumY, baseZ + dz, 0, Math.PI * 0.5);
+    pushCyl(fortIronParts, 0.47, 0.47, 0.08, 12, baseX + 3.24, drumY, baseZ + dz, 0, Math.PI * 0.5);
+    pushCyl(fortIronParts, 0.47, 0.47, 0.08, 12, baseX + 3.76, drumY, baseZ + dz, 0, Math.PI * 0.5);
   }
-  // 车营炮械整备棚（西南侧，展示备用炮管与铁弹垛，不挡行军队列）
+
+  // 2B. 西南车营佛郎机 / 虎蹲炮车教学整备区（仅限 training）
   const ordX = baseX - 3.0;
   const ordZ = baseZ - 16.0;
   const ordY = sampleTerrainHeight(ordX, ordZ);
-  pushTimberBox(fortTimberParts, 6.2, 0.18, 4.4, ordX, ordY + 0.09, ordZ);
-  for (const px of [-2.7, 2.7]) {
-    for (const pz of [-1.8, 1.8]) {
-      pushTimberCyl(fortTimberParts, 0.1, 0.12, 2.4, 6, ordX + px, ordY + 1.2, ordZ + pz);
+  pushBox(fortTimberParts, 6.8, 0.18, 4.8, ordX, ordY + 0.09, ordZ);
+  for (const px of [-2.9, 2.9]) {
+    for (const pz of [-2.0, 2.0]) {
+      pushCyl(fortTimberParts, 0.1, 0.12, 2.45, 6, ordX + px, ordY + 1.22, ordZ + pz);
     }
   }
-  pushTimberBox(fortRoofParts, 6.8, 0.22, 4.9, ordX, ordY + 2.45, ordZ, 0, 0.16, 0);
-  pushTimberCyl(fortIronParts, 0.15, 0.2, 2.1, 10, ordX, ordY + 0.65, ordZ, 0, Math.PI * 0.5);
-  pushTimberBox(fortTimberParts, 1.5, 0.46, 0.85, ordX, ordY + 0.35, ordZ);
+  pushBox(fortRoofParts, 7.4, 0.22, 5.3, ordX, ordY + 2.48, ordZ, 0, 0.16, 0);
 
-  const flagUniforms = {
-    uFlagTime: { value: 0 },
-    uFlagWind: { value: 0.45 },
+  const addSpokedWheel = (wx: number, wy: number, wz: number, radius: number): void => {
+    const rim = new THREE.TorusGeometry(radius, 0.06, 6, 12);
+    pushTransformed(fortIronParts, rim, wx, wy, wz, 0, 0, 0);
+    pushCyl(fortTimberParts, 0.11, 0.11, 0.22, 8, wx, wy, wz, Math.PI * 0.5, 0, 0);
+    for (let sp = 0; sp < 4; sp++) {
+      const ang = (sp * Math.PI) / 4;
+      pushBox(fortTimberParts, 0.065, radius * 1.9, 0.065, wx, wy, wz, 0, 0, ang);
+    }
   };
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x6f533a, roughness: 0.84 });
-  const mingFlagMat = new THREE.MeshStandardMaterial({
-    color: 0xba3a2a,
-    map: tex.canvasTent.map,
-    bumpMap: tex.canvasTent.bumpMap,
-    bumpScale: 0.015,
-    roughness: 0.9,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  patchMainFlagMaterial(mingFlagMat, flagUniforms);
 
-  // 2C. 南北演武草靶架摆设（z = ±34，点缀校场氛围且不挡行军路线）
-  const strawMat = new THREE.MeshStandardMaterial({ color: 0xc2a86b, roughness: 0.96 });
+  // 2 辆佛郎机偏厢炮车（辐条大轮 + 斜厢炮架 + 倾斜木防盾 + 铁箍子母炮管，面向东侧校场）
+  const addFolangjiCart = (cx: number, cz: number, yaw = 0.08): void => {
+    const cy = sampleTerrainHeight(cx, cz);
+    const wheelR = 0.62;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const toW = (lx: number, lz: number) => ({
+      x: cx + lx * cosY + lz * sinY,
+      z: cz - lx * sinY + lz * cosY,
+    });
+    const wl = toW(0, -0.78);
+    const wr = toW(0, 0.78);
+    addSpokedWheel(wl.x, cy + wheelR, wl.z, wheelR);
+    addSpokedWheel(wr.x, cy + wheelR, wr.z, wheelR);
+    // 车轴与斜尾炮架
+    pushCyl(fortTimberParts, 0.075, 0.075, 1.72, 8, cx, cy + wheelR, cz, Math.PI * 0.5, 0, yaw);
+    const trail = toW(-0.85, 0);
+    pushBox(fortTimberParts, 2.25, 0.2, 0.52, trail.x, cy + 0.48, trail.z, yaw, 0, 0.21);
+    // 偏厢木护盾（带射孔缺口）
+    const shield = toW(0.32, 0);
+    pushBox(fortTimberParts, 0.12, 1.15, 1.24, shield.x, cy + 0.84, shield.z, yaw, 0, -0.18);
+    // 佛郎机铁炮管 + 三道加强铁箍 + 尾部子铳槽块
+    const brl = toW(0.45, 0);
+    pushCyl(fortIronParts, 0.11, 0.155, 2.05, 10, brl.x, cy + 0.86, brl.z, 0, -Math.PI * 0.5 + 0.06, yaw);
+    for (const ringOff of [-0.45, 0.05, 0.55]) {
+      const rp = toW(0.45 + ringOff, 0);
+      pushCyl(fortIronParts, 0.165, 0.165, 0.09, 10, rp.x, cy + 0.86 + ringOff * 0.06, rp.z, 0, -Math.PI * 0.5 + 0.06, yaw);
+    }
+    const breech = toW(-0.22, 0);
+    pushBox(fortIronParts, 0.42, 0.24, 0.26, breech.x, cy + 0.82, breech.z, yaw);
+  };
+
+  addFolangjiCart(ordX + 0.6, ordZ - 0.5, 0.04);
+  addFolangjiCart(ordX + 4.8, ordZ - 2.6, 0.14);
+
+  // 1 门虎蹲炮教具（短粗铁箍炮管仰角 ~18° + 双铁抓爪前支腿 + 后驻锄）
+  const hdX = ordX + 4.4;
+  const hdZ = ordZ + 1.35;
+  const hdY = sampleTerrainHeight(hdX, hdZ);
+  pushCyl(fortIronParts, 0.13, 0.17, 1.22, 10, hdX + 0.12, hdY + 0.46, hdZ, 0, -Math.PI * 0.5 + 0.31, -0.08);
+  pushCyl(fortIronParts, 0.185, 0.185, 0.09, 10, hdX + 0.32, hdY + 0.52, hdZ, 0, -Math.PI * 0.5 + 0.31, -0.08);
+  pushCyl(fortIronParts, 0.04, 0.05, 0.62, 6, hdX + 0.38, hdY + 0.28, hdZ - 0.26, -0.26, -0.18);
+  pushCyl(fortIronParts, 0.04, 0.05, 0.62, 6, hdX + 0.38, hdY + 0.28, hdZ + 0.26, 0.26, -0.18);
+  pushBox(fortTimberParts, 0.72, 0.16, 0.48, hdX - 0.36, hdY + 0.12, hdZ, -0.08);
+
+  // 备用铁弹垛、火药木箱与靠架备用轮
+  pushBox(fortTimberParts, 0.95, 0.55, 0.65, ordX - 1.8, ordY + 0.44, ordZ + 1.45, 0.18);
+  pushBox(fortTimberParts, 0.75, 0.46, 0.55, ordX - 0.85, ordY + 0.40, ordZ + 1.55, -0.12);
+  for (const [bx, bz] of [
+    [ordX + 1.9, ordZ + 1.6],
+    [ordX + 2.24, ordZ + 1.6],
+    [ordX + 2.07, ordZ + 1.9],
+  ]) {
+    const ball = new THREE.SphereGeometry(0.14, 8, 6);
+    pushTransformed(fortIronParts, ball, bx, ordY + 0.28, bz);
+  }
+  const topBall = new THREE.SphereGeometry(0.14, 8, 6);
+  pushTransformed(fortIronParts, topBall, ordX + 2.07, ordY + 0.49, ordZ + 1.7);
+
+  // 2C. 东侧靶场木靶墙与南北演武草靶架
+  const strawMat = new THREE.MeshStandardMaterial({ color: 0x9c8656, roughness: 0.96 });
   const targetDiscGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.28, 12);
   targetDiscGeo.rotateZ(Math.PI * 0.5);
   const targetStandGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.5, 6);
@@ -1927,85 +2656,350 @@ export function buildTrainingEnvironment(
       propsGroup.add(disc);
     }
   }
+  // 东侧演武木靶墙（x = 68）
+  for (const tz of [-16, 0, 16]) {
+    const ty = sampleTerrainHeight(68, tz);
+    pushCyl(fortTimberParts, 0.07, 0.09, 2.1, 6, 68, ty + 1.0, tz - 1.1);
+    pushCyl(fortTimberParts, 0.07, 0.09, 2.1, 6, 68, ty + 1.0, tz + 1.1);
+    pushBox(fortTimberParts, 0.14, 1.35, 2.35, 68, ty + 1.28, tz);
+  }
 
-  // 点将台与整备棚按材质合批。
-  const emitBatchedGroup = (parts: THREE.BufferGeometry[], mat: THREE.Material): void => {
+  // 2D. 铁火盆、松木火把与 #FF8C2A 动态暖橙点光池
+  interface FireSourceDef {
+    x: number;
+    y: number;
+    z: number;
+    kind: 'brazier' | 'torch';
+    heroPriority: number;
+    baseIntensity: number;
+    phase: number;
+  }
+
+  const fireSources: FireSourceDef[] = [];
+  const registerBrazier = (
+    fx: number,
+    fz: number,
+    heroPriority: number,
+    baseIntensity: number,
+    yOverride?: number,
+  ): void => {
+    const fy = yOverride ?? sampleTerrainHeight(fx, fz);
+    // 锻铁三足与宽口盆体（合批进 fortIronParts）
+    for (let leg = 0; leg < 3; leg++) {
+      const ang = (leg * Math.PI * 2) / 3 + 0.4;
+      const lx = fx + Math.cos(ang) * 0.32;
+      const lz = fz + Math.sin(ang) * 0.32;
+      pushCyl(fortIronParts, 0.04, 0.055, 0.66, 6, lx, fy + 0.3, lz, Math.sin(ang) * 0.25, -Math.cos(ang) * 0.25);
+    }
+    pushCyl(fortIronParts, 0.56, 0.28, 0.38, 10, fx, fy + 0.64, fz);
+    pushCyl(fortIronParts, 0.59, 0.56, 0.08, 10, fx, fy + 0.84, fz);
+    fireSources.push({
+      x: fx,
+      y: fy + 0.96,
+      z: fz,
+      kind: 'brazier',
+      heroPriority,
+      baseIntensity,
+      phase: fireSources.length * 1.37,
+    });
+  };
+
+  const registerTorch = (
+    tx: number,
+    tz: number,
+    heroPriority: number,
+    baseIntensity: number,
+  ): void => {
+    const ty = sampleTerrainHeight(tx, tz);
+    pushCyl(fortTimberParts, 0.055, 0.075, 2.35, 6, tx, ty + 1.15, tz);
+    pushCyl(fortIronParts, 0.13, 0.08, 0.24, 8, tx, ty + 2.38, tz);
+    fireSources.push({
+      x: tx,
+      y: ty + 2.64,
+      z: tz,
+      kind: 'torch',
+      heroPriority,
+      baseIntensity,
+      phase: fireSources.length * 1.61 + 0.5,
+    });
+  };
+
+  // 点将台踏阶两侧、台上四角、炮械整备区与前线列阵火盆（注意避开队列出生站位）
+  registerBrazier(baseX + 7.0, baseZ - 3.4, 24, 23);
+  registerBrazier(baseX + 7.0, baseZ + 3.4, 24, 23);
+  registerBrazier(baseX - 2.2, baseZ - 3.9, 14, 17, baseY + 1.72);
+  registerBrazier(baseX - 2.2, baseZ + 3.9, 14, 17, baseY + 1.72);
+  registerBrazier(ordX + 1.4, ordZ + 2.2, 20, 20);
+  registerBrazier(-69.5, -13.5, 16, 18);
+  registerBrazier(-69.5, 13.5, 16, 18);
+  registerBrazier(-37.5, -14.2, 12, 17);
+  registerBrazier(-37.5, 14.2, 12, 17);
+  registerBrazier(-8.0, -16.5, 10, 16);
+  registerBrazier(-8.0, 16.5, 10, 16);
+  const { x: campX, z: campZ } = TRAINING_WORLD.enemyCampCenter;
+  const campY = sampleTerrainHeight(campX, campZ);
+  registerBrazier(campX - 0.8, campZ - 22.2, 8, 16);
+  registerBrazier(campX - 0.8, campZ + 22.2, 8, 16);
+
+  // 松木火把
+  registerTorch(baseX + 5.8, baseZ - 6.8, 14, 13);
+  registerTorch(baseX + 5.8, baseZ + 6.8, 14, 13);
+  registerTorch(ordX - 2.8, ordZ - 3.2, 12, 13);
+  registerTorch(-18, -33.2, 4, 11);
+  registerTorch(-18, 33.2, 4, 11);
+  registerTorch(18, -33.2, 4, 11);
+  registerTorch(18, 33.2, 4, 11);
+  registerTorch(campX + 1.5, campZ - 14.0, 6, 12);
+  registerTorch(campX + 1.5, campZ + 14.0, 6, 12);
+
+  // 炽热炭堆（InstancedMesh，1 DC）
+  const coalGeo = new THREE.DodecahedronGeometry(0.32, 0);
+  coalGeo.scale(1.0, 0.55, 1.0);
+  const coalMat = new THREE.MeshStandardMaterial({
+    color: 0x3b180c,
+    emissive: 0xff6218,
+    emissiveIntensity: 2.35,
+    roughness: 0.72,
+  });
+  const coalInst = new THREE.InstancedMesh(coalGeo, coalMat, fireSources.length);
+  coalInst.name = 'training_brazier_coals';
+  const fireDummy = new THREE.Object3D();
+  for (let i = 0; i < fireSources.length; i++) {
+    const fs = fireSources[i];
+    fireDummy.position.set(fs.x, fs.y - (fs.kind === 'brazier' ? 0.1 : 0.14), fs.z);
+    const sc = fs.kind === 'brazier' ? 1.18 : 0.42;
+    fireDummy.scale.set(sc, sc * 0.85, sc);
+    fireDummy.rotation.set(0, fs.phase, 0);
+    fireDummy.updateMatrix();
+    coalInst.setMatrixAt(i, fireDummy.matrix);
+  }
+  coalInst.instanceMatrix.needsUpdate = true;
+  propsGroup.add(coalInst);
+
+  // 交叉火焰面（InstancedMesh + Additive glowSprite，1 DC，排除出 GTAO）
+  const flamePlaneA = new THREE.PlaneGeometry(0.95, 1.35);
+  flamePlaneA.translate(0, 0.45, 0);
+  const flamePlaneB = new THREE.PlaneGeometry(0.95, 1.35);
+  flamePlaneB.rotateY(Math.PI * 0.5);
+  flamePlaneB.translate(0, 0.45, 0);
+  const flameGeo = mergeGeometries([flamePlaneA, flamePlaneB], false)!;
+  flamePlaneA.dispose();
+  flamePlaneB.dispose();
+
+  const flameMat = new THREE.MeshBasicMaterial({
+    map: tex.glowSprite,
+    color: 0xff8c2a,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const flameInst = new THREE.InstancedMesh(flameGeo, flameMat, fireSources.length);
+  flameInst.name = 'training_brazier_flames';
+  flameInst.userData.excludeFromAO = true;
+  propsGroup.add(flameInst);
+
+  const updateFlameMatrices = (timeSec: number): void => {
+    for (let i = 0; i < fireSources.length; i++) {
+      const fs = fireSources[i];
+      const baseS = fs.kind === 'brazier' ? 1.15 : 0.62;
+      const flicker =
+        0.92 +
+        0.14 * Math.sin(timeSec * 8.4 + fs.phase) +
+        0.08 * Math.cos(timeSec * 14.3 + fs.phase * 1.7);
+      fireDummy.position.set(fs.x, fs.y - 0.18, fs.z);
+      fireDummy.rotation.set(0, fs.phase + Math.sin(timeSec * 2.1 + fs.phase) * 0.14, 0);
+      fireDummy.scale.set(baseS * (0.94 + flicker * 0.08), baseS * flicker * 1.16, baseS * (0.94 + flicker * 0.08));
+      fireDummy.updateMatrix();
+      flameInst.setMatrixAt(i, fireDummy.matrix);
+    }
+    flameInst.instanceMatrix.needsUpdate = true;
+  };
+  updateFlameMatrices(0);
+
+  // 火盆上升火星粒子（Points，1 DC，t=0 即预填充使暂停画面也可见火星）
+  const EMBER_COUNT = 132;
+  const emberPositions = new Float32Array(EMBER_COUNT * 3);
+  const emberPhases = new Float32Array(EMBER_COUNT);
+  const emberSourceIdx = new Uint16Array(EMBER_COUNT);
+  for (let i = 0; i < EMBER_COUNT; i++) {
+    emberSourceIdx[i] = i % fireSources.length;
+    emberPhases[i] = rng();
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  const emberPosAttr = new THREE.BufferAttribute(emberPositions, 3);
+  emberPosAttr.setUsage(THREE.DynamicDrawUsage);
+  emberGeo.setAttribute('position', emberPosAttr);
+  const emberMat = new THREE.PointsMaterial({
+    color: 0xff9a34,
+    map: tex.glowSprite,
+    size: 0.42,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const emberPoints = new THREE.Points(emberGeo, emberMat);
+  emberPoints.name = 'training_brazier_embers';
+  emberPoints.userData.excludeFromAO = true;
+  emberPoints.frustumCulled = false;
+  propsGroup.add(emberPoints);
+
+  const updateEmbers = (timeSec: number): void => {
+    for (let i = 0; i < EMBER_COUNT; i++) {
+      const fs = fireSources[emberSourceIdx[i]];
+      const life = (emberPhases[i] + timeSec * 0.38) % 1;
+      const sway = Math.sin(timeSec * 3.2 + i * 1.9) * 0.24 * life;
+      emberPositions[i * 3] = fs.x + sway + life * 0.72;
+      emberPositions[i * 3 + 1] = fs.y + life * (fs.kind === 'brazier' ? 3.2 : 2.1);
+      emberPositions[i * 3 + 2] = fs.z + Math.cos(timeSec * 2.7 + i * 1.3) * 0.22 * life + life * 0.35;
+    }
+    emberPosAttr.needsUpdate = true;
+  };
+  updateEmbers(0);
+
+  // 动态 #FF8C2A 暖橙 PointLight 池（控制 6 盏，兼顾性能与冷暖高光对撞）
+  const fireLightPoolGroup = new THREE.Group();
+  fireLightPoolGroup.name = 'training_fire_light_pool';
+  const LIGHT_POOL_SIZE = 6;
+  const fireLights: THREE.PointLight[] = [];
+  for (let i = 0; i < LIGHT_POOL_SIZE; i++) {
+    const pl = new THREE.PointLight('#FF8C2A', 18, 40, 1.3);
+    fireLights.push(pl);
+    fireLightPoolGroup.add(pl);
+  }
+  propsGroup.add(fireLightPoolGroup);
+
+  const updateFireLightPool = (timeSec: number, camPos?: THREE.Vector3): void => {
+    const ranked = fireSources
+      .map((fs, idx) => {
+        const dist = camPos
+          ? Math.hypot(fs.x - camPos.x, fs.z - camPos.z)
+          : Math.hypot(fs.x - (baseX + 20), fs.z);
+        return { fs, idx, score: dist - fs.heroPriority };
+      })
+      .sort((a, b) => a.score - b.score);
+
+    for (let i = 0; i < LIGHT_POOL_SIZE; i++) {
+      const pick = ranked[i % ranked.length].fs;
+      const flicker =
+        0.90 +
+        0.09 * Math.sin(timeSec * 7.2 + pick.phase) +
+        0.05 * Math.cos(timeSec * 12.6 + pick.phase * 1.4);
+      const pl = fireLights[i];
+      pl.position.set(pick.x, pick.y + 0.55, pick.z);
+      pl.intensity = pick.baseIntensity * flicker;
+    }
+  };
+  updateFireLightPool(0);
+
+  // 2E. 旗海与点将台千总大帅旗（旗杆与枪尖合批至木/铁网格，旗面维持正弦风摆且零荧光描边）
+  const flagUniforms = {
+    uFlagTime: { value: 0 },
+    uFlagWind: { value: 0.58 },
+  };
+  const mingFlagMat = new THREE.MeshStandardMaterial({
+    color: 0xa62f22,
+    map: tex.canvasTent.map,
+    bumpMap: tex.canvasTent.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.9,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  patchMainFlagMaterial(mingFlagMat, flagUniforms);
+
+  const addBanner = (
+    fx: number,
+    fz: number,
+    poleH: number,
+    flagW: number,
+    flagH: number,
+    phase: number,
+    rotY = 0.25,
+    yBase?: number,
+  ): void => {
+    const groundY = yBase ?? sampleTerrainHeight(fx, fz);
+    pushCyl(fortTimberParts, 0.045, 0.068, poleH, 7, fx, groundY + poleH * 0.5, fz);
+    pushCyl(fortIronParts, 0.01, 0.06, 0.24, 6, fx, groundY + poleH + 0.12, fz);
+
+    const flagMesh = createWavingFlagMesh(phase, mingFlagMat, flagW, flagH);
+    flagMesh.position.set(fx + 0.04, groundY + poleH - flagH * 0.62, fz);
+    flagMesh.rotation.y = rotY;
+    propsGroup.add(flagMesh);
+  };
+
+  // 西侧点将台大面千总帅旗 + 两侧校场仪仗旗
+  addBanner(baseX + 3.2, baseZ - 1.2, 7.6, 3.1, 1.55, 0.4, 0.18, baseY + 1.62);
+  addBanner(baseX, baseZ - 4.5, 5.6, 2.0, 1.15, 0.0, 0.25);
+  addBanner(baseX, baseZ + 4.5, 5.6, 2.0, 1.15, 1.8, 0.22);
+  // 校场南北边线与东侧会操界旗（营造旗海纵深）
+  for (const [fx, fz, ph] of [
+    [-64, -22, 0.9],
+    [-64, 22, 2.1],
+    [-26, -26, 3.0],
+    [-26, 26, 4.2],
+    [14, -28, 1.2],
+    [14, 28, 3.7],
+  ]) {
+    addBanner(fx, fz, 5.1, 1.75, 0.98, ph, 0.2);
+  }
+  for (const side of [-1, 1]) {
+    const z = campZ + side * TRAINING_WORLD.captureRadius;
+    addBanner(campX, z, 5.6, 2.05, 1.16, side + 1, 0.24);
+  }
+
+  // 合批建筑、土基、条石、车炮铁件与战鼓
+  const emitBatchedGroup = (parts: THREE.BufferGeometry[], mat: THREE.Material, name: string): void => {
     if (parts.length === 0) return;
     const merged = mergeGeometries(parts, false);
     for (const p of parts) p.dispose();
     if (!merged) return;
     const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = name;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     propsGroup.add(mesh);
   };
-  emitBatchedGroup(fortEarthParts, earthBermMat);
-  emitBatchedGroup(fortTimberParts, woodCrateMat);
-  emitBatchedGroup(fortRoofParts, fortRoofMat);
-  emitBatchedGroup(fortIronParts, fortIronMat);
+  emitBatchedGroup(fortEarthParts, earthBermMat, 'dais_rammed_earth');
+  emitBatchedGroup(fortStoneParts, fortStoneMat, 'dais_stone_curb');
+  emitBatchedGroup(fortTimberParts, woodCrateMat, 'dais_and_artillery_timber');
+  emitBatchedGroup(fortRoofParts, fortRoofMat, 'dais_slate_roof');
+  emitBatchedGroup(fortIronParts, fortIronMat, 'training_artillery_and_braziers_iron');
+  emitBatchedGroup(fortDrumParts, drumLacquerMat, 'dais_war_drums');
+  emitBatchedGroup(fortDrumHeadParts, drumHeadMat, 'dais_drum_heads');
 
-  const poleGeo = new THREE.CylinderGeometry(0.045, 0.065, 5.4, 8);
-  for (const [fx, fz, ph] of [
-    [baseX, baseZ - 4.5, 0.0],
-    [baseX, baseZ + 4.5, 1.8],
-  ]) {
-    const holder = new THREE.Group();
-    holder.position.set(fx, sampleTerrainHeight(fx, fz), fz);
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.y = 2.65;
-    pole.castShadow = true;
-    holder.add(pole);
-    const flagMesh = createWavingFlagMesh(ph, mingFlagMat);
-    flagMesh.position.set(0.04, 4.5, 0);
-    flagMesh.rotation.y = 0.25;
-    holder.add(flagMesh);
-    propsGroup.add(holder);
-  }
-
-  // 东侧露天会操线，两面界旗分列南北，集结区内留空。
-  const { x: campX, z: campZ } = TRAINING_WORLD.enemyCampCenter;
-  const campY = sampleTerrainHeight(campX, campZ);
-  for (const side of [-1, 1]) {
-    const z = campZ + side * TRAINING_WORLD.captureRadius;
-    const holder = new THREE.Group();
-    holder.name = 'muster_boundary_flag';
-    holder.position.set(campX, sampleTerrainHeight(campX, z), z);
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.y = 2.65;
-    holder.add(pole);
-    const banner = createWavingFlagMesh(side + 1, mingFlagMat);
-    banner.position.set(0.04, 4.5, 0);
-    holder.add(banner);
-    propsGroup.add(holder);
-  }
-
+  // 克制的羊皮纸淡金色会操界环（告别荧光大蓝/大红圈）
   const capRingGeo = new THREE.RingGeometry(
-    TRAINING_WORLD.captureRadius - 0.55,
+    TRAINING_WORLD.captureRadius - 0.22,
     TRAINING_WORLD.captureRadius,
     64,
   );
   capRingGeo.rotateX(-Math.PI / 2);
   const capRingMat = new THREE.MeshBasicMaterial({
-    color: 0x5c8ec7,
+    color: 0xd8c28c,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.36,
     depthWrite: false,
   });
   const capRing = new THREE.Mesh(capRingGeo, capRingMat);
-  capRing.position.set(campX, campY + 0.14, campZ);
+  capRing.name = 'training_muster_ring';
+  capRing.position.set(campX, campY + 0.12, campZ);
   capRing.userData.excludeFromAO = true;
   propsGroup.add(capRing);
 
-  const capFillGeo = new THREE.CircleGeometry(TRAINING_WORLD.captureRadius - 0.7, 48);
+  const capFillGeo = new THREE.CircleGeometry(TRAINING_WORLD.captureRadius - 0.4, 48);
   capFillGeo.rotateX(-Math.PI / 2);
   const capFillMat = new THREE.MeshBasicMaterial({
-    color: 0xd9a74a,
+    color: 0xcfb274,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.12,
     depthWrite: false,
   });
   const capFill = new THREE.Mesh(capFillGeo, capFillMat);
-  capFill.position.set(campX, campY + 0.11, campZ);
+  capFill.position.set(campX, campY + 0.1, campZ);
   capFill.scale.setScalar(0.04);
   capFill.visible = false;
   capFill.userData.excludeFromAO = true;
@@ -2013,19 +3007,32 @@ export function buildTrainingEnvironment(
 
   root.add(propsGroup);
 
-  const forestRocks = buildForestAndRocks(tex, rng);
+  const forestRocks = buildForestAndRocks(tex, rng, 'training_overcast');
   root.add(forestRocks);
 
-  const mountains = buildDistantMountainRing(TRAINING_TERRAIN_HALF);
+  const mountains = buildDistantMountainRing(TRAINING_TERRAIN_HALF, 'training_overcast', tex);
   root.add(mountains);
 
   scene.add(root);
 
-  const colDaySky = new THREE.Color('#b5c0ca');
-  const colSunDay = new THREE.Color('#ffe6c4');
+  // GDD §1.2 北极星：早春辽东冷蓝灰阴云/暮色光（#4A5D78 基调）
+  const colOvercastFog = new THREE.Color('#52647d');
+  const colSkyMid = new THREE.Color('#4A5D78');
+  const colSkyZenith = new THREE.Color('#2b394f');
+  const colSkySun = new THREE.Color('#c2d0e2');
+  const colSunOvercast = new THREE.Color('#b6c7dc');
 
-  const update = (timeSec: number): void => {
+  const update = (
+    timeSec: number,
+    _campaignAct?: number,
+    _capturePoints?: readonly CampaignPointVisualState[],
+    camPos?: THREE.Vector3,
+  ): void => {
+    trainTimeUniform.value = timeSec;
     flagUniforms.uFlagTime.value = timeSec;
+    updateFlameMatrices(timeSec);
+    updateEmbers(timeSec);
+    updateFireLightPool(timeSec, camPos);
   };
 
   const applyStageAtmosphere = (
@@ -2035,34 +3042,44 @@ export function buildTrainingEnvironment(
     lights: SceneAtmosphereLights,
   ): void => {
     if (lights.scene.background instanceof THREE.Color) {
-      lights.scene.background.copy(colDaySky);
+      lights.scene.background.copy(colOvercastFog);
     } else {
-      lights.scene.background = colDaySky.clone();
+      lights.scene.background = colOvercastFog.clone();
     }
     if (lights.scene.fog instanceof THREE.FogExp2) {
-      lights.scene.fog.color.copy(colDaySky);
-      lights.scene.fog.density = 0.0017;
+      lights.scene.fog.color.copy(colOvercastFog);
+      lights.scene.fog.density = 0.0024;
     }
     if (lights.skyUpdater) {
-      lights.skyUpdater(colDaySky, 0, 0);
+      lights.skyUpdater(colOvercastFog, 0, 0, {
+        midColor: colSkyMid,
+        zenithColor: colSkyZenith,
+        sunColor: colSkySun,
+        sunGlowStrength: 0.24,
+        cloudContrast: 0.22,
+        brightness: 0.86,
+      });
     } else if (lights.skyMat) {
-      lights.skyMat.color.setScalar(1.0);
+      lights.skyMat.color.setScalar(0.86);
     }
-    lights.sunLight.color.copy(colSunDay);
-    lights.sunLight.intensity = 2.65;
-    lights.hemiLight.intensity = 0.65;
-    lights.rimLight.intensity = 0.44;
-    lights.scene.environmentIntensity = lights.baseEnvIntensity ?? 0.68;
+    lights.sunLight.color.copy(colSunOvercast);
+    lights.sunLight.intensity = 1.65;
+    lights.hemiLight.color.set('#6b83a3');
+    lights.hemiLight.groundColor.set('#2c2f36');
+    lights.hemiLight.intensity = 0.72;
+    lights.rimLight.color.set('#7693b8');
+    lights.rimLight.intensity = 0.58;
+    lights.scene.environmentIntensity = 0.56;
     lights.setNightGradeMix?.(0);
-    flagUniforms.uFlagWind.value = 0.45;
+    flagUniforms.uFlagWind.value = 0.58;
   };
 
   const setCaptureState = (progress: number, captured: boolean): void => {
     const p = captured ? 1 : clamp01(progress);
     capFill.visible = p > 0;
     capFill.scale.setScalar(p);
-    capFillMat.opacity = 0.2 + p * 0.14;
-    capRingMat.color.setHex(p >= 1 ? 0xcf4938 : p > 0 ? 0xd9a74a : 0x5c8ec7);
+    capFillMat.opacity = 0.08 + p * 0.09;
+    capRingMat.color.setHex(p >= 1 ? 0xb85a3a : p > 0 ? 0xdfb460 : 0xd8c28c);
   };
 
   const dispose = (): void => {

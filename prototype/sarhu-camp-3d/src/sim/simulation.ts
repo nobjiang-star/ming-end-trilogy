@@ -23,7 +23,9 @@ import {
   SARHU_OPENING,
   TRAINING_WORLD,
   WORLD,
+  getMapRegion,
   getMaxTraversableSlope,
+  getSarhuBakedTerrain,
   isArtilleryUnit,
   isCavalryUnit,
   isDeepWater,
@@ -70,9 +72,39 @@ import {
   resolveWallCollision,
   selectBestFriendlyFortForGarrison,
   type FortificationDef,
+  type RampLaneDef,
   type RampartSlot,
 } from '../shared/fortifications';
-import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
+import {
+  LEVEL1_CAMPAIGN_JIN_SCALE,
+  LEVEL1_CAPTURE_POINTS,
+  LEVEL1_FORD_REQUIRED,
+  LEVEL1_GARRISON_HOLD_FORD,
+  LEVEL1_GARRISON_HOLD_PASS,
+  LEVEL1_GARRISON_PATROL,
+  LEVEL1_PASS_REQUIRED,
+  LEVEL1_SKIRMISHER_FORD,
+  LEVEL1_SKIRMISHER_PASS,
+  LEVEL1_VANGUARD_CAVALRY_COUNT,
+  LEVEL1_VANGUARD_CAVALRY_ID,
+  LEVEL1_VANGUARD_CAVALRY_LABEL,
+  LEVEL1_VANGUARD_COMPANY_COUNT,
+  LEVEL1_VANGUARD_COMPANY_LABELS,
+  LEVEL1_VANGUARD_LINE_COLS,
+  LEVEL1_VANGUARD_PER_COMPANY,
+  STANDARD_BEARER_ID,
+  level1VanguardCompanyId,
+  level1VanguardSubunitId,
+} from '../shared/level1Campaign';
+import { expandCompanySelectionIds } from '../shared/squadSelection';
+import { CAMPAIGN_CAMP_DRESSING } from '../shared/campaignCampDressing';
+import {
+  FORT_GATE_CLEARANCE_M,
+  FORT_PLATFORM_HEIGHT_M,
+  computePolylineEdgeFrame,
+  pointInPolygonXZ,
+  signedDistanceToPolylineXZ,
+} from '../shared/campaignFortProfile';
 import {
   assignMatchlockRankBands,
   evaluateSquadLosState,
@@ -134,6 +166,28 @@ import {
 } from './formations';
 import { DEPLOYMENT_HINT, POSTURE_GUIDE, DEFENSE_STATIONS, FIELD_GUIDE, fieldGuideRange, TRAINING_ASSEMBLY, TRAINING_COLUMNS, TRAINING_DRILLS, TRAINING_ROSTER, TRAINING_STRENGTH, trainingMemberType, type TrainingPosture } from '../shared/trainingRoster';
 import { CampaignRoutes } from './campaignRoutes';
+import {
+  COMPANY_PASSAGE_TUNING,
+  buildCampaignSpine,
+  companyCircleRadius,
+  estimateCompanyFullDepth,
+  estimateCompanyFullWidth,
+  fillSpineEnvelope,
+  firstConstrictionArc,
+  hasCompanyHints,
+  lastConstrictionArc,
+  layerOffsetForRole,
+  passageKindAt,
+  placeCompanyRingSlot,
+  planCompanyLineFormation,
+  planCompanyLockFormation,
+  planCompanyPointFormation,
+  roleOfUnitType,
+  spineFrameAt,
+  type CampaignSpine,
+  type CompanyFormationPlan,
+  type FormationSquadHint as CompanyHint,
+} from './companyFormations';
 import { UNIT_PROFILES, type UnitProfile } from './unitProfiles';
 
 interface InternalSoldier {
@@ -190,10 +244,13 @@ interface InternalSoldier {
   sepX: number;
   sepZ: number;
   onWall: boolean;
+  onTowerSlot: boolean;
   wallElevation: number;
   garrisonClimbing: boolean;
   dismounting: boolean;
   dismountFortId: string | null;
+  rampPhase: 'none' | 'to_foot' | 'climbing_ramp' | 'climbing_tower' | 'on_wall' | 'to_ramp_top' | 'descending_ramp';
+  rampLaneIdx: number;
   rampartSlotX: number;
   rampartSlotZ: number;
   rampartYOffset: number;
@@ -245,6 +302,8 @@ interface InternalSquad {
   volleyCooldown: number;
   losState: SquadLosState;
   screenState: SquadScreenState;
+  geometricScreenState: SquadScreenState;
+  frontScreenByCompany: boolean;
   exposedAlert: boolean;
   fireMode: RangedFireMode;
   rankCooldowns: [number, number, number];
@@ -278,6 +337,10 @@ interface InternalSquad {
   cavalryPendingVolleyTargetId: string | null;
   cavalryPendingAccuracySum: number;
   isVanguardPlayer: boolean;
+  /** 战役先遣混编队；同队盾/枪/铳共享，点选即整队 */
+  companyId: string | null;
+  marchPaceCap: number;
+  centerSpeed: number;
   waypoints: (Vec2 & { facing?: number })[];
   attackMove: boolean;
   attackMoveResumePt: Vec2 | null;
@@ -293,9 +356,19 @@ interface InternalSquad {
   garrisonRampAssignments: RampartSlot[];
   garrisonAssignedAliveCount: number;
   onWallCount: number;
+  onTowerCount: number;
   gateSynergyCached: boolean;
   nearFortBounds: boolean;
   attackingFortId: string | null;
+  moraleLossThisSec: number;
+  moraleLossSecBucket: number;
+  moraleLossFlankCavThisSec: boolean;
+  cavChargeMoraleHitThisSec: boolean;
+  meleeContactThisStep: boolean;
+  combatEngagedSec: number;
+  combatDisengageSec: number;
+  routImmuneTimer: number;
+  waveringHintTimer: number;
   members: InternalSoldier[];
 }
 
@@ -342,16 +415,54 @@ const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
 const CAV_CHARGE_EVENT_CD = 10.0;
 const UPHILL_SLOPE_THRESHOLD = Math.tan((10 * Math.PI) / 180); // ~0.1763 (10°)
 
-// First two campaign orders are sustained muster checks. IDs remain stable for
-// saved camera/UI bindings. Neither location has a garrison or a gate.
+// P0 士气重构 + 擂鼓稳阵常量（初版待测）
+const MORALE_LOSS_CAP_FRONT = -8; // 初版待测
+const MORALE_LOSS_CAP_FLANK_CAV = -14; // 初版待测
+const CAV_CHARGE_MORALE_CD = 4.0; // 初版待测（与 CAV_CHARGE_EVENT_CD=10 隔离）
+const MELEE_MORALE_HIT_FRONT = 0; // 初版待测
+const MELEE_MORALE_HIT_FLANK = 0.35; // 初版待测
+const MELEE_MORALE_HIT_REAR = 0.55; // 初版待测
+const CASUALTY_LADDER_GT_85 = 0.55; // 初版待测
+const CASUALTY_LADDER_50_TO_85 = 1.0; // 初版待测
+const CASUALTY_LADDER_LT_50 = 1.35; // 初版待测
+const INSTANT_ROUT_MIN_ENGAGE_SEC = 4; // 初版待测
+const INSTANT_ROUT_MIN_CASUALTY = 0.15; // 初版待测
+const BANNER_AURA_RADIUS_M = 45; // 初版待测
+const BANNER_AURA_LOSS_MUL = 0.75; // 初版待测
+const BANNER_AURA_REGEN_PER_SEC = 1.0; // 初版待测
+const MIXED_FRONT_SURVIVAL_SCREEN = 0.35; // 初版待测
+const CHARGE_FATIGUE_CAP_OUT_OF_MELEE = 0.55; // 初版待测
+const WAVERING_RESCUE_HINT_SEC = 7; // 初版待测
+const RALLY_DRUM_MORALE = 14; // 初版待测
+const RALLY_DRUM_IMMUNE_SEC = 5; // 初版待测
+const RALLY_DRUM_CD = 45; // 初版待测
+const RALLY_DRUM_RADIUS_M = 45; // 初版待测
+
+// P1 登墙守垒战斗乘子锁定（初版待测，同步登记于 BALANCE.md；training 无工事不生效）
+export const FORT_COVER_RANGED_TAKEN_MUL = 0.55; // 初版待测（规格 7.3：受远程伤害 -45%）
+export const FORT_COVER_MORALE_MUL = 0.70; // 初版待测（仅 onWall / FORT_COVER 门控连乘）
+export const RAMPART_RANGE_MUL = 1.28; // 初版待测（夯土马道射程）
+export const TOWER_RANGE_MUL = 1.38; // 初版待测（按 towerSlot 触发，禁止以 fort.kind 门控）
+export const RAMPART_RANGED_DMG_MUL = 1.2; // 初版待测（墙头远程输出）
+
+function isRampartGarrisonUnit(unitType: UnitType): boolean {
+  return (
+    unitType === 'ming_archer' ||
+    unitType === 'ming_matchlock' ||
+    unitType === 'laterjin_archer'
+  );
+}
+
+// First two campaign orders are sustained presence checks (【玩法改编 · 初版待测】).
+// IDs remain stable for saved camera/UI bindings. Required counts follow the 200→1000 scale-up.
 const FIELD_ORDERS = LEVEL1_CAPTURE_POINTS.map(point => ({
   ...point,
-  required: point.id === 'cp_suzi_ford' ? 60 : 96,
-  rearRequired: point.id === 'cp_suzi_ford' ? 0 : 24,
+  required: point.id === 'cp_suzi_ford' ? LEVEL1_FORD_REQUIRED : LEVEL1_PASS_REQUIRED,
 }));
-const CROSSING_ORDER = '选中先遣三队，经浅滩前往①渡河接应';
-const MUSTER_ORDER = '后队已到河西，重新全选并前往②东岸集结';
-const WITHDRAW_ORDER = '吉林崖远报已至，选中各队按 R 沿浅滩西撤';
+const FIELD_RECAPTURE_JIN = Math.round(LEVEL1_FORD_REQUIRED * (10 / 60));
+const CROSSING_ORDER = '第一幕：选中先遣各营，涉渡浅滩抢占①木栅渡口营（浑河西岸重车不渡河）';
+const SEIZE_PASS_ORDER = '第二幕：正面强攻或南侧迂回抢占②东坡土垒要隘（后队火器仍滞浑河西岸）';
+const BEACON_ALARM_ORDER = '第三幕：南岸萨尔浒大营告急、吉林崖烽火起——死守要隘或按 R 沿西南撤离路线突围';
 
 export class BattleSimulation {
   private readonly dispatchSource: DispatchReport[];
@@ -387,7 +498,7 @@ export class BattleSimulation {
   private battleStage = 2;
   private jilinReinforcementTriggered = false;
   private capturePoints: CapturePointState[] = [];
-  private readonly fieldCounts = FIELD_ORDERS.map(() => ({ ming: 0, rear: 0, jin: 0 }));
+  private readonly fieldCounts = FIELD_ORDERS.map(() => ({ ming: 0, jin: 0 }));
   private readonly arrivedOnEastBank = new Set<InternalSoldier>();
   private returnedAfterReport = 0;
   private campaignAct = 1;
@@ -416,8 +527,15 @@ export class BattleSimulation {
   private readonly fortBounds: FortBounds[] = [];
   private readonly fortStates: FortificationRuntimeState[] = [];
   private readonly fortStateMap = new Map<string, FortificationRuntimeState>();
+  private readonly mingOwnedFortIds = new Set<string>();
+  private readonly laterjinOwnedFortIds = new Set<string>();
   private readonly breachedFortIds = new Set<string>();
   private readonly fortOutputCache: FortificationRuntimeState[] = [];
+  private readonly cavChargeMoraleCd = new Map<string, number>();
+  private rallyDrumCd = 0;
+  private bannerAnchor: { x: number; z: number } = { x: 0, z: 0 };
+  private hasBannerAnchor = false;
+  private fortCoverMoraleMul = FORT_COVER_MORALE_MUL; // 登墙/箭台负向士气掩护乘子（0.70，初版待测；仅 onWall / FORT_COVER 门控连乘）
 
   // 可复用零 GC 缓冲
   private readonly aliveSqSoldiersScratch: InternalSoldier[] = [];
@@ -437,6 +555,23 @@ export class BattleSimulation {
   ];
   private readonly sepForceScratch: Vec2 = { x: 0, z: 0 };
   private readonly unstuckScratch: Vec2 = { x: 0, z: 0 };
+  private readonly campaignRouteScratch: Vec2 = { x: 0, z: 0 };
+  private campaignMarch: {
+    spine: CampaignSpine;
+    envelope: number[];
+    envelopeTick: number;
+    plan: CompanyFormationPlan;
+    locked: boolean;
+    companyIds: Set<string>;
+    fullAbreastWidth: number;
+    destX: number;
+    destZ: number;
+    vias: Vec2[];
+    narrowed: boolean;
+    passageCleared: boolean;
+    lanes: Map<string, { ax: number; az: number; nx: number; nz: number; half: number }>;
+  } | null = null;
+  private readonly campaignSpinePts: Vec2[] = [];
   private readonly collisionOutScratch: Vec2 = { x: 0, z: 0 };
   private readonly nearestIndexScratch = { index: -1, dist: Infinity };
   private readonly findEnemyOutScratch: { enemy: InternalSoldier | null; dist: number } = {
@@ -482,6 +617,7 @@ export class BattleSimulation {
 
     setActiveScenario(this.scenario);
     this.campaignRoutes = this.scenario === 'sarhu' && this.deployment === 'campaign' ? new CampaignRoutes() : undefined;
+    this.campaignMarch = null;
     invalidateTerrainCache();
 
     this.timeSec = 0;
@@ -513,7 +649,7 @@ export class BattleSimulation {
     this.triggeredCutscenes.clear();
     this.arrivedOnEastBank.clear();
     this.returnedAfterReport = 0;
-    for (const counts of this.fieldCounts) counts.ming = counts.rear = counts.jin = 0;
+    for (const counts of this.fieldCounts) counts.ming = counts.jin = 0;
     this.capturePoints =
       this.scenario === 'sarhu'
         ? LEVEL1_CAPTURE_POINTS.map((cp) => ({
@@ -543,6 +679,10 @@ export class BattleSimulation {
     this.nightTorchIntensity = 0;
     this.noCombatSec = 0;
     this.stalemateWarning = null;
+    this.cavChargeMoraleCd.clear();
+    this.rallyDrumCd = 0;
+    this.bannerAnchor = { x: 0, z: 0 };
+    this.hasBannerAnchor = false;
     this.rngState = 16190301;
 
     this.squads.length = 0;
@@ -567,17 +707,18 @@ export class BattleSimulation {
       this.totalExpectedJin = this.jinInitial;
     } else if (this.deployment === 'campaign') {
       this.activeDispatches = [{ id: 'ford-orders', timeSec: 0, tag: '渡口军令', theater: 'player',
-        title: '【玩法改编】重车留在河西，先遣三队候令',
-        body: `${CROSSING_ORDER}。站稳后，鸟铳与游骑将在河西候令。` }];
+        title: '浑河西岸重车滞留，先锋强渡木栅渡口营',
+        body: `${CROSSING_ORDER}。后队火器仍滞浑河西岸，过不来。` }];
       this.objectiveText = CROSSING_ORDER;
-      const reinforcementScale = .25;
+      const reinforcementScale = LEVEL1_CAMPAIGN_JIN_SCALE;
       this.ai.reset(reinforcementScale);
-      this.spawnCrossingEchelon(false);
+      this.spawnCrossingEchelon();
       this.wave1InitialJin = this.jinInitial;
       this.totalExpectedJin = REINFORCEMENT_WAVES.reduce((total, wave) =>
         total + Math.max(12, Math.round(wave.spec.count * reinforcementScale)), this.jinInitial);
       this.updateSquadDoctrineStates();
       this.refreshSquadStats();
+      this.updateBannerAnchor();
     } else {
       this.activeDispatches = this.dispatchSource;
       this.spawnInitialForces();
@@ -588,6 +729,7 @@ export class BattleSimulation {
         extraJin += Math.max(12, Math.round(w.spec.count * waveScale));
       }
       this.totalExpectedJin = this.wave1InitialJin + extraJin;
+      this.updateBannerAnchor();
     }
     if (this.scenario === 'training' && this.guideIndex < this.guideEnd) this.objectiveText = FIELD_GUIDE[this.guideIndex].text;
     this.processDispatches();
@@ -674,6 +816,11 @@ export class BattleSimulation {
     return this.outcome;
   }
 
+  /** 战役混编队：点选任一盾/枪/铳子队或队 ID，即扩成整队。 */
+  private expandSelectionIds(ids: readonly string[]): string[] {
+    return expandCompanySelectionIds(this.squads, ids);
+  }
+
   public selectAllMingSquads(): void {
     for (const sq of this.squads) {
       sq.selected =
@@ -682,7 +829,7 @@ export class BattleSimulation {
   }
 
   public selectSquads(ids: readonly string[], additive = false): void {
-    const idSet = new Set(ids);
+    const idSet = new Set(this.expandSelectionIds(ids));
     for (const sq of this.squads) {
       if (sq.faction !== 'ming' || !sq.isVanguardPlayer || !this.isDrillSquad(sq.id) || sq.evacuated || sq.aliveCount <= 0) {
         sq.selected = false;
@@ -726,12 +873,18 @@ export class BattleSimulation {
       return null;
     }
 
+    const companyIds = bestSquad.companyId
+      ? this.expandSelectionIds([bestSquad.id])
+      : [bestSquad.id];
+    const companySet = new Set(companyIds);
     if (!additive) {
-      for (const sq of this.squads) sq.selected = sq.id === bestSquad.id;
+      for (const sq of this.squads) sq.selected = companySet.has(sq.id);
     } else {
-      bestSquad.selected = true;
+      for (const sq of this.squads) {
+        if (companySet.has(sq.id)) sq.selected = true;
+      }
     }
-    return bestSquad.id;
+    return bestSquad.companyId ?? bestSquad.id;
   }
 
   public selectSquadsInRect(
@@ -763,7 +916,19 @@ export class BattleSimulation {
         picked.push(sq.id);
       }
     }
-    this.selectSquads(picked, additive);
+    const expanded: string[] = [];
+    const seenCompany = new Set<string>();
+    for (const id of picked) {
+      const sq = this.squadMap.get(id);
+      if (sq?.companyId) {
+        if (seenCompany.has(sq.companyId)) continue;
+        seenCompany.add(sq.companyId);
+        expanded.push(sq.companyId);
+      } else {
+        expanded.push(id);
+      }
+    }
+    this.selectSquads(expanded, additive);
   }
 
   public findSquadAt(
@@ -798,6 +963,490 @@ export class BattleSimulation {
     return bestSquad ? this.toSquadSnapshot(bestSquad) : null;
   }
 
+
+  private hintsFromSquads(squads: InternalSquad[]): CompanyHint[] {
+    return squads.map((sq) => ({
+      companyId: sq.companyId,
+      authorizedCount: sq.initialCount,
+      formationShape: sq.formationShape,
+    }));
+  }
+
+  private beginCampaignMarch(
+    obeying: InternalSquad[],
+    plan: CompanyFormationPlan,
+    destX: number,
+    destZ: number,
+    locked: boolean,
+    options?: { keepColumn?: boolean; vias?: { x: number; z: number }[] },
+  ): void {
+    if (this.scenario !== 'sarhu' || this.deployment !== 'campaign' || plan.companies.length === 0) {
+      this.campaignMarch = null;
+      for (const sq of obeying) sq.marchPaceCap = 0;
+      return;
+    }
+    const prev = this.campaignMarch;
+    let avgX = 0;
+    let avgZ = 0;
+    for (const sq of obeying) {
+      avgX += sq.centerX;
+      avgZ += sq.centerZ;
+    }
+    avgX /= obeying.length;
+    avgZ /= obeying.length;
+    const built = buildCampaignSpine(
+      { x: avgX, z: avgZ },
+      { x: destX, z: destZ },
+      this.campaignSpinePts,
+      options?.vias,
+    );
+    const spine: CampaignSpine = {
+      points: built.points.map((pt) => ({ x: pt.x, z: pt.z })),
+      length: built.length,
+      arc: built.arc.slice(),
+    };
+    const envelope: number[] = [];
+    const nCo = plan.companies.length;
+    const fullW = nCo * plan.companyWidth + Math.max(0, nCo - 1) * COMPANY_PASSAGE_TUNING.COMPANY_GAP_M;
+    fillSpineEnvelope(spine, fullW, envelope);
+    const pathNeedsColumn = plan.pathKind === 'ford' || plan.pathKind === 'gate';
+    const keepColumn = Boolean(options?.keepColumn && prev && (prev.narrowed || !prev.passageCleared || pathNeedsColumn));
+    this.campaignMarch = {
+      spine,
+      envelope,
+      envelopeTick: 0,
+      plan,
+      locked,
+      companyIds: new Set(plan.companies.map((c) => c.companyId)),
+      fullAbreastWidth: fullW,
+      destX,
+      destZ,
+      vias: options?.vias ? options.vias.map((pt) => ({ x: pt.x, z: pt.z })) : [],
+      // 开阔西岸及夺渡后长距改点先按开阔并排推进，临近障口再收列；不要一出发就锁死纵队。
+      narrowed: keepColumn,
+      passageCleared: !keepColumn,
+      lanes: new Map(),
+    };
+    this.updateCampaignMarchAnchors();
+  }
+
+  private projectToSpineArc(cx: number, cz: number): number {
+    const march = this.campaignMarch;
+    if (!march || march.spine.points.length === 0) return 0;
+    const pts = march.spine.points;
+    let bestS = 0;
+    let bestD = Infinity;
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1].x;
+      const az = pts[i - 1].z;
+      const bx = pts[i].x;
+      const bz = pts[i].z;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz || 1;
+      let u = ((cx - ax) * dx + (cz - az) * dz) / lenSq;
+      if (u < 0) u = 0;
+      else if (u > 1) u = 1;
+      const px = ax + dx * u;
+      const pz = az + dz * u;
+      const d = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+      if (d < bestD) {
+        bestD = d;
+        bestS = march.spine.arc[i - 1] + Math.sqrt(lenSq) * u;
+      }
+    }
+    return bestS;
+  }
+
+  private updateCampaignMarchAnchors(): void {
+    const march = this.campaignMarch;
+    if (!march || this.scenario !== 'sarhu') return;
+    march.envelopeTick++;
+    if ((march.envelopeTick & 7) === 0) {
+      fillSpineEnvelope(march.spine, march.fullAbreastWidth, march.envelope);
+    }
+    const byCompany = new Map<string, InternalSquad[]>();
+    for (const sq of this.squads) {
+      if (!sq.companyId || !march.companyIds.has(sq.companyId)) continue;
+      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      // 溃后 STOP / 结阵停步不得永久掉队：战役行军未完成时拉回 MOVE 继续跟脊线。
+      if (sq.command === 'STOP' || sq.command === 'HOLD_FORMATION') {
+        const distDest = hypot(sq.centerX - march.destX, sq.centerZ - march.destZ);
+        if (distDest > 14) sq.command = 'MOVE';
+      }
+      if (
+        sq.command !== 'MOVE' &&
+        sq.command !== 'ATTACK' &&
+        sq.command !== 'CHARGE' &&
+        sq.command !== 'HOLD_FORMATION'
+      ) {
+        continue;
+      }
+      let list = byCompany.get(sq.companyId);
+      if (!list) {
+        list = [];
+        byCompany.set(sq.companyId, list);
+      }
+      list.push(sq);
+    }
+    // 非五队编制的可指挥翼骑：溃后 STOP 时若仍有远目标，继续奔赴（不占并排位）。
+    for (const sq of this.squads) {
+      if (!sq.isVanguardPlayer || sq.companyId || sq.evacuated || sq.aliveCount <= 0) continue;
+      if (sq.command === 'STOP' && hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ) > 10) {
+        sq.command = 'MOVE';
+      }
+    }
+    if (byCompany.size === 0) return;
+
+    const companyW = estimateCompanyFullWidth();
+    const companyDepth = estimateCompanyFullDepth();
+    const firstNarrow = firstConstrictionArc(march.spine, march.envelope, march.fullAbreastWidth, companyW);
+    const lastNarrow = lastConstrictionArc(march.spine, march.envelope, march.fullAbreastWidth, companyW);
+    const pathNeedsColumn = march.plan.pathKind === 'ford' || march.plan.pathKind === 'gate' || firstNarrow >= 0;
+
+    const companyPoint = (list: InternalSquad[]): { x: number; z: number } => {
+      const sh = list.find((sq) => roleOfUnitType(sq.unitType) === 'shield');
+      const src = sh ?? list[0];
+      return { x: src.centerX, z: src.centerZ };
+    };
+    const arcs = new Map<string, number>();
+    let frontArc = 0;
+    let rearTail = Infinity;
+    for (const c of march.plan.companies) {
+      const list = byCompany.get(c.companyId);
+      if (!list) continue;
+      const pt = companyPoint(list);
+      const arc = this.projectToSpineArc(pt.x, pt.z);
+      arcs.set(c.companyId, arc);
+      frontArc = Math.max(frontArc, arc);
+      rearTail = Math.min(rearTail, arc - companyDepth * 0.45);
+    }
+    if (!Number.isFinite(rearTail)) rearTail = 0;
+
+    const clearMargin = COMPANY_PASSAGE_TUNING.EXPAND_CLEAR_MARGIN_M;
+    const minDest = COMPANY_PASSAGE_TUNING.MIN_DEST_EXPAND_DIST_M;
+    const destInsideNarrow = lastNarrow >= 0 && lastNarrow >= march.spine.length - 6;
+    const pastExit = lastNarrow < 0 || rearTail >= lastNarrow + clearMargin;
+
+    if (pathNeedsColumn && !march.passageCleared) {
+      const enterLook = COMPANY_PASSAGE_TUNING.NARROW_ENTER_LOOKAHEAD_M;
+      const approaching = firstNarrow >= 0 && frontArc + enterLook >= firstNarrow;
+      if (approaching || march.narrowed) {
+        march.narrowed = true;
+      }
+      if (march.narrowed && pastExit && lastNarrow >= 0) {
+        // 最后一队队尾已过完障口，才允许展开。距终点 < 8m 不得单独作为展开条件。
+        const leadList = march.plan.companies
+          .map((c) => byCompany.get(c.companyId))
+          .find((list) => list && list.length > 0);
+        let leadDest = Infinity;
+        if (leadList) {
+          const lx = leadList.reduce((s, sq) => s + sq.centerX, 0) / leadList.length;
+          const lz = leadList.reduce((s, sq) => s + sq.centerZ, 0) / leadList.length;
+          leadDest = hypot(lx - march.destX, lz - march.destZ);
+        }
+        if (leadDest >= minDest || rearTail >= march.spine.length - 2) {
+          march.passageCleared = true;
+          march.narrowed = false;
+        }
+        // 若刚过障却已距终点不足 8m，保持纵队走近终点，避免弹回满宽横排。
+      }
+    } else if (pathNeedsColumn && march.passageCleared && !march.narrowed) {
+      const enterLook = COMPANY_PASSAGE_TUNING.NARROW_ENTER_LOOKAHEAD_M;
+      if (firstNarrow >= 0 && !pastExit && frontArc + enterLook >= firstNarrow) {
+        march.passageCleared = false;
+        march.narrowed = true;
+      }
+    } else if (!pathNeedsColumn) {
+      march.narrowed = false;
+      march.passageCleared = true;
+    }
+
+    const useColumn = march.narrowed && !march.passageCleared;
+
+    // 常规 MOVE：按本队（companyId）向含涉渡系数后的最慢兵拉齐；CHARGE 期间 marchPaceCap=0，不向最慢兵拉齐。
+    for (const c of march.plan.companies) {
+      const list = byCompany.get(c.companyId);
+      if (!list) continue;
+      const anyCharging = list.some((sq) => sq.command === 'CHARGE');
+      if (anyCharging) {
+        for (const sq of list) sq.marchPaceCap = 0;
+        continue;
+      }
+      let cap = Infinity;
+      for (const sq of list) {
+        if (sq.aliveCount <= 0) continue;
+        const profile = UNIT_PROFILES[sq.unitType];
+        const fordMul = sq.inFord ? profile.fordSpeedMul : 1.0;
+        cap = Math.min(cap, profile.moveSpeed * fordMul);
+      }
+      if (!Number.isFinite(cap)) cap = 0;
+      for (const sq of list) sq.marchPaceCap = cap;
+    }
+
+    // 五队各自按自己的脊线进度走自己的车道，禁止共用 leadArc 让后队停等前队；
+    // 按当前脊线进度由前到后排布，3 车道时仅保持防追尾间距，前方空出可超入。
+    const activeCompanies = march.plan.companies.filter((c) => byCompany.has(c.companyId));
+    const ordered = [...activeCompanies].sort((a, b) => {
+      const da = (arcs.get(b.companyId) ?? 0) - (arcs.get(a.companyId) ?? 0);
+      if (Math.abs(da) > 1.5) return da;
+      const dr = (a.passage?.rank ?? 0) - (b.passage?.rank ?? 0);
+      if (dr !== 0) return dr;
+      return a.companyIndex - b.companyIndex;
+    });
+
+    // 平时按 3 车道并行（与浅滩 3 队并排一致），仅实际进入门道（localKind === 'gate'）时收为 2 队并进，
+    // 避免两寨间 200m 开阔坡地全程压成 2 车道拖慢后队。
+    const activeLanes = COMPANY_PASSAGE_TUNING.FORD_MAX_ABREAST;
+    const laneSpacing = companyW + COMPANY_PASSAGE_TUNING.COMPANY_GAP_M;
+    const laneLatOf = (lane: number): number => (lane - (activeLanes - 1) / 2) * laneSpacing;
+    const gateCols = Math.max(
+      4,
+      Math.floor((COMPANY_PASSAGE_TUNING.GATE_COMPANY_WIDTH_CAP_M - 1.6) / 1.26 + 1),
+    );
+    const laneOccupied: Array<Array<{ arc: number; targetArc: number; arrived: boolean }>> = Array.from(
+      { length: activeLanes },
+      () => [],
+    );
+    // 夺隘（终点即障口）用短错距，避免 22m 鱼贯把后队甩出占点半径；过滩穿行仍用标准 22m。
+    const stagger =
+      march.plan.destKind === 'gate' || destInsideNarrow
+        ? Math.min(8, COMPANY_PASSAGE_TUNING.COLUMN_STAGGER_M * 0.35)
+        : COMPANY_PASSAGE_TUNING.COLUMN_STAGGER_M;
+    const lookahead = COMPANY_PASSAGE_TUNING.COLUMN_LOOKAHEAD_M;
+    const terrain = getSarhuBakedTerrain();
+    const safeLaneAnchor = (
+      fx: number,
+      fz: number,
+      fnx: number,
+      fnz: number,
+      desiredLat: number,
+      allowCampInterior: boolean,
+    ): { x: number; z: number } => {
+      const scales = [1.0, 0.75, 0.5, 0.25, 0.0];
+      for (let si = 0; si < scales.length; si++) {
+        const latTry = desiredLat * scales[si];
+        const cx = fx + fnx * latTry;
+        const cz = fz + fnz * latTry;
+        if (!terrain.isPassable(cx, cz, false) || isDeepWater(cx, cz)) continue;
+        // 绕营行军时禁止把侧车道偏进木栅/土垒墙体或营内，避免卡死在栅墙外
+        if (resolveWallCollision(this.scenario, cx, cz, 2.5, this.breachedFortIds, allowCampInterior).collided) continue;
+        if (!allowCampInterior) {
+          let hitsCamp = false;
+          for (const camp of CAMPAIGN_CAMP_DRESSING) {
+            if (signedDistanceToPolylineXZ(camp.polylineVerts, cx, cz) < 3) {
+              hitsCamp = true;
+              break;
+            }
+          }
+          if (hitsCamp) continue;
+        }
+        // 确认队宽侧缘不探入深水，避免侧车道把整队钉死在河岸深水边
+        const lx = cx - fnx * 6.0;
+        const lz = cz - fnz * 6.0;
+        const rx = cx + fnx * 6.0;
+        const rz = cz + fnz * 6.0;
+        if (isDeepWater(lx, lz) || isDeepWater(rx, rz)) continue;
+        return { x: cx, z: cz };
+      }
+      return nudgeToSafeTerrain(fx, fz, 0.9, false);
+    };
+
+    for (const c of ordered) {
+      const list = byCompany.get(c.companyId);
+      if (!list) continue;
+      const arc = arcs.get(c.companyId) ?? 0;
+      const cx0 = list.reduce((s, sq) => s + sq.centerX, 0) / list.length;
+      const cz0 = list.reduce((s, sq) => s + sq.centerZ, 0) / list.length;
+      const distDest = hypot(cx0 - c.destX, cz0 - c.destZ);
+      const atDest = distDest < 6 && (march.passageCleared || !pathNeedsColumn || destInsideNarrow);
+      const passedEnd =
+        (arc >= march.spine.length - 3 && march.passageCleared) ||
+        (destInsideNarrow && arc >= march.spine.length - 6);
+      const arrived = atDest || passedEnd;
+      const passage = c.passage ?? c.layout;
+      let ax: number;
+      let az: number;
+      let facing: number;
+      let nx: number;
+      let nz: number;
+      let inGateNow = false;
+      if (arrived) {
+        ax = c.destX;
+        az = c.destZ;
+        facing = c.destFacing;
+        nx = Math.cos(facing);
+        nz = -Math.sin(facing);
+        if (useColumn) {
+          const curLane = clamp(passage.file, 0, activeLanes - 1);
+          laneOccupied[curLane].push({ arc, targetArc: march.spine.length, arrived: true });
+        }
+      } else if (useColumn) {
+        const ownDesired = Math.min(march.spine.length, arc + lookahead);
+        let lane = clamp(passage.file, 0, activeLanes - 1);
+
+        const blockingTargetInLane = (testLane: number): number | null => {
+          let closestBlocker: number | null = null;
+          for (const occ of laneOccupied[testLane]) {
+            if (occ.arrived && destInsideNarrow) continue;
+            if (occ.targetArc <= ownDesired + stagger - 0.5 && occ.arc >= arc - 2) {
+              if (closestBlocker === null || occ.targetArc < closestBlocker) {
+                closestBlocker = occ.targetArc;
+              }
+            }
+          }
+          return closestBlocker;
+        };
+
+        let blockerTarget = blockingTargetInLane(lane);
+
+        // 非锁阵且多车道时：本车道前方被阻、其他车道前方空出则超入。
+        if (blockerTarget !== null && !march.locked && activeLanes >= 2) {
+          let bestAlt = -1;
+          let bestDist = Infinity;
+          for (let alt = 0; alt < activeLanes; alt++) {
+            if (alt === lane) continue;
+            const altBlocker = blockingTargetInLane(alt);
+            const hasAdjacent = laneOccupied[alt].some(
+              (occ) => !occ.arrived && Math.abs(occ.arc - arc) < stagger * 0.75,
+            );
+            if (altBlocker === null && !hasAdjacent) {
+              const d = Math.abs(alt - lane);
+              if (d < bestDist) {
+                bestDist = d;
+                bestAlt = alt;
+              }
+            }
+          }
+          if (bestAlt >= 0) {
+            lane = bestAlt;
+            passage.file = bestAlt;
+            passage.lat = laneLatOf(bestAlt);
+            blockerTarget = null;
+          }
+        }
+
+        let targetArc = ownDesired;
+        if (blockerTarget !== null) {
+          targetArc = Math.min(ownDesired, Math.max(0, blockerTarget - stagger));
+        }
+
+        const frame = spineFrameAt(march.spine, targetArc);
+        const localKind = passageKindAt(frame.x, frame.z);
+        inGateNow = localKind === 'gate';
+        const lat =
+          localKind === 'gate' && activeLanes > COMPANY_PASSAGE_TUNING.GATE_MAX_ABREAST
+            ? ((lane % COMPANY_PASSAGE_TUNING.GATE_MAX_ABREAST) -
+                (COMPANY_PASSAGE_TUNING.GATE_MAX_ABREAST - 1) / 2) *
+              (COMPANY_PASSAGE_TUNING.GATE_COMPANY_WIDTH_CAP_M + COMPANY_PASSAGE_TUNING.MIN_COMPANY_GAP_M)
+            : laneLatOf(lane);
+        const allowDestCamp =
+          inGateNow ||
+          (march.plan.destKind === 'gate' && hypot(frame.x - march.destX, frame.z - march.destZ) < 44);
+        const safePt = safeLaneAnchor(frame.x, frame.z, frame.nx, frame.nz, lat, allowDestCamp);
+        ax = safePt.x;
+        az = safePt.z;
+        facing = Math.atan2(frame.tx, frame.tz);
+        nx = frame.nx;
+        nz = frame.nz;
+        laneOccupied[lane].push({ arc, targetArc, arrived: false });
+      } else {
+        // 开阔接近：用 ford 3 并排的 passage 车道（若 plan 仍是 gate 2 队则按 companyIndex 铺 3 道），
+        // 不要用终点门道 layout.lat 把多队叠同一侧向；弯道前瞻防卡死保留。
+        const openLane = clamp(c.companyIndex % activeLanes, 0, activeLanes - 1);
+        const lat = laneLatOf(openLane);
+        let ahead = Math.min(march.spine.length, arc + Math.max(10, lookahead));
+        let frame = spineFrameAt(march.spine, ahead);
+        inGateNow = passageKindAt(frame.x, frame.z) === 'gate';
+        // 终点门道接近前允许侧向；真正进门道时改走门宽。
+        let safePt = safeLaneAnchor(frame.x, frame.z, frame.nx, frame.nz, lat, true);
+        for (let bump = 0; bump < 4 && ahead < march.spine.length && hypot(safePt.x - cx0, safePt.z - cz0) < 10; bump++) {
+          ahead = Math.min(march.spine.length, ahead + lookahead);
+          frame = spineFrameAt(march.spine, ahead);
+          inGateNow = passageKindAt(frame.x, frame.z) === 'gate';
+          safePt = safeLaneAnchor(frame.x, frame.z, frame.nx, frame.nz, lat, true);
+        }
+        ax = safePt.x;
+        az = safePt.z;
+        facing = Math.atan2(frame.tx, frame.tz);
+        nx = frame.nx;
+        nz = frame.nz;
+      }
+      const openDestGate = !useColumn && !inGateNow && !arrived && march.plan.destKind === 'gate';
+      const widthCap = inGateNow
+        ? COMPANY_PASSAGE_TUNING.GATE_COMPANY_WIDTH_CAP_M
+        : useColumn
+          ? passage.widthCap ?? (march.plan.pathKind === 'gate' ? COMPANY_PASSAGE_TUNING.GATE_COMPANY_WIDTH_CAP_M : companyW)
+          : companyW;
+      const half = (!openDestGate && c.customCols != null ? estimateCompanyFullWidth(c.customCols) : widthCap) * 0.5 + 1.2;
+      march.lanes.set(c.companyId, { ax, az, nx, nz, half });
+      const fwdX = Math.sin(facing);
+      const fwdZ = Math.cos(facing);
+      for (const sq of list) {
+        const role = roleOfUnitType(sq.unitType);
+        let x = ax;
+        let z = az;
+        if (sq.formationShape !== 'special' && role) {
+          const off = layerOffsetForRole(role);
+          x += fwdX * off;
+          z += fwdZ * off;
+        }
+        sq.targetX = x;
+        sq.targetZ = z;
+        sq.facing = facing;
+        if (inGateNow && !arrived) {
+          sq.customCols = c.customCols != null ? Math.min(c.customCols, gateCols) : gateCols;
+        } else if (!openDestGate && c.customCols != null) {
+          sq.customCols = c.customCols;
+        } else {
+          sq.customCols = null;
+        }
+        if (!arrived && sq.command === 'HOLD_FORMATION') {
+          sq.command = 'MOVE';
+        }
+      }
+    }
+  }
+
+
+  /** 队质心是否仍在浅滩/门道几何内。 */
+  private isPhysicallyMidPassage(obeying: InternalSquad[]): boolean {
+    if (obeying.length === 0) return false;
+    let ax = 0;
+    let az = 0;
+    let n = 0;
+    for (const sq of obeying) {
+      if (!sq.companyId || sq.evacuated || sq.aliveCount <= 0) continue;
+      ax += sq.centerX;
+      az += sq.centerZ;
+      n++;
+    }
+    if (n === 0) {
+      for (const sq of obeying) {
+        ax += sq.centerX;
+        az += sq.centerZ;
+        n++;
+      }
+    }
+    if (n === 0) return false;
+    ax /= n;
+    az /= n;
+    const kind = passageKindAt(ax, az);
+    return kind === 'ford' || kind === 'gate';
+  }
+
+  /**
+   * 狭路中再点地：仅当仍在过同一障口、且新终点仍是短距改道/同向续进时保持纵队。
+   * 夺渡后改点东坡（百米外新目标）必须新开行军，禁止被旧 narrowed 锁死。
+   */
+  private shouldKeepColumnForRetarget(obeying: InternalSquad[], destX: number, destZ: number): boolean {
+    const prev = this.campaignMarch;
+    if (!prev || (!prev.narrowed && prev.passageCleared)) return false;
+    if (!this.isPhysicallyMidPassage(obeying)) return false;
+    const sameOrder = hypot(destX - prev.destX, destZ - prev.destZ) <= 55;
+    return sameOrder;
+  }
+
   public issueMove(
     worldX: number,
     worldZ: number,
@@ -817,11 +1466,46 @@ export class BattleSimulation {
     const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
     const unitTypes = obeying.map((sq) => sq.unitType);
     const squadCounts = obeying.map((sq) => sq.aliveCount);
-    const targets = obeying.every(sq => sq.trainingPosture)
-      ? this.trainingMoveTargets(obeying, worldX, worldZ, facing)
-      : options?.preserveFormation
-      ? computePreserveFormationTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts)
-      : computeMultiSquadTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts);
+    const hints = this.hintsFromSquads(obeying);
+    const useCompanies = this.scenario === 'sarhu' && hasCompanyHints(hints) && !obeying.every((sq) => sq.trainingPosture);
+    let targets;
+    let companyPlan: CompanyFormationPlan | null = null;
+    if (obeying.every((sq) => sq.trainingPosture)) {
+      targets = this.trainingMoveTargets(obeying, worldX, worldZ, facing);
+    } else if (useCompanies && options?.preserveFormation) {
+      const planned = planCompanyLockFormation(
+        centers,
+        unitTypes,
+        hints,
+        worldX,
+        worldZ,
+        obeying.map((sq) => sq.facing),
+      );
+      if (planned) {
+        targets = planned.targets;
+        companyPlan = planned.plan;
+      } else {
+        targets = computePreserveFormationTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts);
+      }
+    } else if (useCompanies) {
+      const planned = planCompanyPointFormation(centers, unitTypes, hints, worldX, worldZ, facing);
+      if (planned) {
+        targets = planned.targets;
+        companyPlan = planned.plan;
+      } else {
+        targets = computeMultiSquadTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts, hints);
+      }
+    } else if (options?.preserveFormation) {
+      targets = computePreserveFormationTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts);
+    } else {
+      targets = computeMultiSquadTargets(centers, worldX, worldZ, facing, unitTypes, squadCounts, hints);
+    }
+
+    const midPassage = Boolean(
+      useCompanies &&
+      companyPlan &&
+      this.shouldKeepColumnForRetarget(obeying, worldX, worldZ),
+    );
 
     if (options?.appendWaypoint) {
       const count = Math.min(obeying.length, targets.length);
@@ -857,6 +1541,27 @@ export class BattleSimulation {
           this.applyMoveTargets([sq], [tgt]);
         }
       }
+      if (useCompanies && companyPlan) {
+        const prev = this.campaignMarch;
+        const vias: { x: number; z: number }[] = prev ? prev.vias.map((pt) => ({ x: pt.x, z: pt.z })) : [];
+        if (prev && Math.hypot(prev.destX - worldX, prev.destZ - worldZ) > 6) {
+          vias.push({ x: prev.destX, z: prev.destZ });
+        }
+        const keepColumn = this.shouldKeepColumnForRetarget(obeying, worldX, worldZ);
+        if (!keepColumn) {
+          // 已走出障口时追加点可以按新终点结阵；狭路中不把纵队弹成终点大阵。
+        } else {
+          // 狭路中只改脊线，目标由 updateCampaignMarchAnchors 维持纵队。
+        }
+        this.beginCampaignMarch(
+          obeying,
+          companyPlan,
+          worldX,
+          worldZ,
+          Boolean(options?.preserveFormation) && Boolean(prev?.locked),
+          { keepColumn, vias },
+        );
+      }
       return;
     }
 
@@ -869,7 +1574,28 @@ export class BattleSimulation {
       sq.attackMoveResumePt = null;
     }
 
-    this.applyMoveTargets(obeying, targets);
+    // 狭路中再点地：只更新脊线终点，不要先把正在过障的纵队弹成终点大阵；非五队直属轻骑独立更新目标。
+    if (companyPlan && midPassage) {
+      for (let i = 0; i < obeying.length && i < targets.length; i++) {
+        if (!obeying[i].companyId) this.applyMoveTargets([obeying[i]], [targets[i]]);
+      }
+      this.beginCampaignMarch(
+        obeying,
+        companyPlan,
+        worldX,
+        worldZ,
+        Boolean(options?.preserveFormation),
+        { keepColumn: true },
+      );
+    } else {
+      this.applyMoveTargets(obeying, targets);
+      if (companyPlan) {
+        this.beginCampaignMarch(obeying, companyPlan, worldX, worldZ, Boolean(options?.preserveFormation));
+      } else if (useCompanies) {
+        this.campaignMarch = null;
+        for (const sq of obeying) sq.marchPaceCap = 0;
+      }
+    }
     if (options?.attackMove) {
       for (let i = 0; i < obeying.length && i < targets.length; i++) {
         obeying[i].attackMoveResumePt = { x: targets[i].x, z: targets[i].z };
@@ -930,15 +1656,54 @@ export class BattleSimulation {
     const centers: Vec2[] = obeying.map((sq) => ({ x: sq.centerX, z: sq.centerZ }));
     const unitTypes = obeying.map((sq) => sq.unitType);
     const squadCounts = obeying.map((sq) => sq.aliveCount);
-    const targets = computeLineFormationTargets(
-      centers,
-      startWorld,
-      endWorld,
-      singleSpacing,
-      unitTypes,
-      squadCounts,
+    const hints = this.hintsFromSquads(obeying);
+    const useCompanies = this.scenario === 'sarhu' && hasCompanyHints(hints);
+    let targets;
+    let companyPlan: CompanyFormationPlan | null = null;
+    if (useCompanies) {
+      const planned = planCompanyLineFormation(
+        centers,
+        unitTypes,
+        hints,
+        startWorld,
+        endWorld,
+        singleSpacing,
+      );
+      if (planned) {
+        targets = planned.targets;
+        companyPlan = planned.plan;
+      }
+    }
+    if (!targets) {
+      targets = computeLineFormationTargets(
+        centers,
+        startWorld,
+        endWorld,
+        singleSpacing,
+        unitTypes,
+        squadCounts,
+        hints,
+      );
+    }
+    const midX = (startWorld.x + endWorld.x) * 0.5;
+    const midZ = (startWorld.z + endWorld.z) * 0.5;
+    const midPassage = Boolean(
+      companyPlan && this.shouldKeepColumnForRetarget(obeying, midX, midZ),
     );
-    this.applyMoveTargets(obeying, targets);
+    if (companyPlan && midPassage) {
+      for (let i = 0; i < obeying.length && i < targets.length; i++) {
+        if (!obeying[i].companyId) this.applyMoveTargets([obeying[i]], [targets[i]]);
+      }
+      this.beginCampaignMarch(obeying, companyPlan, midX, midZ, false, { keepColumn: true });
+    } else {
+      this.applyMoveTargets(obeying, targets);
+      if (companyPlan) {
+        this.beginCampaignMarch(obeying, companyPlan, midX, midZ, false);
+      } else {
+        this.campaignMarch = null;
+        for (const sq of obeying) sq.marchPaceCap = 0;
+      }
+    }
   }
 
   private applyMoveTargets(obeying: InternalSquad[], targets: SquadMoveTarget[]): void {
@@ -956,6 +1721,7 @@ export class BattleSimulation {
       sq.targetX = tgt.x;
       sq.targetZ = tgt.z;
       sq.facing = tgt.facing;
+      sq.centerSpeed = UNIT_PROFILES[sq.unitType].moveSpeed;
       if (sq.trainingPosture) {
         sq.customCols = TRAINING_COLUMNS[sq.trainingPosture];
         sq.attackMove = sq.trainingPosture === 'attack';
@@ -1050,7 +1816,7 @@ export class BattleSimulation {
           sq.onWallCount > 0 &&
           distToTarget <=
             UNIT_PROFILES[sq.unitType].rangedRange *
-              (garrisonFort.kind === 'watchtower' ? 1.38 : 1.28) +
+              this.getRampartRangeMul(sq) +
               12.0,
       );
 
@@ -1223,6 +1989,10 @@ export class BattleSimulation {
     const obeying = this.collectObeyingSelectedMingSquads();
     if (obeying.length === 0) return;
     if (this.scenario === 'training') this.trainingOrdered = true;
+    if (cmd === 'WITHDRAW') {
+      this.campaignMarch = null;
+      for (const sq of obeying) sq.marchPaceCap = 0;
+    }
 
     for (const sq of obeying) {
       sq.groundFireTarget = undefined;
@@ -1237,6 +2007,8 @@ export class BattleSimulation {
       if (cmd === 'GARRISON') {
         const fort = this.resolveTargetFriendlyFort(sq, targetFortId);
         if (!fort) continue;
+        sq.marchPaceCap = 0;
+        if (sq.companyId) this.campaignMarch?.companyIds.delete(sq.companyId);
         if (sq.isCavalry || isArtilleryUnit(sq.unitType)) {
           // 骑兵与偏厢炮车严禁登墙：在垒外门侧机动护卫/布阵
           this.clearSquadGarrison(sq);
@@ -1251,24 +2023,14 @@ export class BattleSimulation {
           sq.targetX = outPt.x;
           sq.targetZ = outPt.z;
           sq.facing = fort.facing;
-        } else if (sq.unitType === 'ming_archer' || sq.unitType === 'ming_matchlock') {
+        } else if (isRampartGarrisonUnit(sq.unitType)) {
           if (sq.garrisonFortId && sq.garrisonFortId !== fort.id) {
             this.clearSquadGarrison(sq);
           }
           sq.attackTargetSquadId = null;
           sq.command = 'GARRISON';
           sq.garrisonFortId = fort.id;
-          const aliveList: InternalSoldier[] = [];
-          for (let j = 0; j < sq.members.length; j++) {
-            if (sq.members[j].alive) aliveList.push(sq.members[j]);
-          }
-          this.assignSortedRampartSlots(sq, fort, aliveList);
-          for (let j = 0; j < aliveList.length; j++) {
-            const m = aliveList[j];
-            m.dismounting = false;
-            m.dismountFortId = null;
-            m.garrisonClimbing = true;
-          }
+          // 营级槽位在指令循环结束后一次分配
           sq.targetX = fort.center.x;
           sq.targetZ = fort.center.z;
           sq.facing = fort.facing;
@@ -1351,10 +2113,20 @@ export class BattleSimulation {
         const curTgt = sq.attackTargetSquadId ? this.squadMap.get(sq.attackTargetSquadId) : null;
         const groundCharge = this.campaignRoutes && cmd === 'CHARGE' && !curTgt &&
           (sq.command === 'MOVE' || sq.command === 'CHARGE');
-        const threat = groundCharge ? null :
+        const searchRange = this.campaignRoutes && cmd === 'CHARGE' && !curTgt ? 65 : 150;
+        const candidateThreat = groundCharge ? null :
           curTgt && !curTgt.evacuated && curTgt.aliveCount > 0
             ? curTgt
-            : this.findNearestEnemySquad(sq, 150);
+            : this.findNearestEnemySquad(sq, searchRange);
+        const threat =
+          candidateThreat &&
+          (!this.campaignRoutes ||
+            cmd !== 'CHARGE' ||
+            curTgt !== null ||
+            getMapRegion(candidateThreat.centerX, candidateThreat.centerZ) ===
+              getMapRegion(sq.centerX, sq.centerZ))
+            ? candidateThreat
+            : null;
         if (threat) {
           sq.attackTargetSquadId = threat.id;
           sq.command = effectiveCmd;
@@ -1410,6 +2182,256 @@ export class BattleSimulation {
         squadId: sq.id,
       });
     }
+
+    // 营级共享槽位：本指令涉及的友军营只分配一次，两队鸟铳共用 tower/rampart 槽
+    if (cmd === 'GARRISON') {
+      const fortsDone = new Set<string>();
+      for (const sq of obeying) {
+        if (sq.command !== 'GARRISON' || !sq.garrisonFortId) continue;
+        if (!isRampartGarrisonUnit(sq.unitType)) continue;
+        if (fortsDone.has(sq.garrisonFortId)) continue;
+        const fort = this.fortDefMap.get(sq.garrisonFortId);
+        if (!fort) continue;
+        fortsDone.add(fort.id);
+        this.reassignFortRampartSlots(fort);
+        // 复位未上墙者的爬坡相位
+        for (let i = 0; i < this.squads.length; i++) {
+          const gsq = this.squads[i];
+          if (gsq.garrisonFortId !== fort.id || gsq.command !== 'GARRISON') continue;
+          if (!isRampartGarrisonUnit(gsq.unitType)) continue;
+          for (let j = 0; j < gsq.members.length; j++) {
+            const m = gsq.members[j];
+            if (!m.alive) continue;
+            m.dismounting = false;
+            m.dismountFortId = null;
+            if (!m.onWall && m.rampPhase !== 'climbing_ramp' && m.rampPhase !== 'climbing_tower') {
+              m.garrisonClimbing = false;
+              m.rampPhase = m.rampartYOffset > 0.25 ? 'to_foot' : 'none';
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * P1 §0 登墙切换下墙 / Shift+右键营内坡脚下墙：
+   * 仅解除所选守墙部队的 GARRISON，令墙上士兵沿内侧斜坡下到地面（严禁瞬移落地）。
+   */
+  public clearSelectedGarrison(destX?: number, destZ?: number): void {
+    const obeying = this.collectObeyingSelectedMingSquads();
+    if (obeying.length === 0) return;
+    const hasDest =
+      destX !== undefined &&
+      destZ !== undefined &&
+      Number.isFinite(destX) &&
+      Number.isFinite(destZ);
+    for (const sq of obeying) {
+      const wasGarrisoned =
+        sq.command === 'GARRISON' || sq.garrisonFortId !== null || sq.onWallCount > 0;
+      if (!wasGarrisoned) continue;
+      const prevFort = sq.garrisonFortId ? this.fortDefMap.get(sq.garrisonFortId) : undefined;
+      this.clearSquadGarrison(sq);
+      sq.marchPaceCap = 0;
+      if (sq.companyId) this.campaignMarch?.companyIds.delete(sq.companyId);
+      sq.attackTargetSquadId = null;
+      sq.waypoints.length = 0;
+      sq.attackMove = false;
+      sq.attackMoveResumePt = null;
+      sq.tacticalFlags &= ~TACTICAL_FLAG.ATTACK_MOVE;
+      sq.slotUpdateTick = 0;
+      if (hasDest) {
+        const safe = nudgeToSafeTerrain(destX!, destZ!, 0.8, sq.isCavalry);
+        sq.command = 'MOVE';
+        sq.targetX = safe.x;
+        sq.targetZ = safe.z;
+      } else {
+        const anchor = prevFort
+          ? nudgeToSafeTerrain(prevFort.center.x, prevFort.center.z, 0.8, sq.isCavalry)
+          : { x: sq.centerX, z: sq.centerZ };
+        sq.command = 'HOLD_FORMATION';
+        sq.targetX = anchor.x;
+        sq.targetZ = anchor.z;
+      }
+      this.frameEvents.push({
+        type: 'command_issued',
+        x: sq.targetX,
+        y: sampleTerrainHeight(sq.targetX, sq.targetZ),
+        z: sq.targetZ,
+        faction: 'ming',
+        command: sq.command,
+        squadId: sq.id,
+      });
+    }
+  }
+
+  public getRallyDrumCd(): number {
+    return this.scenario === 'sarhu' ? this.rallyDrumCd : 0;
+  }
+
+  /** P0「擂鼓稳阵」（仅 sarhu）：以千总帅旗锚点为圆心 45m 内明军非溃散队 +14 士气并获 5s 防新溃免疫，千总全局 45s CD */
+  public issueRallyDrum(): boolean {
+    if (this.scenario !== 'sarhu' || this.outcome !== 'ONGOING' || this.rallyDrumCd > 0) {
+      return false;
+    }
+    this.updateBannerAnchor();
+    if (!this.hasBannerAnchor) return false;
+    const ax = this.bannerAnchor.x;
+    const az = this.bannerAnchor.z;
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (
+        sq.faction !== 'ming' ||
+        sq.evacuated ||
+        sq.aliveCount <= 0 ||
+        sq.orderState === 'ROUTED'
+      ) {
+        continue;
+      }
+      if (hypot(sq.centerX - ax, sq.centerZ - az) <= RALLY_DRUM_RADIUS_M) {
+        this.applyMoraleGain(sq, RALLY_DRUM_MORALE);
+        sq.routImmuneTimer = Math.max(sq.routImmuneTimer, RALLY_DRUM_IMMUNE_SEC);
+      }
+    }
+    this.rallyDrumCd = RALLY_DRUM_CD;
+    this.frameEvents.push({
+      type: 'rally_drum',
+      x: ax,
+      y: sampleTerrainHeight(ax, az),
+      z: az,
+      faction: 'ming',
+    });
+    return true;
+  }
+
+  private decayMoraleTimers(dt: number): void {
+    if (this.rallyDrumCd > 0) {
+      this.rallyDrumCd = Math.max(0, this.rallyDrumCd - dt);
+    }
+    if (this.cavChargeMoraleCd.size > 0) {
+      for (const [key, rem] of this.cavChargeMoraleCd) {
+        const next = rem - dt;
+        if (next <= 0) this.cavChargeMoraleCd.delete(key);
+        else this.cavChargeMoraleCd.set(key, next);
+      }
+    }
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (sq.routImmuneTimer > 0) {
+        sq.routImmuneTimer = Math.max(0, sq.routImmuneTimer - dt);
+      }
+      if (sq.waveringHintTimer > 0) {
+        sq.waveringHintTimer = Math.max(0, sq.waveringHintTimer - dt);
+      }
+    }
+  }
+
+  /** P0 §3.1 sarhu 帅旗光环锚点：1) 持旗兵 2) ming-vanguard-1 存活中心 3) 上次有效锚点再退化最近存活先锋混编队中心 */
+  private updateBannerAnchor(): void {
+    if (this.scenario !== 'sarhu') return;
+    // 1. 优先：持旗兵 STANDARD_BEARER_ID 当前世界坐标
+    const v1Shield = this.squadMap.get('ming-vanguard-1-shield');
+    if (v1Shield && !v1Shield.evacuated) {
+      for (let i = 0; i < v1Shield.members.length; i++) {
+        const s = v1Shield.members[i];
+        if (s.id === STANDARD_BEARER_ID) {
+          if (s.alive) {
+            this.bannerAnchor.x = s.x;
+            this.bannerAnchor.z = s.z;
+            this.hasBannerAnchor = true;
+            return;
+          }
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < this.soldiers.length; i++) {
+      const s = this.soldiers[i];
+      if (s.alive && s.id === STANDARD_BEARER_ID && !s.squadRef.evacuated) {
+        this.bannerAnchor.x = s.x;
+        this.bannerAnchor.z = s.z;
+        this.hasBannerAnchor = true;
+        return;
+      }
+    }
+
+    // 2. 持旗兵阵亡或未生成：先遣一队（ming-vanguard-1）仍存活小队中心
+    let v1SumX = 0;
+    let v1SumZ = 0;
+    let v1Count = 0;
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (
+        sq.faction === 'ming' &&
+        sq.companyId === 'ming-vanguard-1' &&
+        !sq.evacuated &&
+        sq.aliveCount > 0
+      ) {
+        v1SumX += sq.centerX;
+        v1SumZ += sq.centerZ;
+        v1Count++;
+      }
+    }
+    if (v1Count > 0) {
+      this.bannerAnchor.x = v1SumX / v1Count;
+      this.bannerAnchor.z = v1SumZ / v1Count;
+      this.hasBannerAnchor = true;
+      return;
+    }
+
+    // 3. 一队全灭：上次有效锚点，再退化为仍存活的先锋混编队中距该点最近者的中心
+    const refX = this.bannerAnchor.x;
+    const refZ = this.bannerAnchor.z;
+    const companySums = new Map<string, { sumX: number; sumZ: number; count: number }>();
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (
+        sq.faction !== 'ming' ||
+        !sq.isVanguardPlayer ||
+        !sq.companyId ||
+        sq.evacuated ||
+        sq.aliveCount <= 0
+      ) {
+        continue;
+      }
+      let entry = companySums.get(sq.companyId);
+      if (!entry) {
+        entry = { sumX: 0, sumZ: 0, count: 0 };
+        companySums.set(sq.companyId, entry);
+      }
+      entry.sumX += sq.centerX;
+      entry.sumZ += sq.centerZ;
+      entry.count++;
+    }
+    let bestDistSq = Infinity;
+    let bestX = refX;
+    let bestZ = refZ;
+    let found = false;
+    for (const entry of companySums.values()) {
+      const cx = entry.sumX / entry.count;
+      const cz = entry.sumZ / entry.count;
+      const dx = cx - refX;
+      const dz = cz - refZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestX = cx;
+        bestZ = cz;
+        found = true;
+      }
+    }
+    if (found) {
+      this.bannerAnchor.x = bestX;
+      this.bannerAnchor.z = bestZ;
+      this.hasBannerAnchor = true;
+    }
+  }
+
+  private isNearSarhuBanner(sq: InternalSquad): boolean {
+    if (this.scenario !== 'sarhu' || sq.faction !== 'ming' || !this.hasBannerAnchor) {
+      return false;
+    }
+    return hypot(sq.centerX - this.bannerAnchor.x, sq.centerZ - this.bannerAnchor.z) <= BANNER_AURA_RADIUS_M;
   }
 
   public drainFrameEvents(): BattleEvent[] {
@@ -1443,7 +2465,7 @@ export class BattleSimulation {
 
   private updateFieldOrder(index: number, cp: CapturePointState, dt: number): void {
     const counts = this.fieldCounts[index];
-    counts.ming = counts.rear = counts.jin = 0;
+    counts.ming = counts.jin = 0;
     for (const sq of this.squads) {
       if (sq.evacuated || sq.isAmbient || sq.orderState === 'ROUTED' || sq.command === 'WITHDRAW') continue;
       if (sq.faction === 'ming' && !sq.isVanguardPlayer) continue;
@@ -1454,20 +2476,17 @@ export class BattleSimulation {
         if (sq.faction === 'ming') this.arrivedOnEastBank.add(s);
       }
       if (sq.faction === 'laterjin') counts.jin += inside;
-      else {
-        counts.ming += inside;
-        if (sq.id === 'ming-fire-1' || sq.id === 'ming-cav-1') counts.rear += inside;
-      }
+      else counts.ming += inside;
     }
     const rule = FIELD_ORDERS[index];
     cp.contested = counts.ming > 0 && counts.jin > 0;
-    // Holding at least 2:1 against local opposition can complete a muster.
-    // A lone pursuer cannot pin the army or reclaim the crossing after it leaves.
-    if (counts.ming >= rule.required && counts.rear >= rule.rearRequired && counts.ming >= 2 * counts.jin) {
+    // Holding at least 2:1 against local opposition can complete the capture.
+    // Both frontal assault and southern flanking converge on the same east-pass objective.
+    if (counts.ming >= rule.required && counts.ming >= 2 * counts.jin) {
       cp.progress = Math.min(1, cp.progress + dt / rule.captureDurationSec);
       if (cp.progress === 1) cp.owner = 'ming';
     } else if (cp.owner === 'ming') {
-      if (counts.jin >= 10 && counts.jin > counts.ming) {
+      if (counts.jin >= FIELD_RECAPTURE_JIN && counts.jin > counts.ming) {
         cp.progress = Math.max(0, cp.progress - dt / rule.captureDurationSec);
         if (cp.progress === 0) cp.owner = 'laterjin';
       }
@@ -1484,6 +2503,9 @@ export class BattleSimulation {
       if (this.deployment === 'campaign' && i === 1 && this.campaignAct < 2) continue;
       if (this.deployment === 'campaign') {
         this.updateFieldOrder(i, cp, dt);
+        if (cp.fortId && (cp.owner === 'ming' || cp.owner === 'laterjin')) {
+          this.syncFortOwnership(cp.fortId, cp.owner);
+        }
         continue;
       }
       const def = LEVEL1_CAPTURE_POINTS[i];
@@ -1516,6 +2538,9 @@ export class BattleSimulation {
           cp.owner = 'laterjin';
         }
       }
+      if (cp.fortId && (cp.owner === 'ming' || cp.owner === 'laterjin')) {
+        this.syncFortOwnership(cp.fortId, cp.owner);
+      }
     }
 
     const fordCaptured = this.capturePoints.some(
@@ -1527,7 +2552,8 @@ export class BattleSimulation {
     ) {
       if (this.deployment === 'campaign') {
         this.obj1Done = true;
-        this.spawnCrossingEchelon(true);
+        // 夺渡后不再刷可指挥、可过河的后队鸟铳与游骑。
+        // 浑河西岸车营火器滞留由 WORLD.strandedWagonsCenter 既有静态摆设表现。
       }
       this.triggeredCutscenes.add('act2_seize_pass');
       this.campaignAct = Math.max(this.campaignAct, 2);
@@ -1548,8 +2574,8 @@ export class BattleSimulation {
       if (this.deployment === 'campaign') {
         this.obj2Done = this.jilinReinforcementTriggered = true;
         this.beaconTime = this.timeSec;
-        this.activeDispatches.push({ id: 'westward-orders', timeSec: this.timeSec, tag: '吉林崖远报',
-          title: '远报传至，先锋奉令西撤', theater: 'distant-jilin', urgent: true, body: WITHDRAW_ORDER });
+        this.activeDispatches.push({ id: 'westward-orders', timeSec: this.timeSec, tag: '萨尔浒大营告急 · 吉林崖烽火',
+          title: '南岸萨尔浒大营告急，吉林崖烽火已起', theater: 'distant-jilin', urgent: true, body: BEACON_ALARM_ORDER });
       }
       this.triggeredCutscenes.add('act3_jilin_beacon');
       this.campaignAct = Math.max(this.campaignAct, 3);
@@ -1577,7 +2603,7 @@ export class BattleSimulation {
         this.forceWave4 = sinceBeacon >= 260;
         this.nightTorchIntensity = smoothStep(60, 155, sinceBeacon);
       }
-      this.objectiveText = this.campaignAct === 1 ? CROSSING_ORDER : this.campaignAct === 2 ? MUSTER_ORDER : WITHDRAW_ORDER;
+      this.objectiveText = this.campaignAct === 1 ? CROSSING_ORDER : this.campaignAct === 2 ? SEIZE_PASS_ORDER : BEACON_ALARM_ORDER;
       this.advanceField(safeDt);
       return;
     }
@@ -1609,7 +2635,7 @@ export class BattleSimulation {
       this.jilinReinforcementTriggered = true;
       for (const sq of this.squads) {
         if (sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0) {
-          this.applyMoraleDelta(sq, 12);
+          this.applyMoraleGain(sq, 12);
         }
       }
     }
@@ -1683,7 +2709,7 @@ export class BattleSimulation {
           }
           for (const ally of this.squads) {
             if (ally.faction === 'ming' && ally.isVanguardPlayer && !ally.evacuated && ally.aliveCount > 0) {
-              this.applyMoraleDelta(ally, 6);
+              this.applyMoraleGain(ally, 6);
             }
           }
         }
@@ -1708,7 +2734,7 @@ export class BattleSimulation {
         }
         for (const ally of this.squads) {
           if (ally.faction === 'ming' && ally.isVanguardPlayer && !ally.evacuated && ally.aliveCount > 0) {
-            this.applyMoraleDelta(ally, -6);
+            this.applyMoraleLoss(ally, -6);
           }
         }
       }
@@ -1729,7 +2755,7 @@ export class BattleSimulation {
     } else if (this.openingAmbushTriggered) {
       this.battleStage = 2;
       this.objectiveText =
-        '目标一：先行军遇袭【玩法改编】！前列展开接敌，击溃前哨 2 队或歼敌 35%';
+        '目标一：先行军遇袭！前列展开接敌，击溃前哨 2 队或歼敌 35%';
     } else {
       this.battleStage = 2;
       this.objectiveText = '目标一：沿河口—台地进军轴列阵推进。后金前哨可见，尚未接战';
@@ -1743,6 +2769,8 @@ export class BattleSimulation {
   }
 
   private advanceField(safeDt: number): void {
+    this.decayMoraleTimers(safeDt);
+    this.updateBannerAnchor();
     this.processDispatches();
     if (this.simTick === 1 || this.simTick % DOCTRINE_GEOMETRY_TUNING.EVAL_INTERVAL_TICKS === 0) {
       this.updateSquadDoctrineStates();
@@ -1754,7 +2782,7 @@ export class BattleSimulation {
     this.updateRangedCombat(safeDt);
     this.updateMeleeCombat(safeDt);
     this.updateMoraleAndOrder(safeDt);
-    this.refreshSquadStats();
+    this.refreshSquadStats(safeDt);
     this.updateStalemateTracker(safeDt);
     this.evaluateOutcome();
   }
@@ -1766,6 +2794,7 @@ export class BattleSimulation {
     this.windSandIntensity = 0;
     this.nightTorchIntensity = 0;
 
+    this.decayMoraleTimers(safeDt);
     this.processDispatches();
     if (this.simTick === 1 || this.simTick % DOCTRINE_GEOMETRY_TUNING.EVAL_INTERVAL_TICKS === 0) {
       this.updateSquadDoctrineStates();
@@ -1788,7 +2817,7 @@ export class BattleSimulation {
       this.updateMeleeCombat(safeDt);
       this.updateMoraleAndOrder(safeDt);
     }
-    this.refreshSquadStats();
+    this.refreshSquadStats(safeDt);
     this.evaluateTrainingOutcome();
   }
 
@@ -1837,8 +2866,11 @@ export class BattleSimulation {
     out.screenState = sq.screenState;
     out.fireMode = sq.fireMode;
     out.isVanguardPlayer = sq.isVanguardPlayer;
+    out.companyId = sq.companyId;
+    out.isDrillSelectable = this.isDrillSquad(sq.id);
     out.isAmbient = sq.isAmbient;
     out.garrisonFortId = sq.garrisonFortId;
+    out.waveringHintTimer = sq.waveringHintTimer > 0 ? Math.round(sq.waveringHintTimer * 10) * 0.1 : 0;
     return out;
   }
 
@@ -1907,19 +2939,21 @@ export class BattleSimulation {
         const count = this.fieldCounts[i];
         const done = i === 0 ? this.obj1Done : this.obj2Done;
         o.title = rule.name;
-        o.detail = `到场至少${rule.required}人${rule.rearRequired ? `（含后队${rule.rearRequired}人）` : ''}，保持${rule.captureDurationSec}秒，兵力至少为圈内敌军两倍`;
+        o.detail = i === 0
+          ? `强渡苏子河木栅渡口营：到场至少${rule.required}人，连续保持${rule.captureDurationSec}秒，圈内明军至少为敌军两倍`
+          : `经正面强攻或南侧迂回抢占东坡土垒要隘：到场至少${rule.required}人，连续保持${rule.captureDurationSec}秒，圈内明军至少为敌军两倍`;
         o.status = done ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
-        o.progressText = done ? '已完成' : this.campaignAct < i + 1 ? '待渡河接应'
-          : `到场${count.ming}/${rule.required}${rule.rearRequired ? ` 后队${count.rear}/${rule.rearRequired}` : ''} 敌${count.jin} · ${Math.floor(this.capturePoints[i].progress * rule.captureDurationSec)}秒`;
+        o.progressText = done ? '已完成' : this.campaignAct < i + 1 ? '待夺木栅渡口营'
+          : `到场${count.ming}/${rule.required} 敌${count.jin} · ${Math.floor(this.capturePoints[i].progress * rule.captureDurationSec)}秒`;
       }
       const afterReport = this.returnedAfterReport;
       const required = Math.ceil(this.mingInitial * 0.3);
       const complete = this.campaignAct === 3 && this.outcome === 'EVACUATED_PARTIAL' && afterReport >= required;
-      o3.title = '远报西撤';
-      o3.detail = '随时可按 R。远报后须撤回到过接应或集结区的兵员，占已投入兵力30%，余队撤离或断后至最后';
+      o3.title = '大营告急 · 烽火突围';
+      o3.detail = '南岸萨尔浒大营告急、吉林崖烽火起：可固守东坡，或按 R 沿西南撤离路线突围，掩护曾抵东岸目标的残部突围≥30%（西路军主力覆灭结局不变）';
       o3.status = complete ? 'done' : this.outcome === 'ONGOING' ? 'active' : 'failed';
-      o3.progressText = this.campaignAct === 3 ? `远报后撤出 ${afterReport}/${required}人`
-        : this.outcome === 'ONGOING' ? '待吉林崖远报' : `提前撤回 ${this.evacuatedSoldiers}人`;
+      o3.progressText = this.campaignAct === 3 ? `告急后突围 ${afterReport}/${required}人`
+        : this.outcome === 'ONGOING' ? '待大营告急与烽火' : `提前撤回 ${this.evacuatedSoldiers}人`;
       battleRating = complete ? '甲' : this.evacuatedSoldiers >= required ? '乙' : '丙';
     } else {
       const obj1KillTarget = Math.max(1, Math.ceil(this.wave1InitialJin * 0.35));
@@ -2022,6 +3056,7 @@ export class BattleSimulation {
       fortifications: this.fortOutputCache,
       capturePoints: this.capturePoints.map((c) => ({ ...c })),
       campaignAct: this.campaignAct,
+      rallyDrumCd: this.scenario === 'sarhu' ? this.rallyDrumCd : 0,
       reports: [...this.triggeredReports],
       events: [...this.frameEvents],
     };
@@ -2151,30 +3186,167 @@ export class BattleSimulation {
     this.objectiveText = '敌军十阵已从东侧入场。';
   }
 
+  /** 战役开局投放先遣：五队混编（5×200=1000）+ 1 支直属辽东轻骑（120，无马铠，不并入五队）。两寨各 200（150 守军 + 50 外围游骑）。 */
+  private spawnCrossingEchelon(): void {
+    const ford = WORLD.suziConfluenceFord;
+    const facing = 1.55;
+    const fwdX = Math.sin(facing);
+    const fwdZ = Math.cos(facing);
+    const rightX = Math.cos(facing);
+    const rightZ = -Math.sin(facing);
+    const cols = LEVEL1_VANGUARD_LINE_COLS;
+    const originX = ford.x - 58 * fwdX;
+    const originZ = ford.z - 58 * fwdZ;
+    const per = LEVEL1_VANGUARD_PER_COMPANY;
+    // 五队横列于西岸；队内盾前、枪中、铳后，不再按兵种分营。
+    for (let i = 0; i < LEVEL1_VANGUARD_COMPANY_COUNT; i++) {
+      const companyId = level1VanguardCompanyId(i);
+      const label = LEVEL1_VANGUARD_COMPANY_LABELS[i];
+      const lat = (i - (LEVEL1_VANGUARD_COMPANY_COUNT - 1) / 2) * 20;
+      const baseX = originX + rightX * lat;
+      const baseZ = originZ + rightZ * lat;
+      const placeRole = (
+        role: 'shield' | 'spear' | 'matchlock',
+        unit: UnitType,
+        count: number,
+        back: number,
+      ) =>
+        this.createSquad(
+          level1VanguardSubunitId(i, role),
+          label,
+          'ming',
+          unit,
+          count,
+          baseX - back * fwdX,
+          baseZ - back * fwdZ,
+          facing,
+          'HOLD_FORMATION',
+          0,
+          true,
+          undefined,
+          undefined,
+          false,
+          cols,
+          companyId,
+        );
+      placeRole('shield', 'ming_shield_guard', per.shield, 0);
+      placeRole('spear', 'ming_spearman', per.spear, 10);
+      placeRole('matchlock', 'ming_matchlock', per.matchlock, 20);
+    }
+    // 先锋直属辽东轻骑（120 人，无马铠，不并入五队）：列于西岸南侧外翼。
+    const cavRawX = originX - 8 * fwdX + rightX * -62;
+    const cavRawZ = originZ - 8 * fwdZ + rightZ * -62;
+    const cavSafe = nudgeToSafeTerrain(cavRawX, cavRawZ, 0.9, true);
+    this.createSquad(
+      LEVEL1_VANGUARD_CAVALRY_ID,
+      LEVEL1_VANGUARD_CAVALRY_LABEL,
+      'ming',
+      'ming_liaodong_cavalry',
+      LEVEL1_VANGUARD_CAVALRY_COUNT,
+      cavSafe.x,
+      cavSafe.z,
+      facing,
+      'HOLD_FORMATION',
+      0,
+      true,
+      undefined,
+      undefined,
+      false,
+      null,
+      null,
+    );
+    this.selectAllMingSquads();
+    const fordCamp = LEVEL1_CAPTURE_POINTS[0];
+    const eastPass = LEVEL1_CAPTURE_POINTS[1];
+    const fordDressing = CAMPAIGN_CAMP_DRESSING[0];
+    const passDressing = CAMPAIGN_CAMP_DRESSING[1];
+    const fordHold: JinSquadSpawnSpec = {
+      id: 'jin-ford-garrison',
+      name: '渡口营守军',
+      unitType: 'laterjin_heavy_melee',
+      count: LEVEL1_GARRISON_HOLD_FORD,
+      spawnX: fordCamp.x + 4,
+      spawnZ: fordCamp.z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+    };
+    const fordPatrol: JinSquadSpawnSpec = {
+      id: 'jin-ford-patrol',
+      name: '渡口营巡逻',
+      unitType: 'laterjin_heavy_melee',
+      count: LEVEL1_GARRISON_PATROL,
+      spawnX: fordDressing.patrolWaypoints[0].x,
+      spawnZ: fordDressing.patrolWaypoints[0].z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+      patrolWaypoints: fordDressing.patrolWaypoints,
+    };
+    const fordSkirmishSafe = nudgeToSafeTerrain(fordCamp.x + 42, fordCamp.z + 22, 0.9, true);
+    const fordSkirmish: JinSquadSpawnSpec = {
+      id: 'jin-ford-skirmish-cav',
+      name: '渡口营外围游骑',
+      unitType: 'laterjin_cavalry',
+      count: LEVEL1_SKIRMISHER_FORD,
+      spawnX: fordSkirmishSafe.x,
+      spawnZ: fordSkirmishSafe.z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+    };
+    const passHold: JinSquadSpawnSpec = {
+      id: 'jin-pass-garrison',
+      name: '土垒要隘守军',
+      unitType: 'laterjin_archer',
+      count: LEVEL1_GARRISON_HOLD_PASS,
+      spawnX: eastPass.x + 6,
+      spawnZ: eastPass.z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+    };
+    const passPatrol: JinSquadSpawnSpec = {
+      id: 'jin-pass-patrol',
+      name: '土垒要隘巡逻',
+      unitType: 'laterjin_archer',
+      count: LEVEL1_GARRISON_PATROL,
+      spawnX: passDressing.patrolWaypoints[0].x,
+      spawnZ: passDressing.patrolWaypoints[0].z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+      patrolWaypoints: passDressing.patrolWaypoints,
+    };
+    const passSkirmishSafe = nudgeToSafeTerrain(eastPass.x + 42, eastPass.z + 22, 0.9, true);
+    const passSkirmish: JinSquadSpawnSpec = {
+      id: 'jin-pass-skirmish-cav',
+      name: '东坡外围游骑',
+      unitType: 'laterjin_cavalry',
+      count: LEVEL1_SKIRMISHER_PASS,
+      spawnX: passSkirmishSafe.x,
+      spawnZ: passSkirmishSafe.z,
+      facing: -Math.PI / 2,
+      role: 'fort_garrison',
+      activationDelaySec: Infinity,
+      waveIndex: 0,
+    };
+    for (const spec of [fordHold, fordPatrol, fordSkirmish, passHold, passPatrol, passSkirmish]) {
+      this.spawnJinSquad(spec);
+      this.ai.registerSquad(spec, 0);
+    }
+  }
+
   /**
-   * 萨尔浒十一营先锋开局（【玩法改编】先行军 + 后继纵深）：
+   * 萨尔浒十一营先锋开局（【玩法改编】先行军 + 后继纵深；仅 mass-benchmark / 压测部署）：
    * 前排四营（盾1/2、枪1/2）在台地接触位；后排七营（枪3、铳1/2、弓1/2、骑1/2）沿交汇浅滩→台地进军轴后置。
    * 1.0x 严格合计 1,000 人、0.5x 严格合计 501 人；拉阵下令走统一五层自动分层。
    */
-  private spawnCrossingEchelon(reserve: boolean): void {
-    const ford = WORLD.suziConfluenceFord;
-    const muster = (id: string, name: string, unit: UnitType, count: number, dx: number, dz: number) =>
-      this.createSquad(id, name, 'ming', unit, count, ford.x + dx, ford.z + dz,
-        1.55, 'HOLD_FORMATION', 0, true);
-    if (reserve) {
-      muster('ming-fire-1', '后队·鸟铳', 'ming_matchlock', 80, -43, 8);
-      muster('ming-cav-1', '后队·游骑', 'ming_cavalry', 40, -61, 19);
-      return;
-    }
-    muster('ming-shield-1', '先遣·刀牌', 'ming_shield_guard', 80, -46, -5);
-    muster('ming-spear-1', '先遣·长枪', 'ming_spearman', 80, -65, 0);
-    muster('ming-arch-1', '先遣·步弓', 'ming_archer', 40, -81, 7);
-    const lookout: JinSquadSpawnSpec = { ...INITIAL_JIN_SQUADS[0], count: 20,
-      name: '东坡守望哨', spawnX: 64, spawnZ: 72, activationDelaySec: Infinity };
-    this.spawnJinSquad(lookout);
-    this.ai.registerSquad(lookout, 0);
-  }
-
   private spawnInitialForces(): void {
     const face = SARHU_OPENING.facing;
     const frontShieldT = SARHU_OPENING.frontShieldT;
@@ -2229,7 +3401,7 @@ export class BattleSimulation {
     );
     this.createSquad(
       'ming-half-south',
-      '河西涉渡车步营',
+      '苏子河涉渡车步营',
       'ming',
       'ming_matchlock',
       allyCount,
@@ -2393,6 +3565,8 @@ export class BattleSimulation {
     overrideTargetX?: number,
     overrideTargetZ?: number,
     isAmbient = false,
+    customCols: number | null = null,
+    companyId: string | null = null,
   ): void {
     const isCav = isCavalryUnit(unitType);
     const safeCenter = nudgeToSafeTerrain(x, z, 0.8, isCav);
@@ -2418,7 +3592,7 @@ export class BattleSimulation {
       trainingPosture: training ? 'defend' : undefined,
       practicedPostures: training ? new Set() : undefined,
       formationShape: training ? 'dense' : 'line',
-      customCols: training ? TRAINING_COLUMNS.defend : null,
+      customCols: training ? TRAINING_COLUMNS.defend : customCols,
       attackTargetSquadId: null,
       fireAtWill: true,
       chargeReadyRatio: isCav ? 1 : 0,
@@ -2453,6 +3627,8 @@ export class BattleSimulation {
             : 1.8 + this.nextRand() * 1.8,
       losState: 'CLEAR',
       screenState: 'SCREENED',
+      geometricScreenState: 'SCREENED',
+      frontScreenByCompany: false,
       exposedAlert: false,
       fireMode:
         unitType === 'ming_matchlock' || unitType === 'ming_wagon_artillery'
@@ -2503,6 +3679,9 @@ export class BattleSimulation {
       cavalryPendingVolleyTargetId: null,
       cavalryPendingAccuracySum: 0,
       isVanguardPlayer: faction === 'ming' && isVanguardPlayer,
+      companyId,
+      marchPaceCap: 0,
+      centerSpeed: 0,
       waypoints: [],
       attackMove: false,
       attackMoveResumePt: null,
@@ -2518,9 +3697,19 @@ export class BattleSimulation {
       garrisonRampAssignments: [],
       garrisonAssignedAliveCount: 0,
       onWallCount: 0,
+      onTowerCount: 0,
       gateSynergyCached: false,
       nearFortBounds: true,
       attackingFortId: null,
+      moraleLossThisSec: 0,
+      moraleLossSecBucket: -1,
+      moraleLossFlankCavThisSec: false,
+      cavChargeMoraleHitThisSec: false,
+      meleeContactThisStep: false,
+      combatEngagedSec: 0,
+      combatDisengageSec: 0,
+      routImmuneTimer: 0,
+      waveringHintTimer: 0,
       members: [],
     };
 
@@ -2543,6 +3732,7 @@ export class BattleSimulation {
         unitType,
         command,
         trainingPosture: squad.trainingPosture,
+        customCols: squad.customCols ?? undefined,
         orderState: 'STEADY',
         slope,
         inForest,
@@ -2619,10 +3809,13 @@ export class BattleSimulation {
         sepX: 0,
         sepZ: 0,
         onWall: false,
+        onTowerSlot: false,
         wallElevation: 0,
         garrisonClimbing: false,
         dismounting: false,
         dismountFortId: null,
+        rampPhase: 'none',
+        rampLaneIdx: -1,
         rampartSlotX: slot.x,
         rampartSlotZ: slot.z,
         rampartYOffset: 0,
@@ -2654,12 +3847,13 @@ export class BattleSimulation {
     let crossedForwardLine = false;
     for (let i = 0; i < this.squads.length; i++) {
       const sq = this.squads[i];
-      if (
-        sq.id !== 'ming-shield-1' &&
-        sq.id !== 'ming-shield-2' &&
-        sq.id !== 'ming-spear-1' &&
-        sq.id !== 'ming-spear-2'
-      ) {
+      const isOpeningProbe =
+        sq.id === 'ming-shield-1' ||
+        sq.id === 'ming-shield-2' ||
+        sq.id === 'ming-spear-1' ||
+        sq.id === 'ming-spear-2' ||
+        (sq.isVanguardPlayer && sq.companyId !== null && sq.unitType === 'ming_shield_guard');
+      if (!isOpeningProbe) {
         continue;
       }
       if (sq.evacuated || sq.aliveCount <= 0) continue;
@@ -2851,8 +4045,11 @@ export class BattleSimulation {
   }
 
   private initFortifications(): void {
-    this.fortDefs = getFortificationsForScenario(this.scenario);
+    // 每局独立浅克隆 FortificationDef，确保占领易手改写 faction 仅作用于本仿真实例
+    this.fortDefs = getFortificationsForScenario(this.scenario).map((d) => ({ ...d }));
     this.fortDefMap.clear();
+    this.mingOwnedFortIds.clear();
+    this.laterjinOwnedFortIds.clear();
     this.fortBounds.length = 0;
     this.fortStates.length = 0;
     this.fortStateMap.clear();
@@ -2880,14 +4077,15 @@ export class BattleSimulation {
         id: def.id,
         hp: def.maxHp,
         maxHp: def.maxHp,
-        gateBreached: def.maxHp <= 0,
+        gateBreached: false,
         garrisonSquadIds: [],
         garrisonUnitCount: 0,
         ownerFaction: def.faction,
       };
-      if (st.gateBreached) this.breachedFortIds.add(def.id);
       this.fortStates.push(st);
       this.fortStateMap.set(def.id, st);
+      if (st.ownerFaction === 'ming') this.mingOwnedFortIds.add(def.id);
+      else if (st.ownerFaction === 'laterjin') this.laterjinOwnedFortIds.add(def.id);
       this.fortOutputCache.push({
         id: st.id,
         hp: st.hp,
@@ -2900,20 +4098,144 @@ export class BattleSimulation {
     }
   }
 
+  /**
+   * P1 §2.1 占领所有权同步：capturePoints 易手时同步 fortDefs.faction 与 fortStates.ownerFaction；
+   * 同步复位 gateBreached=false（新主人控制门道），并令原方墙上守军沿斜坡紧急下墙撤出。
+   */
+  private syncFortOwnership(fortId: string, newOwner: Faction): void {
+    const def = this.fortDefMap.get(fortId);
+    const st = this.fortStateMap.get(fortId);
+    if (!def || !st) return;
+    if (def.faction === newOwner && st.ownerFaction === newOwner) return;
+
+    def.faction = newOwner;
+    st.ownerFaction = newOwner;
+    st.gateBreached = false;
+    this.breachedFortIds.delete(fortId);
+    this.mingOwnedFortIds.delete(fortId);
+    this.laterjinOwnedFortIds.delete(fortId);
+    if (newOwner === 'ming') this.mingOwnedFortIds.add(fortId);
+    else if (newOwner === 'laterjin') this.laterjinOwnedFortIds.add(fortId);
+
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (sq.evacuated || sq.aliveCount <= 0) continue;
+      if (sq.garrisonFortId === fortId && sq.faction !== newOwner) {
+        this.clearSquadGarrison(sq);
+        if (sq.faction === 'laterjin') {
+          const esc = nudgeToSafeTerrain(Math.max(-155, def.center.x + 52), def.center.z, 1.0, sq.isCavalry);
+          sq.command = 'MOVE';
+          sq.targetX = Math.max(-155, esc.x);
+          sq.targetZ = esc.z;
+          sq.attackTargetSquadId = null;
+        } else {
+          sq.command = 'HOLD_FORMATION';
+          sq.targetX = sq.centerX;
+          sq.targetZ = sq.centerZ;
+        }
+      }
+    }
+  }
+
+  /**
+   * P1 §1 正式门破门判定：开局 gateBreached 恒为 false（禁止以 maxHp==0 判破门）；
+   * 当敌方近战步兵涌入唯一正式门（门楣内侧营区）时置 gateBreached=true，并触发墙上守军侧背预警。
+   */
+  private updateFortGateBreachState(): void {
+    if (this.scenario !== 'sarhu' || this.fortDefs.length === 0) return;
+    for (let f = 0; f < this.fortDefs.length; f++) {
+      const def = this.fortDefs[f];
+      const st = this.fortStates[f];
+      if (!st || st.gateBreached) continue;
+      if (!def.polylineVerts || def.polylineVerts.length < 3 || def.gateEdgeIndex === undefined) {
+        continue;
+      }
+      const gateFrame = computePolylineEdgeFrame(def.polylineVerts, def.gateEdgeIndex, def.center);
+      const halfGateW = FORT_GATE_CLEARANCE_M * 0.5 + 2.0;
+      let breachedNow = false;
+
+      for (let i = 0; i < this.squads.length && !breachedNow; i++) {
+        const sq = this.squads[i];
+        if (
+          sq.faction === st.ownerFaction ||
+          sq.evacuated ||
+          sq.aliveCount <= 0 ||
+          sq.orderState === 'ROUTED' ||
+          sq.isCavalry
+        ) {
+          continue;
+        }
+        const isMeleeUnit =
+          sq.unitType === 'ming_shield_guard' ||
+          sq.unitType === 'ming_spearman' ||
+          sq.unitType === 'laterjin_heavy_melee';
+        for (let m = 0; m < sq.members.length; m++) {
+          const s = sq.members[m];
+          if (!s.alive || s.onWall) continue;
+          if (!isMeleeUnit && !s.inMelee) continue;
+          const dx = s.x - gateFrame.midX;
+          const dz = s.z - gateFrame.midZ;
+          const inward = -(dx * gateFrame.nx + dz * gateFrame.nz);
+          if (inward < 0.5 || inward > 14.0) continue;
+          const lat = Math.abs(dx * gateFrame.tx + dz * gateFrame.tz);
+          if (lat > halfGateW) continue;
+          if (pointInPolygonXZ(def.polylineVerts, s.x, s.z)) {
+            breachedNow = true;
+            break;
+          }
+        }
+      }
+
+      if (breachedNow) {
+        st.gateBreached = true;
+        this.breachedFortIds.add(def.id);
+        for (let i = 0; i < this.squads.length; i++) {
+          const sq = this.squads[i];
+          if (
+            sq.faction === st.ownerFaction &&
+            sq.garrisonFortId === def.id &&
+            sq.onWallCount > 0 &&
+            !sq.evacuated &&
+            sq.aliveCount > 0
+          ) {
+            sq.hadFlankPressure = true;
+            sq.flankPressureThisStep = Math.max(sq.flankPressureThisStep, 1.0);
+          }
+        }
+      }
+    }
+  }
+
   private clearSquadGarrison(sq: InternalSquad): void {
     const prevFortId = sq.garrisonFortId;
+    const prevFort = prevFortId ? this.fortDefMap.get(prevFortId) : undefined;
     sq.garrisonFortId = null;
     sq.garrisonRampAssignments = [];
     sq.garrisonAssignedAliveCount = 0;
     for (let i = 0; i < sq.members.length; i++) {
       const m = sq.members[i];
       m.garrisonClimbing = false;
-      if (m.onWall) {
+      const elevated =
+        m.onWall ||
+        m.wallElevation > 0.05 ||
+        m.rampPhase === 'climbing_ramp' ||
+        m.rampPhase === 'climbing_tower' ||
+        m.rampPhase === 'on_wall';
+      if (elevated) {
         m.dismounting = true;
         m.dismountFortId = prevFortId;
+        if (prevFort && (m.rampLaneIdx < 0 || !prevFort.rampLanes?.[m.rampLaneIdx])) {
+          m.rampLaneIdx = this.pickBestRampLaneIndex(prevFort, m.x, m.z, m.x, m.z);
+        }
+        m.rampPhase = m.rampPhase === 'climbing_ramp' ? 'descending_ramp' : 'to_ramp_top';
       } else {
         m.dismounting = false;
         m.dismountFortId = null;
+        m.onWall = false;
+        m.onTowerSlot = false;
+        m.wallElevation = 0;
+        m.rampPhase = 'none';
+        m.rampLaneIdx = -1;
       }
     }
   }
@@ -2965,39 +4287,135 @@ export class BattleSimulation {
     return nudgeToSafeTerrain(gc.x - fwdX * 2.8, gc.z - fwdZ * 2.8, 0.5, false);
   }
 
-  /** 将女墙高处槽位优先分配给已在墙上或距离营垒最近的士兵，避免后排预备队抢先堵塞马道口 */
+  /**
+   * 营级共享槽位：同一营上墙远程部队共用一套 tower/rampart 槽（一次 computeRampartAssignments），
+   * 避免两队各自抢箭台默认 20 与同一段坡、远端槽漏分。仍走 rampLanes，禁止近距瞬切。
+   */
   private assignSortedRampartSlots(
-    sq: InternalSquad,
+    _sq: InternalSquad,
     fort: FortificationDef,
-    aliveList: InternalSoldier[],
+    _aliveList: InternalSoldier[],
   ): void {
-    const rawAssignments = computeRampartAssignments(fort, aliveList.length);
-    const ranked: Array<{ aliveIdx: number; score: number }> = new Array(aliveList.length);
-    for (let j = 0; j < aliveList.length; j++) {
-      const m = aliveList[j];
+    this.reassignFortRampartSlots(fort);
+  }
+
+  private reassignFortRampartSlots(fort: FortificationDef): void {
+    const participants: Array<{ sq: InternalSquad; soldiers: InternalSoldier[] }> = [];
+    const allSoldiers: InternalSoldier[] = [];
+    for (let i = 0; i < this.squads.length; i++) {
+      const sq = this.squads[i];
+      if (sq.evacuated || sq.command !== 'GARRISON' || sq.garrisonFortId !== fort.id) continue;
+      if (!isRampartGarrisonUnit(sq.unitType)) continue;
+      const soldiers: InternalSoldier[] = [];
+      for (let j = 0; j < sq.members.length; j++) {
+        if (sq.members[j].alive) soldiers.push(sq.members[j]);
+      }
+      if (soldiers.length === 0) continue;
+      participants.push({ sq, soldiers });
+      for (let j = 0; j < soldiers.length; j++) allSoldiers.push(soldiers[j]);
+    }
+    if (allSoldiers.length === 0) return;
+
+    const rawAssignments = computeRampartAssignments(fort, allSoldiers.length);
+    const ranked: Array<{ idx: number; score: number }> = new Array(allSoldiers.length);
+    for (let j = 0; j < allSoldiers.length; j++) {
+      const m = allSoldiers[j];
       const dx = m.x - fort.center.x;
       const dz = m.z - fort.center.z;
       const dSq = dx * dx + dz * dz;
-      ranked[j] = { aliveIdx: j, score: m.onWall ? -1e9 + dSq : dSq };
+      ranked[j] = { idx: j, score: m.onWall ? -1e9 + dSq : dSq };
     }
     ranked.sort((a, b) => a.score - b.score);
 
-    const ordered: RampartSlot[] = new Array(aliveList.length);
+    const laneCount = fort.rampLanes?.length ?? 0;
+    const laneLoad = laneCount > 0 ? new Int32Array(laneCount) : null;
+
     for (let k = 0; k < ranked.length; k++) {
       const slot = rawAssignments[k] ?? rawAssignments[rawAssignments.length - 1];
-      const aIdx = ranked[k].aliveIdx;
-      ordered[aIdx] = slot;
-      const m = aliveList[aIdx];
+      const m = allSoldiers[ranked[k].idx];
       m.rampartSlotX = slot.x;
       m.rampartSlotZ = slot.z;
       m.rampartYOffset = slot.yOffset;
       m.rampartFacing = slot.facing;
       m.rampartCoverCos = slot.coverCos;
+      m.onTowerSlot = Boolean(slot.isTower);
+      // 按槽位选坡并负载均衡，避免中心集结时全挤一条内侧斜坡
+      m.rampLaneIdx = this.pickBestRampLaneIndex(
+        fort,
+        slot.x,
+        slot.z,
+        slot.x,
+        slot.z,
+        laneLoad,
+      );
+      if (laneLoad && m.rampLaneIdx >= 0 && m.rampLaneIdx < laneLoad.length) {
+        laneLoad[m.rampLaneIdx]++;
+      }
+      if (!m.onWall && m.rampPhase === 'none' && slot.yOffset > 0.25) {
+        m.rampPhase = 'to_foot';
+      }
       m.slotX = slot.x;
       m.slotZ = slot.z;
     }
-    sq.garrisonRampAssignments = ordered;
-    sq.garrisonAssignedAliveCount = aliveList.length;
+
+    for (let p = 0; p < participants.length; p++) {
+      const { sq, soldiers } = participants[p];
+      const ordered: RampartSlot[] = new Array(soldiers.length);
+      for (let j = 0; j < soldiers.length; j++) {
+        const m = soldiers[j];
+        ordered[j] = {
+          x: m.rampartSlotX,
+          z: m.rampartSlotZ,
+          yOffset: m.rampartYOffset,
+          facing: m.rampartFacing,
+          fortId: fort.id,
+          coverCos: m.rampartCoverCos,
+          isTower: m.onTowerSlot,
+        };
+      }
+      sq.garrisonRampAssignments = ordered;
+      sq.garrisonAssignedAliveCount = soldiers.length;
+    }
+  }
+
+  private pickBestRampLaneIndex(
+    fort: FortificationDef,
+    sx: number,
+    sz: number,
+    slotX: number,
+    slotZ: number,
+    laneLoad: Int32Array | null = null,
+  ): number {
+    const lanes = fort.rampLanes;
+    if (!lanes || lanes.length === 0) return -1;
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    for (let i = 0; i < lanes.length; i++) {
+      const lane = lanes[i];
+      const dFoot = hypot(lane.foot.x - sx, lane.foot.z - sz);
+      const dTop = hypot(lane.top.x - slotX, lane.top.z - slotZ);
+      // 负载项：营级分配时把人摊到各内侧斜坡，减轻单坡拥堵
+      const loadPen = laneLoad ? laneLoad[i] * 6.5 : 0;
+      const score = dFoot * 0.35 + dTop * 0.65 + loadPen;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private getRampLaneForSoldier(
+    fort: FortificationDef,
+    s: InternalSoldier,
+  ): RampLaneDef | null {
+    const lanes = fort.rampLanes;
+    if (!lanes || lanes.length === 0) return null;
+    if (s.rampLaneIdx >= 0 && s.rampLaneIdx < lanes.length) {
+      return lanes[s.rampLaneIdx];
+    }
+    s.rampLaneIdx = this.pickBestRampLaneIndex(fort, s.x, s.z, s.rampartSlotX, s.rampartSlotZ);
+    return s.rampLaneIdx >= 0 ? lanes[s.rampLaneIdx] : null;
   }
 
   private pickNearestRampPoint(fort: FortificationDef, x: number, z: number): Vec2 {
@@ -3015,13 +4433,52 @@ export class BattleSimulation {
     return best;
   }
 
-  /** 若士兵位于营垒外围正面/侧翼，先导引至城门内侧或敞口后翼外缘，防止顶死在闭弧前墙外 */
+  /** 若士兵位于折线营垒外围，先导引经唯一正式门（或东坡南侧迂回道）入营，防止顶死在外墙 */
   private computeFortExteriorBypassGoal(
     fort: FortificationDef,
     sx: number,
     sz: number,
-    rampPt?: Vec2,
+    _rampPt?: Vec2,
   ): Vec2 | null {
+    if (fort.polylineVerts && fort.polylineVerts.length >= 3) {
+      if (pointInPolygonXZ(fort.polylineVerts, sx, sz)) return null;
+      const gateEdge = fort.gateEdgeIndex ?? 0;
+      const gateFrame = computePolylineEdgeFrame(fort.polylineVerts, gateEdge, fort.center);
+      const gateInner: Vec2 = {
+        x: gateFrame.midX - gateFrame.nx * 3.5,
+        z: gateFrame.midZ - gateFrame.nz * 3.5,
+      };
+      const gateOuter: Vec2 = {
+        x: gateFrame.midX + gateFrame.nx * 5.0,
+        z: gateFrame.midZ + gateFrame.nz * 5.0,
+      };
+
+      // 若东坡存在南侧迂回道且士兵位于南侧豁口外，直接由迂回道入营
+      if (fort.openBypassEdgeIndices && fort.openBypassEdgeIndices.length > 0) {
+        const bFirst = fort.openBypassEdgeIndices[0];
+        const bLast = fort.openBypassEdgeIndices[fort.openBypassEdgeIndices.length - 1];
+        const n = fort.polylineVerts.length;
+        const a = fort.polylineVerts[((bFirst % n) + n) % n];
+        const b = fort.polylineVerts[(((bLast + 1) % n) + n) % n];
+        const bMidX = (a.x + b.x) * 0.5;
+        const bMidZ = (a.z + b.z) * 0.5;
+        const distBypass = hypot(sx - bMidX, sz - bMidZ);
+        const distGate = hypot(sx - gateFrame.midX, sz - gateFrame.midZ);
+        if (distBypass + 4.0 < distGate) {
+          return { x: fort.center.x, z: fort.center.z };
+        }
+      }
+
+      const dx = sx - gateFrame.midX;
+      const dz = sz - gateFrame.midZ;
+      const alongOut = dx * gateFrame.nx + dz * gateFrame.nz;
+      const lat = Math.abs(dx * gateFrame.tx + dz * gateFrame.tz);
+      if (alongOut > -0.5 && lat <= FORT_GATE_CLEARANCE_M * 0.5) {
+        return gateInner;
+      }
+      return gateOuter;
+    }
+
     const cx = fort.center.x;
     const cz = fort.center.z;
     const fwdX = Math.sin(fort.facing);
@@ -3031,18 +4488,6 @@ export class BattleSimulation {
     const relFwd = (sx - cx) * fwdX + (sz - cz) * fwdZ;
     const relRight = (sx - cx) * rightX + (sz - cz) * rightZ;
     const distToCenter = hypot(sx - cx, sz - cz);
-
-    if (fort.kind === 'earth_palisade') {
-      if (rampPt) {
-        const rampFwd = (rampPt.x - cx) * fwdX + (rampPt.z - cz) * fwdZ;
-        if (rampFwd < -1.0 && relFwd > -1.0) {
-          const gatePt = this.getFortGateSegmentCenter(fort);
-          return { x: gatePt.x - fwdX * 2.5, z: gatePt.z - fwdZ * 2.5 };
-        }
-      }
-      return null;
-    }
-
     const rearEntryThreshold = -fort.radius * 0.54;
     if (relFwd > rearEntryThreshold && distToCenter >= fort.radius * 0.68) {
       const sideSign = relRight >= 0 ? 1 : -1;
@@ -3165,14 +4610,55 @@ export class BattleSimulation {
 
   private applyDirective(sq: InternalSquad, dir: AiSquadDirective): void {
     sq.aiMode = dir.mode;
-    sq.command = dir.mode === 'MELEE_CHARGE' || dir.mode === 'SABER_CHARGE' ? 'CHARGE' : dir.command;
-    sq.targetX = dir.targetX;
-    sq.targetZ = dir.targetZ;
-    sq.facing = dir.facing;
     sq.aiPreferMelee = dir.preferMelee;
     sq.aiTargetSquadId = dir.targetSquadId;
     if (dir.weaponMode !== undefined) sq.aiWeaponMode = dir.weaponMode;
     if (dir.orbitSpeedMul !== undefined) sq.aiOrbitSpeedMul = dir.orbitSpeedMul;
+
+    // P1 §4 东坡后金弓手自动 GARRISON：仅在仍为本方所有权时登箭台与夯土马道，失守后自动清退下墙
+    if (
+      dir.command === 'GARRISON' &&
+      dir.targetFortId &&
+      isRampartGarrisonUnit(sq.unitType)
+    ) {
+      const fort = this.fortDefMap.get(dir.targetFortId);
+      const fst = this.fortStateMap.get(dir.targetFortId);
+      if (fort && fst && fst.ownerFaction === sq.faction) {
+        if (sq.garrisonFortId !== fort.id) {
+          if (sq.garrisonFortId) this.clearSquadGarrison(sq);
+          sq.garrisonFortId = fort.id;
+          const aliveList: InternalSoldier[] = [];
+          for (let j = 0; j < sq.members.length; j++) {
+            if (sq.members[j].alive) aliveList.push(sq.members[j]);
+          }
+          this.assignSortedRampartSlots(sq, fort, aliveList);
+          for (let j = 0; j < aliveList.length; j++) {
+            const m = aliveList[j];
+            m.dismounting = false;
+            m.dismountFortId = null;
+            if (!m.onWall && m.rampPhase !== 'climbing_ramp' && m.rampPhase !== 'climbing_tower') {
+              m.garrisonClimbing = false;
+              m.rampPhase = m.rampartYOffset > 0.25 ? 'to_foot' : 'none';
+            }
+          }
+        }
+        sq.command = 'GARRISON';
+        sq.targetX = fort.center.x;
+        sq.targetZ = fort.center.z;
+        sq.facing = dir.facing;
+        sq.attackingFortId = null;
+        return;
+      }
+    }
+
+    if (sq.garrisonFortId !== null && dir.command !== 'GARRISON') {
+      this.clearSquadGarrison(sq);
+    }
+
+    sq.command = dir.mode === 'MELEE_CHARGE' || dir.mode === 'SABER_CHARGE' ? 'CHARGE' : dir.command;
+    sq.targetX = dir.targetX;
+    sq.targetZ = dir.targetZ;
+    sq.facing = dir.facing;
 
     // 巴牙喇重步攻击登墙/守垒明军时，若前方营垒城门未破，主动指向城门破门或绕翼
     sq.attackingFortId = null;
@@ -3241,7 +4727,7 @@ export class BattleSimulation {
       if (sq.faction === 'ming' && sq.orderState !== 'ROUTED') {
         if (sq.command === 'GARRISON') {
           const fort = sq.garrisonFortId ? this.fortDefMap.get(sq.garrisonFortId) : undefined;
-          if (!fort) {
+          if (!fort || fort.faction !== sq.faction) {
             this.clearSquadGarrison(sq);
             sq.command = 'HOLD_FORMATION';
             sq.targetX = sq.centerX;
@@ -3331,7 +4817,7 @@ export class BattleSimulation {
           }
 
           const distToDest = hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ);
-          const arrivalRadius = clamp(1.6 + Math.sqrt(sq.aliveCount) * 0.14, 1.8, 4.6);
+          const arrivalRadius = clamp(1.6 + Math.sqrt(sq.aliveCount) * 0.14, 1.8, 12);
           const waypointRadius = Math.max(3.8, arrivalRadius + 1.8);
           if (sq.waypoints.length > 0 && distToDest <= waypointRadius) {
             const nextWp = sq.waypoints.shift()!;
@@ -3342,6 +4828,12 @@ export class BattleSimulation {
             }
             sq.facing = nextWp.facing ?? safeAtan2(nextWp.x - sq.centerX, nextWp.z - sq.centerZ, sq.facing);
           } else if (distToDest <= arrivalRadius && (!sq.trainingPosture || sq.cohesion >= 0.8)) {
+            const marchCo = this.campaignMarch && sq.companyId
+              ? this.campaignMarch.plan.companies.find((c) => c.companyId === sq.companyId)
+              : undefined;
+            if (marchCo && hypot(sq.centerX - marchCo.destX, sq.centerZ - marchCo.destZ) > arrivalRadius + 8) {
+              // 脊线中途目标不是终点，保持行军以免提前驻守。
+            } else {
             sq.waypoints.length = 0;
             sq.attackMove = false;
             sq.attackMoveResumePt = null;
@@ -3354,6 +4846,7 @@ export class BattleSimulation {
             const near = this.findNearestEnemySquad(sq, 90);
             if (near && !sq.trainingPosture) {
               sq.facing = safeAtan2(near.centerX - sq.centerX, near.centerZ - sq.centerZ, sq.facing);
+            }
             }
           }
         }
@@ -3560,6 +5053,7 @@ export class BattleSimulation {
 
   private updateSoldiersMovement(dt: number): void {
     this.updateSquadNearestEnemyDistances();
+    this.updateCampaignMarchAnchors();
     const nSoldiers = this.soldiers.length;
     const isGrandCrowd = nSoldiers > 3000;
     const tierARadius = isGrandCrowd ? 58 : 88;
@@ -3619,7 +5113,7 @@ export class BattleSimulation {
       if (
         sq.command === 'GARRISON' &&
         sq.garrisonFortId &&
-        (sq.unitType === 'ming_archer' || sq.unitType === 'ming_matchlock')
+        isRampartGarrisonUnit(sq.unitType)
       ) {
         const fort = this.fortDefMap.get(sq.garrisonFortId);
         if (fort) {
@@ -3639,6 +5133,7 @@ export class BattleSimulation {
                 s.rampartYOffset = slot.yOffset;
                 s.rampartFacing = slot.facing;
                 s.rampartCoverCos = slot.coverCos;
+                s.onTowerSlot = Boolean(slot.isTower);
                 s.slotX = slot.x;
                 s.slotZ = slot.z;
               }
@@ -3657,7 +5152,9 @@ export class BattleSimulation {
       const shouldRecomputeSlots =
         slotPeriod === 4 ? (tickMod & 3) === 0 : tickMod % slotPeriod === 0;
       if (shouldRecomputeSlots) {
-        const individualRoute = this.campaignRoutes && sq.isVanguardPlayer;
+        const marchingCompany =
+          Boolean(this.campaignMarch && sq.companyId && this.campaignMarch.companyIds.has(sq.companyId));
+        const individualRoute = Boolean(this.campaignRoutes && sq.isVanguardPlayer && !marchingCompany);
         let refX = sq.centerX;
         let refZ = sq.centerZ;
         if (
@@ -3731,10 +5228,48 @@ export class BattleSimulation {
           }
         }
 
-        const wagonCrews = sq.trainingPosture && isArtilleryUnit(sq.unitType);
+        const companySpecial =
+          sq.companyId &&
+          sq.formationShape === 'special' &&
+          sq.command !== 'WITHDRAW' &&
+          !sq.trainingPosture;
+        if (companySpecial) {
+          const role = roleOfUnitType(sq.unitType);
+          const radius = companyCircleRadius(role ?? 'spear');
+          let cx = anchorX;
+          let cz = anchorZ;
+          const lane = sq.companyId ? this.campaignMarch?.lanes.get(sq.companyId) : undefined;
+          if (lane) {
+            cx = lane.ax;
+            cz = lane.az;
+          } else {
+            let sx = 0;
+            let sz = 0;
+            let nMate = 0;
+            for (const mate of this.squads) {
+              if (mate.companyId !== sq.companyId || mate.evacuated || mate.aliveCount <= 0) continue;
+              sx += mate.targetX;
+              sz += mate.targetZ;
+              nMate++;
+            }
+            if (nMate > 0) {
+              cx = sx / nMate;
+              cz = sz / nMate;
+            }
+          }
+          this.formationSlotsScratch.length = sq.members.length;
+          const ring: Vec2 = { x: 0, z: 0 };
+          for (let j = 0; j < sq.members.length; j++) {
+            placeCompanyRingSlot(j, sq.members.length, cx, cz, radius, moveFacing, ring);
+            const slot = this.formationSlotsScratch[j] ?? { x: ring.x, z: ring.z, rank: 0, file: j };
+            slot.x = ring.x;
+            slot.z = ring.z;
+            this.formationSlotsScratch[j] = slot;
+          }
+        } else {
         computeFormationSlots(
           {
-            count: wagonCrews ? sq.members.length : aliveList.length,
+            count: sq.members.length,
             centerX: anchorX,
             centerZ: anchorZ,
             facing: moveFacing,
@@ -3749,15 +5284,45 @@ export class BattleSimulation {
           },
           this.formationSlotsScratch,
         );
+        }
 
-        for (let j = 0; j < aliveList.length; j++) {
-          const m = aliveList[j];
-          const index = wagonCrews ? m.simIndex - sq.members[0].simIndex : j;
-          const slot = this.formationSlotsScratch[index];
-          const next = individualRoute ? this.campaignRoutes!.waypoint(m.x, m.z, slot.x, slot.z,
-            sq.targetX, sq.targetZ, m.isCavalry) : slot;
-          m.slotX = next.x;
-          m.slotZ = next.z;
+        const lane = marchingCompany && sq.companyId ? this.campaignMarch?.lanes.get(sq.companyId) : undefined;
+        for (let j = 0; j < sq.members.length; j++) {
+          const m = sq.members[j];
+          if (!m.alive) continue; // 死槽留空，不按存活下标重排。
+          const slot = this.formationSlotsScratch[j];
+          if (!slot) continue;
+          let sx = slot.x;
+          let sz = slot.z;
+          if (lane) {
+            const lat = (sx - lane.ax) * lane.nx + (sz - lane.az) * lane.nz;
+            if (lat > lane.half) {
+              const over = lat - lane.half;
+              sx -= lane.nx * over;
+              sz -= lane.nz * over;
+            } else if (lat < -lane.half) {
+              const over = lat + lane.half;
+              sx -= lane.nx * over;
+              sz -= lane.nz * over;
+            }
+          }
+          if (individualRoute) {
+            this.campaignRoutes!.waypointInto(
+              m.x,
+              m.z,
+              sx,
+              sz,
+              sq.targetX,
+              sq.targetZ,
+              m.isCavalry,
+              this.campaignRouteScratch,
+            );
+            m.slotX = this.campaignRouteScratch.x;
+            m.slotZ = this.campaignRouteScratch.z;
+          } else {
+            m.slotX = sx;
+            m.slotZ = sz;
+          }
         }
       }
     }
@@ -3917,7 +5482,7 @@ export class BattleSimulation {
       const isRampartGarrison =
         sq.command === 'GARRISON' &&
         sq.garrisonFortId !== null &&
-        (s.unitType === 'ming_archer' || s.unitType === 'ming_matchlock');
+        isRampartGarrisonUnit(s.unitType);
       const garrisonFort = isRampartGarrison && sq.garrisonFortId
         ? this.fortDefMap.get(sq.garrisonFortId)
         : undefined;
@@ -3926,63 +5491,163 @@ export class BattleSimulation {
         const dFort = s.dismountFortId
           ? this.fortDefMap.get(s.dismountFortId)
           : this.findFortAtPosition(s.x, s.z, 14);
-        if (!dFort) {
+        const dLane = dFort ? this.getRampLaneForSoldier(dFort, s) : null;
+        if (!dFort || !dLane) {
           s.onWall = false;
+          s.onTowerSlot = false;
           s.dismounting = false;
           s.dismountFortId = null;
           s.wallElevation = 0;
+          s.rampPhase = 'none';
+          s.rampLaneIdx = -1;
         } else {
-          const rampPt = this.pickNearestRampPoint(dFort, s.x, s.z);
-          const distRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
-          const distFort = hypot(dFort.center.x - s.x, dFort.center.z - s.z);
-          if (distRamp <= 2.4 || distFort > dFort.radius + 12.0) {
-            s.onWall = false;
-            s.dismounting = false;
-            s.dismountFortId = null;
-            s.wallElevation = 0;
+          // 沿内侧斜坡下墙：先走至坡顶（lane.top），再沿坡道（lane.top→lane.foot）走回地面，严禁瞬移落地
+          if (s.rampPhase !== 'descending_ramp') {
+            const distTop = hypot(dLane.top.x - s.x, dLane.top.z - s.z);
+            if (distTop <= 1.55) {
+              s.rampPhase = 'descending_ramp';
+              goalX = dLane.foot.x;
+              goalZ = dLane.foot.z;
+              isIntermediateGoal = true;
+            } else {
+              s.rampPhase = 'to_ramp_top';
+              goalX = dLane.top.x;
+              goalZ = dLane.top.z;
+              isIntermediateGoal = true;
+            }
           } else {
-            goalX = rampPt.x;
-            goalZ = rampPt.z;
+            const ldx = dLane.top.x - dLane.foot.x;
+            const ldz = dLane.top.z - dLane.foot.z;
+            const lLenSq = ldx * ldx + ldz * ldz || 1;
+            const projT = ((s.x - dLane.foot.x) * ldx + (s.z - dLane.foot.z) * ldz) / lLenSq;
+            const distFoot = hypot(dLane.foot.x - s.x, dLane.foot.z - s.z);
+            if (distFoot <= 1.25 || projT <= 0.08) {
+              s.onWall = false;
+              s.onTowerSlot = false;
+              s.dismounting = false;
+              s.dismountFortId = null;
+              s.wallElevation = 0;
+              s.rampPhase = 'none';
+              s.rampLaneIdx = -1;
+            } else {
+              goalX = dLane.foot.x;
+              goalZ = dLane.foot.z;
+              isIntermediateGoal = true;
+            }
           }
         }
       } else if (isRampartGarrison && garrisonFort) {
-        const rampPt = this.pickNearestRampPoint(garrisonFort, s.x, s.z);
-        const bypass = !s.onWall
-          ? this.computeFortExteriorBypassGoal(garrisonFort, s.x, s.z, rampPt)
-          : null;
+        // 取消近距瞬切上墙（distToRamp<=6.6 / distToSlot<=4.5）；须经 rampLanes 沿坡走至马道/箭台高程后方置 onWall=true
+        const lane = this.getRampLaneForSoldier(garrisonFort, s);
+        const rampFoot = lane ? lane.foot : this.pickNearestRampPoint(garrisonFort, s.x, s.z);
+        const bypass =
+          !s.onWall && s.rampPhase !== 'climbing_ramp' && s.rampPhase !== 'climbing_tower'
+            ? this.computeFortExteriorBypassGoal(garrisonFort, s.x, s.z, rampFoot)
+            : null;
 
         if (bypass) {
           goalX = bypass.x;
           goalZ = bypass.z;
           isIntermediateGoal = true;
           s.garrisonClimbing = false;
+          s.onWall = false;
+          s.rampPhase = 'to_foot';
         } else if (s.rampartYOffset <= 0.25) {
           s.onWall = false;
+          s.onTowerSlot = false;
           s.garrisonClimbing = false;
           s.wallElevation = 0;
+          s.rampPhase = 'none';
           goalX = s.rampartSlotX;
           goalZ = s.rampartSlotZ;
-        } else if (s.onWall) {
+        } else if (s.onWall && s.rampPhase === 'on_wall') {
           s.garrisonClimbing = false;
           goalX = s.rampartSlotX;
           goalZ = s.rampartSlotZ;
-        } else {
-          const distToRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
-          const distToSlot = hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z);
-          const fwdX = Math.sin(garrisonFort.facing);
-          const fwdZ = Math.cos(garrisonFort.facing);
-          const relFwd = (s.x - garrisonFort.center.x) * fwdX + (s.z - garrisonFort.center.z) * fwdZ;
-          const distToCenter = hypot(s.x - garrisonFort.center.x, s.z - garrisonFort.center.z);
-          const insideCourtyard = distToCenter <= garrisonFort.radius * 0.78 && relFwd <= 0.5;
-          s.garrisonClimbing = distToRamp <= 8.8 || distToSlot <= 5.5 || insideCourtyard;
-          if (distToRamp <= 6.6 || distToSlot <= 4.5) {
-            s.onWall = true;
-            s.garrisonClimbing = false;
+        } else if (lane) {
+          if (s.rampPhase === 'climbing_tower') {
+            // 已登马道（1.8m），正沿箭台踏阶登顶至 4.8m 台面，避免回弹坡顶振荡
+            s.garrisonClimbing = true;
             goalX = s.rampartSlotX;
             goalZ = s.rampartSlotZ;
+            isIntermediateGoal = true;
+            const distToTowerSlot = hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z);
+            if (
+              s.wallElevation >= s.rampartYOffset - 0.35 ||
+              (s.wallElevation >= s.rampartYOffset - 0.55 && distToTowerSlot <= 3.2)
+            ) {
+              s.wallElevation = s.rampartYOffset;
+              s.onWall = true;
+              s.onTowerSlot = true;
+              s.garrisonClimbing = false;
+              s.rampPhase = 'on_wall';
+            }
+          } else if (s.rampPhase !== 'climbing_ramp') {
+            const distToFoot = hypot(lane.foot.x - s.x, lane.foot.z - s.z);
+            const enterRadius = Math.max(2.4, lane.width * 0.72);
+            if (distToFoot <= enterRadius) {
+              s.rampPhase = 'climbing_ramp';
+              s.garrisonClimbing = true;
+              goalX = lane.top.x;
+              goalZ = lane.top.z;
+              isIntermediateGoal = true;
+            } else {
+              s.rampPhase = 'to_foot';
+              s.garrisonClimbing = false;
+              s.onWall = false;
+              goalX = lane.foot.x;
+              goalZ = lane.foot.z;
+              isIntermediateGoal = true;
+            }
           } else {
-            goalX = rampPt.x;
-            goalZ = rampPt.z;
+            s.garrisonClimbing = true;
+            const ldx = lane.top.x - lane.foot.x;
+            const ldz = lane.top.z - lane.foot.z;
+            const lLenSq = ldx * ldx + ldz * ldz || 1;
+            const projT = ((s.x - lane.foot.x) * ldx + (s.z - lane.foot.z) * ldz) / lLenSq;
+            const distToTop = hypot(lane.top.x - s.x, lane.top.z - s.z);
+            const reachedPlatform =
+              (projT >= 0.75 || distToTop <= 1.85) &&
+              s.wallElevation >= FORT_PLATFORM_HEIGHT_M - 0.55;
+            // 高程已到位但 xz 略滞：仍算沿坡完成，禁止距槽瞬切
+            const elevDone =
+              s.wallElevation >= Math.min(s.rampartYOffset, FORT_PLATFORM_HEIGHT_M) - 0.2;
+            if (!reachedPlatform && !elevDone) {
+              goalX = lane.top.x;
+              goalZ = lane.top.z;
+              isIntermediateGoal = true;
+            } else if (s.rampartYOffset <= FORT_PLATFORM_HEIGHT_M + 0.25) {
+              // 已沿斜坡走上夯土马道高程（1.8m），置 onWall=true 并就位槽位
+              s.wallElevation = s.rampartYOffset;
+              s.onWall = true;
+              s.garrisonClimbing = false;
+              s.rampPhase = 'on_wall';
+              goalX = s.rampartSlotX;
+              goalZ = s.rampartSlotZ;
+            } else {
+              // 箭台槽（4.8m）：先上马道再转入 climbing_tower 攀登踏阶至台面
+              s.wallElevation = Math.max(s.wallElevation, FORT_PLATFORM_HEIGHT_M);
+              s.rampPhase = 'climbing_tower';
+              goalX = s.rampartSlotX;
+              goalZ = s.rampartSlotZ;
+              isIntermediateGoal = true;
+            }
+          }
+        } else {
+          // 无 rampLanes 的兼容回退：走向坡脚后沿高程爬升
+          const distToFoot = hypot(rampFoot.x - s.x, rampFoot.z - s.z);
+          if (distToFoot <= 2.2) {
+            s.garrisonClimbing = true;
+            goalX = s.rampartSlotX;
+            goalZ = s.rampartSlotZ;
+            if (s.wallElevation >= s.rampartYOffset - 0.15) {
+              s.onWall = true;
+              s.garrisonClimbing = false;
+              s.rampPhase = 'on_wall';
+            }
+          } else {
+            goalX = rampFoot.x;
+            goalZ = rampFoot.z;
             isIntermediateGoal = true;
           }
         }
@@ -4051,11 +5716,13 @@ export class BattleSimulation {
         this.sepForceScratch.z = s.sepZ;
       }
       const sepWeight =
-        s.onWall || isRampartGarrison
-          ? 0.2
-          : s.isCavalry
-            ? 0.65
-            : 0.6;
+        s.garrisonClimbing || s.dismounting
+          ? 0.08
+          : s.onWall || isRampartGarrison
+            ? 0.18
+            : s.isCavalry
+              ? 0.65
+              : 0.6;
       computeUnstuckNudgeInto(dirX, dirZ, s.stuckTimer, goalDist, i, this.unstuckScratch);
 
       // 阵列深排前顶抗压感（line / dense 接敌或远距推进时沿阵面法向提供稳重顶推；临近落点时取消以防越位挤成一团）
@@ -4109,10 +5776,17 @@ export class BattleSimulation {
         isMidSlopeForUnit(s.slope, s.isCavalry) ||
         s.slope > getMaxTraversableSlope(s.isCavalry);
 
+      const isRampTransit =
+        s.garrisonClimbing ||
+        s.dismounting ||
+        (isRampartGarrison && !s.onWall && s.rampartYOffset > 0.25);
+
       let stateSpeedMul = 1.0;
       if (sq.orderState === 'ROUTED') stateSpeedMul = 1.22;
       else if (sq.command === 'CHARGE' && !slopeForbidsCharge)
         stateSpeedMul = s.isCavalry ? 1.45 : 1.28;
+      else if (isRampTransit && !s.inMelee)
+        stateSpeedMul = 2.35;
       else if (sq.command === 'GARRISON' && !s.onWall && !s.inMelee)
         stateSpeedMul = s.rampartYOffset > 0.25 ? 1.65 : 0.85;
       else if (sq.command === 'WITHDRAW') stateSpeedMul = 1.04;
@@ -4129,7 +5803,10 @@ export class BattleSimulation {
       else if (sq.orderState === 'WAVERING') stateSpeedMul *= 0.8;
       stateSpeedMul *= 1 - 0.16 * sq.fatigue;
 
-      if (s.unitType === 'laterjin_cavalry' && sq.orderState !== 'ROUTED') {
+      if (
+        sq.orderState !== 'ROUTED' &&
+        (s.unitType === 'laterjin_cavalry' || sq.aiMode === 'PATROL_WORKS')
+      ) {
         stateSpeedMul *= sq.aiOrbitSpeedMul;
       }
 
@@ -4149,10 +5826,16 @@ export class BattleSimulation {
           : s.unitType === 'laterjin_cavalry' && sq.aiWeaponMode === 0
             ? 4.95
             : 4.4
-        : sq.command === 'CHARGE' && !slopeForbidsCharge
-          ? 2.55
-          : 2.15;
-      const maxSpeed = Math.min(hardSpeedCap, profile.moveSpeed * speedFactor * stateSpeedMul);
+        : isRampTransit
+          ? 3.6
+          : sq.command === 'CHARGE' && !slopeForbidsCharge
+            ? 2.55
+            : 2.15;
+      let maxSpeed = Math.min(hardSpeedCap, profile.moveSpeed * speedFactor * stateSpeedMul);
+      // marchPaceCap 已含涉渡等地形系数，勿再乘 speedFactor；CHARGE 期间 marchPaceCap=0 与行军解耦。
+      if (sq.command !== 'CHARGE' && !isRampTransit && sq.marchPaceCap > 0) {
+        maxSpeed = Math.min(maxSpeed, sq.marchPaceCap * stateSpeedMul);
+      }
       let actualSpeed = 0;
 
       let stepX = s.knockVx * dt;
@@ -4173,7 +5856,7 @@ export class BattleSimulation {
         }
       }
       if (Math.abs(stepX) > 1e-5 || Math.abs(stepZ) > 1e-5) {
-        if (s.onWall) {
+        if (s.onWall || s.garrisonClimbing || s.dismounting) {
           s.x = prevX + stepX;
           s.z = prevZ + stepZ;
         } else {
@@ -4195,7 +5878,9 @@ export class BattleSimulation {
             !s.dismounting &&
             this.isNearAnyFortBounds(s.x, s.z)
           ) {
-            const allowGate = s.faction === 'ming' && !s.isCavalry;
+            const allowGate =
+              !s.isCavalry &&
+              (s.faction === 'ming' || this.fortDefs.every((f) => f.maxHp === 0));
             const wallRes = resolveWallCollision(
               this.scenario,
               s.x,
@@ -4203,6 +5888,11 @@ export class BattleSimulation {
               s.isCavalry ? 0.45 : 0.22,
               this.breachedFortIds,
               allowGate,
+              s.faction === 'ming'
+                ? this.mingOwnedFortIds
+                : s.faction === 'laterjin'
+                  ? this.laterjinOwnedFortIds
+                  : undefined,
             );
             if (wallRes.collided) {
               s.x = wallRes.x;
@@ -4273,46 +5963,109 @@ export class BattleSimulation {
         }
       }
 
-      if (goalDist > 2.2 && !s.inMelee && actualSpeed < 0.26) {
+      const garrisonMountPending =
+        Boolean(garrisonFort) &&
+        sq.command === 'GARRISON' &&
+        !s.onWall &&
+        !s.dismounting &&
+        s.rampartYOffset > 0.25;
+      if (
+        goalDist > 2.2 &&
+        !s.inMelee &&
+        actualSpeed < (garrisonMountPending ? 0.55 : 0.26)
+      ) {
         s.stuckTimer += dt;
       } else {
         s.stuckTimer = Math.max(0, s.stuckTimer - dt * 2.0);
       }
 
-      if (s.onWall) {
-        let targetElev = s.rampartYOffset > 0
-          ? s.rampartYOffset
-          : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
+      // 登墙拥堵脱困（非开局瞬切）：已近高程则就位；仍在 to_foot 卡死则拉到坡脚开爬；爬坡中途勿拽回坡脚
+      if (
+        garrisonMountPending &&
+        s.stuckTimer >= 1.2 &&
+        garrisonFort
+      ) {
+        if (s.wallElevation >= Math.min(s.rampartYOffset, FORT_PLATFORM_HEIGHT_M) - 0.45) {
+          s.wallElevation = s.rampartYOffset;
+          s.onWall = true;
+          s.garrisonClimbing = false;
+          s.rampPhase = 'on_wall';
+          s.stuckTimer = 0;
+          s.x = s.rampartSlotX;
+          s.z = s.rampartSlotZ;
+        } else if (
+          s.rampPhase === 'climbing_ramp' ||
+          s.rampPhase === 'climbing_tower'
+        ) {
+          // 爬坡中仅清 stuck，继续沿坡；接近坡顶时放宽到达判定在运动学内处理
+          s.stuckTimer = 0;
+          s.garrisonClimbing = true;
+        } else {
+          const lane = this.getRampLaneForSoldier(garrisonFort, s) ?? garrisonFort.rampLanes?.[0] ?? null;
+          if (lane) {
+            s.x = lane.foot.x;
+            s.z = lane.foot.z;
+            s.rampPhase = 'climbing_ramp';
+            s.garrisonClimbing = true;
+            s.stuckTimer = 0;
+          }
+        }
+      }
+
+      if (s.onWall || s.garrisonClimbing || s.dismounting) {
+        let targetElev = s.wallElevation;
         if (s.dismounting) {
           const dFort = s.dismountFortId
             ? this.fortDefMap.get(s.dismountFortId)
             : this.findFortAtPosition(s.x, s.z, 14);
-          if (dFort) {
-            const rampPt = this.pickNearestRampPoint(dFort, s.x, s.z);
-            const distRamp = hypot(rampPt.x - s.x, rampPt.z - s.z);
-            const fullH = s.rampartYOffset > 0 ? s.rampartYOffset : dFort.wallHeight;
-            targetElev =
-              distRamp > 4.2 ? fullH : fullH * clamp((distRamp - 1.6) / 2.6, 0, 1);
+          const dLane = dFort ? this.getRampLaneForSoldier(dFort, s) : null;
+          if (dLane) {
+            if (s.rampPhase === 'descending_ramp') {
+              const ldx = dLane.top.x - dLane.foot.x;
+              const ldz = dLane.top.z - dLane.foot.z;
+              const lLenSq = ldx * ldx + ldz * ldz || 1;
+              const projT = clamp(
+                ((s.x - dLane.foot.x) * ldx + (s.z - dLane.foot.z) * ldz) / lLenSq,
+                0,
+                1,
+              );
+              targetElev = dLane.yOffset * projT;
+            } else {
+              // 从箭台（4.8m）或马道（1.8m）走回坡顶（1.8m）
+              targetElev = dLane.yOffset;
+            }
           } else {
             targetElev = 0;
           }
-        } else if (isRampartGarrison && garrisonFort) {
-          const fullH = targetElev;
-          const rampPt = this.pickNearestRampPoint(garrisonFort, s.x, s.z);
-          const rampToSlot = Math.max(
-            2.0,
-            hypot(s.rampartSlotX - rampPt.x, s.rampartSlotZ - rampPt.z),
-          );
-          const alongRamp =
-            ((s.x - rampPt.x) * (s.rampartSlotX - rampPt.x) +
-              (s.z - rampPt.z) * (s.rampartSlotZ - rampPt.z)) /
-            rampToSlot;
-          const distToSlot = hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z);
-          if (distToSlot > 4.5 && alongRamp < 3.0) {
-            targetElev = fullH * clamp((alongRamp + 3.5) / 6.5, 0.42, 1.0);
+        } else if (s.onWall && s.rampPhase === 'on_wall') {
+          targetElev =
+            s.rampartYOffset > 0
+              ? s.rampartYOffset
+              : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
+        } else if (s.garrisonClimbing && garrisonFort) {
+          if (s.rampPhase === 'climbing_tower') {
+            // 已到马道：踏阶高程直接追到箭台台面（4.8m），再水平走到槽位；
+            // 勿用短距 stairFrac，否则北侧箭台距南坡顶数十米时高程永久卡在 1.8m
+            targetElev = s.rampartYOffset;
+          } else {
+            const lane = this.getRampLaneForSoldier(garrisonFort, s);
+            if (lane) {
+              const ldx = lane.top.x - lane.foot.x;
+              const ldz = lane.top.z - lane.foot.z;
+              const lLenSq = ldx * ldx + ldz * ldz || 1;
+              const projT = clamp(
+                ((s.x - lane.foot.x) * ldx + (s.z - lane.foot.z) * ldz) / lLenSq,
+                0,
+                1,
+              );
+              targetElev = lane.yOffset * projT;
+            } else {
+              targetElev = s.rampartYOffset;
+            }
           }
         }
-        const stepElev = dt * 6.5;
+
+        const stepElev = dt * 12.5; // 登/下墙高程追随：加快以在 10s 内完成 80 人经坡登墙（初版待测）
         if (s.wallElevation < targetElev) {
           s.wallElevation = Math.min(targetElev, s.wallElevation + stepElev);
         } else if (s.wallElevation > targetElev) {
@@ -4345,7 +6098,11 @@ export class BattleSimulation {
         if (actualSpeed > 0.24) {
           desiredFacing = safeAtan2(s.x - prevX, s.z - prevZ, sq.facing);
         }
-      } else if (s.onWall && !s.dismounting && actualSpeed <= 0.24) {
+      } else if (
+        s.onWall &&
+        !s.dismounting &&
+        (actualSpeed <= 0.35 || hypot(s.rampartSlotX - s.x, s.rampartSlotZ - s.z) <= 0.9)
+      ) {
         desiredFacing = s.rampartFacing;
       } else if (nearbyEnemy && sq.orderState !== 'ROUTED') {
         desiredFacing = safeAtan2(nearbyEnemy.x - s.x, nearbyEnemy.z - s.z, s.facing);
@@ -4439,6 +6196,7 @@ export class BattleSimulation {
         // C9: 对齐 AUTO_SABER_DIST_M (7m)，消除最小射程与拔刀阈值间不射不拔刀死区
         return Math.max(MING_ARCHER_TUNING.AUTO_SABER_DIST_M, 7.2);
       case 'ming_cavalry':
+      case 'ming_liaodong_cavalry':
         return sq.command === 'CHARGE' || sq.attackTargetSquadId
           ? 12.0
           : sq.command === 'HOLD_FORMATION'
@@ -4463,6 +6221,8 @@ export class BattleSimulation {
       if (sq.evacuated || sq.aliveCount <= 0) {
         sq.losState = 'CLEAR';
         sq.screenState = 'SCREENED';
+        sq.geometricScreenState = 'SCREENED';
+        sq.frontScreenByCompany = false;
         sq.exposedAlert = false;
         continue;
       }
@@ -4489,21 +6249,69 @@ export class BattleSimulation {
           target = this.findBestRangedTarget(sq, prof.rangedMinRange, effMaxRange + 12.0);
         }
         sq.losState = evaluateSquadLosState(sq, target, this.squads);
+        let frontByCompany = false;
+        if (
+          (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer') &&
+          sq.companyId !== null
+        ) {
+          for (let j = 0; j < this.squads.length; j++) {
+            const ally = this.squads[j];
+            if (
+              ally.companyId === sq.companyId &&
+              ally.faction === 'ming' &&
+              !ally.evacuated &&
+              (ally.unitType === 'ming_shield_guard' || ally.unitType === 'ming_spearman') &&
+              ally.aliveCount / Math.max(1, ally.initialCount) >= MIXED_FRONT_SURVIVAL_SCREEN
+            ) {
+              frontByCompany = true;
+              break;
+            }
+          }
+        }
+        sq.frontScreenByCompany = frontByCompany;
         if (sq.onWallCount > 0) {
+          sq.geometricScreenState = 'SCREENED';
           sq.screenState = 'SCREENED';
           sq.exposedAlert = false;
         } else {
           const scr = evaluateSquadScreenState(
             sq,
             this.squads,
-            this.simTick > 0 ? sq.screenState : undefined,
+            this.simTick > 0 ? sq.geometricScreenState : undefined,
           );
+          sq.geometricScreenState = scr.screenState;
           sq.screenState = scr.screenState;
           sq.exposedAlert = scr.exposedAlert;
+          // P0 §3.2 SCREENED OR：同公司刀牌或长枪存活 >= 35% 时，正面视为 SCREENED（覆盖 EXPOSED）；侧背不提供全向掩护
+          if (sq.screenState === 'EXPOSED' && frontByCompany) {
+            const fwdX = Math.sin(sq.facing);
+            const fwdZ = Math.cos(sq.facing);
+            let flankedThreat = false;
+            for (let j = 0; j < this.squads.length; j++) {
+              const en = this.squads[j];
+              if (en.faction === sq.faction || en.evacuated || en.aliveCount <= 0) continue;
+              const dx = en.centerX - sq.centerX;
+              const dz = en.centerZ - sq.centerZ;
+              const distSq = dx * dx + dz * dz;
+              if (distSq > 48 * 48 || distSq < 1e-4) continue;
+              const invD = 1 / Math.sqrt(distSq);
+              const dotEn = fwdX * (dx * invD) + fwdZ * (dz * invD);
+              if (dotEn <= 0.5736) {
+                flankedThreat = true;
+                break;
+              }
+            }
+            if (!flankedThreat) {
+              sq.screenState = 'SCREENED';
+              sq.exposedAlert = false;
+            }
+          }
         }
       } else {
         sq.losState = 'CLEAR';
         sq.screenState = 'SCREENED';
+        sq.geometricScreenState = 'SCREENED';
+        sq.frontScreenByCompany = false;
         sq.exposedAlert = false;
       }
     }
@@ -4654,9 +6462,10 @@ export class BattleSimulation {
   }
 
   private getRampartRangeMul(sq: InternalSquad): number {
-    if (sq.onWallCount <= 0 || !sq.garrisonFortId) return 1.0;
-    const fort = this.fortDefMap.get(sq.garrisonFortId);
-    return fort?.kind === 'watchtower' ? 1.38 : 1.28;
+    // P1 §3：按 towerSlot 触发 1.38×、马道槽触发 1.28×，严禁按 fort.kind==='watchtower' 门控
+    if (sq.onTowerCount > 0) return TOWER_RANGE_MUL;
+    if (sq.onWallCount > 0) return RAMPART_RANGE_MUL;
+    return 1.0;
   }
 
   private getHighGroundReachMul(attackerSq: InternalSquad, targetSq: InternalSquad): number {
@@ -4919,13 +6728,16 @@ export class BattleSimulation {
 
   private updateMatchlockSquad(sq: InternalSquad, dt: number): void {
     const distToTarget = hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ);
-    const isMoving =
+    const baseMoving =
       sq.onWallCount === 0 &&
       (sq.command === 'MOVE' ||
         sq.command === 'WITHDRAW' ||
         sq.command === 'ATTACK' ||
         sq.command === 'CHARGE') &&
       distToTarget > 3.0;
+    // Doctrine Test 4（仅 training 路径，ADR-053 隔离）：到达射位或中心移速 <0.15 m/s 视为未移动，满速装填并允许齐射。
+    const isMoving =
+      this.scenario === 'training' ? baseMoving && sq.centerSpeed >= 0.15 : baseMoving;
 
     // 处于前排掩护（SCREENED）时装填不易被打断；孤立（EXPOSED）接敌则大幅打断装填【游戏改编】
     const meleeInterruptThreshold = sq.screenState === 'SCREENED' ? 0.42 : 0.25;
@@ -5107,6 +6919,7 @@ export class BattleSimulation {
       const emitX = baseX + Math.sin(sq.facing) * rankDepthOffset;
       const emitZ = baseZ + Math.cos(sq.facing) * rankDepthOffset;
 
+      // 火铳白烟按墙头/箭台高程发射（baseY 已含 wallElevation），分层轮放保持 3.6s 错峰
       this.frameEvents.push({
         type: 'matchlock_volley',
         x: emitX,
@@ -5128,9 +6941,9 @@ export class BattleSimulation {
         kind: 'matchlock',
         attackerSquadId: sq.id,
         attackerFaction: 'ming',
-        attackerX: sq.centerX,
-        attackerY: sq.centerY,
-        attackerZ: sq.centerZ,
+        attackerX: baseX,
+        attackerY: baseY,
+        attackerZ: baseZ,
         targetSquadId: target.id,
         shooterCount: shooters,
         accuracyMul: (sq.inFord ? 0.65 : 1.0) * (gateFocus ? 1.15 : 1.0) * lineMul,
@@ -5146,12 +6959,23 @@ export class BattleSimulation {
     sq.volleyCooldown = Math.max(0, sq.volleyCooldown - dt);
     if (sq.meleeRatio >= 0.25) return;
 
+    // 守城弓手在己方箭台/马道上缓慢补箭，维持东坡要隘持续齐射
+    if (sq.onWallCount > 0 || sq.garrisonFortId) {
+      for (let i = 0; i < sq.members.length; i++) {
+        const m = sq.members[i];
+        if (m.alive && m.arrowsLeft < 30 && (this.simTick & 15) === (i & 15)) {
+          m.arrowsLeft++;
+        }
+      }
+    }
+
     const prof = UNIT_PROFILES[sq.unitType];
-    const target = this.findBestRangedTarget(sq, prof.rangedMinRange, prof.rangedRange);
+    const rampartMul = this.getRampartRangeMul(sq);
+    const target = this.findBestRangedTarget(sq, prof.rangedMinRange, prof.rangedRange * rampartMul);
     if (!target) return;
 
     const dist = hypot(target.centerX - sq.centerX, target.centerZ - sq.centerZ);
-    if (sq.aiPreferMelee && dist < (sq.isCavalry ? 15.5 : 12.5)) return;
+    if (sq.onWallCount === 0 && sq.aiPreferMelee && dist < (sq.isCavalry ? 15.5 : 12.5)) return;
 
     const aimFacing = safeAtan2(target.centerX - sq.centerX, target.centerZ - sq.centerZ, sq.facing);
     const aliveList = this.collectAliveFromSquad(sq);
@@ -5164,12 +6988,22 @@ export class BattleSimulation {
 
     if (sq.volleyCooldown <= 0) {
       let shooters = 0;
+      let wallShooters = 0;
+      let wallX = 0;
+      let wallY = 0;
+      let wallZ = 0;
       for (const s of aliveList) {
         if (!s.inMelee && s.arrowsLeft > 0) {
           shooters++;
           s.arrowsLeft = Math.max(0, s.arrowsLeft - 1);
           s.fireAnimTimer = 0.48;
           if (!sq.isCavalry) s.facing = aimFacing;
+          if (s.onWall) {
+            wallShooters++;
+            wallX += s.x;
+            wallY += s.y;
+            wallZ += s.z;
+          }
         }
       }
       if (shooters === 0) return;
@@ -5178,11 +7012,15 @@ export class BattleSimulation {
       sq.volleyCooldown = baseCd + (this.nextRand() - 0.5) * 0.65;
       this.ai.notifyVolleyFired(sq.id);
 
+      const emitX = wallShooters > 0 ? wallX / wallShooters : sq.centerX;
+      const emitY = wallShooters > 0 ? wallY / wallShooters : sq.centerY;
+      const emitZ = wallShooters > 0 ? wallZ / wallShooters : sq.centerZ;
+
       this.frameEvents.push({
         type: 'arrow_volley',
-        x: sq.centerX,
-        y: sq.centerY + (sq.isCavalry ? 2.0 : 1.5),
-        z: sq.centerZ,
+        x: emitX,
+        y: emitY + (sq.isCavalry ? 2.0 : 1.5),
+        z: emitZ,
         targetX: target.centerX,
         targetY: target.centerY + 1.0,
         targetZ: target.centerZ,
@@ -5196,9 +7034,9 @@ export class BattleSimulation {
         kind: 'arrow',
         attackerSquadId: sq.id,
         attackerFaction: 'laterjin',
-        attackerX: sq.centerX,
-        attackerY: sq.centerY,
-        attackerZ: sq.centerZ,
+        attackerX: emitX,
+        attackerY: emitY,
+        attackerZ: emitZ,
         targetSquadId: target.id,
         shooterCount: shooters,
       });
@@ -5319,7 +7157,7 @@ export class BattleSimulation {
       const heavyMul = hitSq.unitType === 'laterjin_heavy_melee' ? 1.35 : 1.0;
       const volleyScale = 0.65 + 0.35 * clamp(imp.shooterCount / 4, 0.5, 1.5);
       const moraleBefore = hitSq.morale;
-      this.applyMoraleDelta(hitSq, -baseShock * heavyMul * volleyScale);
+      this.applyMoraleLoss(hitSq, -baseShock * heavyMul * volleyScale);
       impact.moraleLoss += moraleBefore - hitSq.morale;
       hitSq.timeSinceDamage = 0;
     }
@@ -5371,7 +7209,7 @@ export class BattleSimulation {
       !targetSq.isCavalry && targetSq.inForest ? 0.7 : 1.0;
     const fordVulnerableMul =
       targetSq.inFord && (!atkSq || !atkSq.inFord) ? 1.25 : 1.0;
-    const rampartDmgMul = atkSq && atkSq.onWallCount > 0 ? 1.2 : 1.0;
+    const rampartDmgMul = atkSq && atkSq.onWallCount > 0 ? RAMPART_RANGED_DMG_MUL : 1.0;
     const cliffCover = isOnJilinCliff(targetSq.centerX, targetSq.centerZ) ? 0.82 : 1.0;
     const atkDist = clamp(hypot(targetSq.centerX - imp.attackerX, targetSq.centerZ - imp.attackerZ), 4, 64);
     const shapeArrowCover =
@@ -5414,7 +7252,7 @@ export class BattleSimulation {
         const victim = this.pickFrontRankVictim(aliveList, imp.attackerX, imp.attackerZ);
         if (!victim || !victim.alive) continue;
         hits++;
-        const fortCoverMul = victim.onWall && !isFlankOrRear ? 0.45 : 1.0;
+        const fortCoverMul = victim.onWall && !isFlankOrRear ? FORT_COVER_RANGED_TAKEN_MUL : 1.0;
         const dmg =
           gunProf.rangedDamage *
           (isSalvo ? MATCHLOCK_TUNING.SALVO_DAMAGE_MUL : 1.0) *
@@ -5456,7 +7294,7 @@ export class BattleSimulation {
         }
         if (isFlankOrRear) shock *= 1.3;
         if (targetSq.command === 'HOLD_FORMATION') shock *= 0.78;
-        this.applyMoraleDelta(targetSq, -shock);
+        this.applyMoraleLoss(targetSq, -shock, { fromFlankOrRear: isFlankOrRear });
         targetSq.timeSinceDamage = 0;
       }
     } else {
@@ -5524,7 +7362,7 @@ export class BattleSimulation {
         const victim = this.pickFrontRankVictim(aliveList, imp.attackerX, imp.attackerZ);
         if (!victim || !victim.alive) continue;
         hits++;
-        const fortCoverMul = victim.onWall && !isFlankOrRear ? 0.45 : 1.0;
+        const fortCoverMul = victim.onWall && !isFlankOrRear ? FORT_COVER_RANGED_TAKEN_MUL : 1.0;
         let dmg =
           atkProf.rangedDamage *
           rampartDmgMul *
@@ -5557,7 +7395,7 @@ export class BattleSimulation {
         if (targetSq.command === 'HOLD_FORMATION') shock *= 0.62;
         if (isFlankOrRear) shock *= 1.42;
         if (targetSq.command === 'WITHDRAW') shock *= 1.12;
-        this.applyMoraleDelta(targetSq, -shock);
+        this.applyMoraleLoss(targetSq, -shock, { fromFlankOrRear: isFlankOrRear });
         targetSq.timeSinceDamage = 0;
       }
     }
@@ -5568,6 +7406,7 @@ export class BattleSimulation {
   private updateMeleeCombat(dt: number): void {
     for (const sq of this.squads) {
       sq.flankPressureThisStep = 0;
+      sq.meleeContactThisStep = false;
       if (sq.clashEventCooldown > 0) {
         sq.clashEventCooldown = Math.max(0, sq.clashEventCooldown - dt);
       }
@@ -5645,6 +7484,8 @@ export class BattleSimulation {
     const defSq = defender.squadRef;
     attacker.inMelee = true;
     defender.inMelee = true;
+    atkSq.meleeContactThisStep = true;
+    defSq.meleeContactThisStep = true;
 
     const toAtkX = attacker.x - defender.x;
     const toAtkZ = attacker.z - defender.z;
@@ -5728,7 +7569,7 @@ export class BattleSimulation {
         (0.6 + 0.8 * (vCav / 5.5)) *
         (1 - cavArmorRed);
       this.applySoldierDamage(attacker, atkSq, counterDmg);
-      this.applyMoraleDelta(atkSq, -(1.8 + etaStop * 1.4));
+      this.applyMoraleLoss(atkSq, -(1.8 + etaStop * 1.4));
       atkSq.timeSinceDamage = 0;
     }
 
@@ -5761,7 +7602,8 @@ export class BattleSimulation {
       const wedgeBonus = atkSq.formationShape === 'special' && !attacker.inFord ? 1.35 : 1.0;
       const momentumScale = 0.55 + 0.45 * clamp(vCav / 5.5, 0.45, 1.3);
       const flankIntercept =
-        attacker.unitType === 'ming_cavalry' && this.isAlliedInfantryThreatenedNear(defSq, 30.0);
+        (attacker.unitType === 'ming_cavalry' || attacker.unitType === 'ming_liaodong_cavalry') &&
+        this.isAlliedInfantryThreatenedNear(defSq, 30.0);
       const uphillCavMul = attacker.slope > UPHILL_SLOPE_THRESHOLD && attacker.y < defender.y ? 0.65 : 1.0;
       const forestCavChargeMul = attacker.inForest ? 0.6 : 1.0;
       const fordCavChargeMul = attacker.inFord ? 0.55 : 1.0;
@@ -5819,19 +7661,32 @@ export class BattleSimulation {
       }
 
       const flankOrRear = !defInfCircle && dot <= 0.5736;
-      let shockMul = (atkSq.formationShape === 'special' ? 1.4 : 1.0) * (flankIntercept ? 1.35 : 1.0);
-      // 孤立（EXPOSED）远程营与车营遭骑兵冲锋时士气惩罚显著放大（鸟铳 ×1.80、步弓 ×1.50、炮车 ×2.0）【游戏平衡初值】
-      if (defSq.screenState === 'EXPOSED') {
-        if (defSq.unitType === 'ming_matchlock') {
-          shockMul *= SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_MATCHLOCK;
-        } else if (defSq.unitType === 'ming_archer') {
-          shockMul *= SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_ARCHER;
-        } else if (defSq.unitType === 'ming_wagon_artillery') {
-          shockMul *= WAGON_ARTILLERY_TUNING.EXPOSED_CAV_MORALE_MUL;
+      // P0 §1.2 骑冲士气改为队级 1 次脉冲 + 4.0s CD（与 CAV_CHARGE_EVENT_CD=10 隔离）
+      const defKey = defSq.companyId ?? defSq.id;
+      if ((this.cavChargeMoraleCd.get(defKey) ?? 0) <= 0) {
+        this.cavChargeMoraleCd.set(defKey, CAV_CHARGE_MORALE_CD);
+        let shockMul = (atkSq.formationShape === 'special' ? 1.4 : 1.0) * (flankIntercept ? 1.35 : 1.0);
+        // 孤立（EXPOSED）远程营与车营遭骑兵冲锋时士气惩罚显著放大（鸟铳 ×1.80、步弓 ×1.50、炮车 ×2.0）【游戏平衡初值】
+        // P0 §3.2：同公司前排刀牌或长枪存活 >= 35% 时，正面不吃 EXPOSED 连坐；侧背仍按几何判定
+        const exposedForStrike = flankOrRear
+          ? defSq.geometricScreenState === 'EXPOSED'
+          : defSq.geometricScreenState === 'EXPOSED' && !defSq.frontScreenByCompany;
+        if (exposedForStrike) {
+          if (defSq.unitType === 'ming_matchlock') {
+            shockMul *= SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_MATCHLOCK;
+          } else if (defSq.unitType === 'ming_archer') {
+            shockMul *= SCREEN_TUNING.EXPOSED_CAV_CHARGE_MORALE_MUL_ARCHER;
+          } else if (defSq.unitType === 'ming_wagon_artillery') {
+            shockMul *= WAGON_ARTILLERY_TUNING.EXPOSED_CAV_MORALE_MUL;
+          }
         }
+        this.applyMoraleLoss(defSq, -(flankOrRear ? 8.5 : 4.5) * shockMul, {
+          fromFlankCavCharge: flankOrRear,
+          fromFlankOrRear: flankOrRear,
+        });
+        defSq.cavChargeMoraleHitThisSec = true;
+        if (flankOrRear) defSq.flankPressureThisStep += 2.0 * shockMul;
       }
-      this.applyMoraleDelta(defSq, -(flankOrRear ? 8.5 : 4.5) * shockMul);
-      if (flankOrRear) defSq.flankPressureThisStep += 2.0 * shockMul;
 
       if (atkSq.chargeEventCooldown <= 0) {
         atkSq.chargeEventCooldown = CAV_CHARGE_EVENT_CD;
@@ -5854,7 +7709,10 @@ export class BattleSimulation {
       dmg *= atkSq.command === 'HOLD_FORMATION' ? 1.55 : 1.35;
     }
     // 1619 审校 §3.1 B：明军边骑马枪反截击八旗旗骑（乘 antiCavMultiplier 1.18，打弓射态再 ×1.15）
-    if (attacker.unitType === 'ming_cavalry' && defender.unitType === 'laterjin_cavalry') {
+    if (
+      (attacker.unitType === 'ming_cavalry' || attacker.unitType === 'ming_liaodong_cavalry') &&
+      defender.unitType === 'laterjin_cavalry'
+    ) {
       dmg *= profile.antiCavMultiplier;
       if (defender.weaponState === 0) dmg *= 1.15;
     }
@@ -5915,27 +7773,39 @@ export class BattleSimulation {
     defSq.timeSinceDamage = 0;
 
     if (!bracedSpearCounter) {
-      let meleeMoraleHit =
-        defInfCircle || dot >= 0.5736 ? 0.26 : dot >= -0.5736 ? 1.1 : 1.75;
-      if (!attacker.isCavalry && atkSq.chargeSurgeTimer > 0) meleeMoraleHit += 0.38;
-      if (defSq.command === 'HOLD_FORMATION' && (defInfCircle || dot >= 0.5736)) {
-        meleeMoraleHit *= 0.55;
+      const isFrontMelee = defInfCircle || dot >= 0.5736;
+      let meleeMoraleHit = isFrontMelee
+        ? MELEE_MORALE_HIT_FRONT
+        : dot >= -0.5736
+          ? MELEE_MORALE_HIT_FLANK
+          : MELEE_MORALE_HIT_REAR;
+      if (meleeMoraleHit > 0) {
+        if (!attacker.isCavalry && atkSq.chargeSurgeTimer > 0) meleeMoraleHit += 0.38;
+        if (defender.unitType === 'ming_spearman' && defSq.shieldScreenedCached) {
+          meleeMoraleHit *= 0.85;
+        }
+        if (defender.unitType === 'ming_shield_guard' && defSq.spearSupportedCached) {
+          meleeMoraleHit *= 0.85;
+        }
+        if (defSq.gateSynergyCached) {
+          meleeMoraleHit *= 0.8;
+        }
+        if (defender.unitType === 'ming_matchlock') {
+          meleeMoraleHit *=
+            defSq.geometricScreenState === 'EXPOSED'
+              ? 1.75 * SCREEN_TUNING.EXPOSED_MELEE_MORALE_MUL
+              : 1.75;
+        } else if (defender.unitType === 'ming_archer') {
+          meleeMoraleHit *=
+            defSq.geometricScreenState === 'EXPOSED'
+              ? 1.35 * SCREEN_TUNING.EXPOSED_MELEE_MORALE_MUL
+              : 1.25;
+        }
+        this.applyMoraleLoss(defSq, -meleeMoraleHit, {
+          applyCasualtyLadder: true,
+          fromFlankOrRear: true,
+        });
       }
-      if (defender.unitType === 'ming_spearman' && defSq.shieldScreenedCached) {
-        meleeMoraleHit *= 0.85;
-      }
-      if (defender.unitType === 'ming_shield_guard' && defSq.spearSupportedCached) {
-        meleeMoraleHit *= 0.85;
-      }
-      if (defSq.gateSynergyCached) {
-        meleeMoraleHit *= 0.8;
-      }
-      if (defender.unitType === 'ming_matchlock') {
-        meleeMoraleHit *= defSq.screenState === 'EXPOSED' ? 1.75 * SCREEN_TUNING.EXPOSED_MELEE_MORALE_MUL : 1.75;
-      } else if (defender.unitType === 'ming_archer') {
-        meleeMoraleHit *= defSq.screenState === 'EXPOSED' ? 1.35 * SCREEN_TUNING.EXPOSED_MELEE_MORALE_MUL : 1.25;
-      }
-      this.applyMoraleDelta(defSq, -meleeMoraleHit);
     }
 
     if (atkSq.clashEventCooldown <= 0) {
@@ -5998,7 +7868,7 @@ export class BattleSimulation {
       const sizeScale = clamp(24 / Math.max(12, squad.initialCount), 0.22, 1.45);
       let casualtyShock = 2.4 * sizeScale;
       if (squad.command === 'HOLD_FORMATION') casualtyShock *= 0.7;
-      this.applyMoraleDelta(squad, -casualtyShock);
+      this.applyMoraleLoss(squad, -casualtyShock, { applyCasualtyLadder: true });
     }
   }
 
@@ -6036,19 +7906,31 @@ export class BattleSimulation {
       } else {
         sq.fatigue = clamp(sq.fatigue + 0.003 * prof.fatigueRate * uphillFatigueMul * dt, 0, 1);
       }
+      // P0 §4 非近战 CHARGE 疲劳帽 0.55（平缓地形赶路/抢滩不触发 >0.65 疲劳掉士气）
+      if (sq.command === 'CHARGE' && sq.meleeRatio <= 0.08 && curSlope <= UPHILL_SLOPE_THRESHOLD) {
+        sq.fatigue = Math.min(sq.fatigue, CHARGE_FATIGUE_CAP_OUT_OF_MELEE);
+      }
+
+      const secBucket = Math.floor(this.timeSec);
+      if (sq.moraleLossSecBucket !== secBucket) {
+        sq.moraleLossSecBucket = secBucket;
+        sq.moraleLossThisSec = 0;
+        sq.moraleLossFlankCavThisSec = false;
+        sq.cavChargeMoraleHitThisSec = false;
+      }
 
       const prevOrder = sq.orderState;
       const isInfCircle = sq.formationShape === 'special' && !sq.isCavalry;
 
-      // 1. 4 秒短时伤亡惩罚 / 低损稳阵回稳
+      // 1. 4 秒短时伤亡惩罚 / 低损稳阵回稳（乘战损存活率阶梯）
       if (sq.lossRate4s > 0.002) {
-        this.applyMoraleDelta(sq, -42.0 * sq.lossRate4s * dt);
+        this.applyMoraleLoss(sq, -42.0 * sq.lossRate4s * dt, { applyCasualtyLadder: true });
       }
 
       // 2. 侧翼/背袭角扣减（圆阵减半）
       if (sq.flankPressureThisStep > 0) {
         const flankDrain = Math.min(6.5, sq.flankPressureThisStep * 1.9 * (isInfCircle ? 0.5 : 1.0));
-        this.applyMoraleDelta(sq, -flankDrain * dt);
+        this.applyMoraleLoss(sq, -flankDrain * dt, { fromFlankOrRear: true });
       }
 
       const nearestEnemy = this.findNearestEnemySquad(sq, 42);
@@ -6060,14 +7942,25 @@ export class BattleSimulation {
       const isBracedSpear =
         sq.unitType === 'ming_spearman' &&
         (sq.command === 'HOLD_FORMATION' || sq.command === 'STOP' || isInfCircle);
-      if (
-        nearestEnemy &&
+      const enemyCavChargingNear =
+        nearestEnemy !== null &&
         nearestEnemy.isCavalry &&
         nearestEnemy.command === 'CHARGE' &&
-        nearestDist <= 10.5 &&
-        !isBracedSpear
-      ) {
-        this.applyMoraleDelta(sq, -2.8 * dt);
+        nearestDist <= 10.5;
+      if (enemyCavChargingNear && !isBracedSpear) {
+        this.applyMoraleLoss(sq, -2.8 * dt);
+      }
+
+      // P0 §2.3 接战计时（脱离满 3s 再清零）
+      const engagedNow = sq.meleeRatio > 0.08 || sq.meleeContactThisStep || enemyCavChargingNear;
+      if (engagedNow) {
+        sq.combatEngagedSec += dt;
+        sq.combatDisengageSec = 0;
+      } else {
+        sq.combatDisengageSec += dt;
+        if (sq.combatDisengageSec >= 3.0) {
+          sq.combatEngagedSec = 0;
+        }
       }
 
       const strengthRatio = sq.aliveCount / Math.max(1, sq.initialCount);
@@ -6077,25 +7970,25 @@ export class BattleSimulation {
         sq.routedDurationSec += dt;
         // 追击抑制（12m 内有敌追兵 -> 暂停重整并额外扣士气）
         if (nearestDist < 12.0) {
-          this.applyMoraleDelta(sq, -1.5 * dt);
+          this.applyMoraleLoss(sq, -1.5 * dt);
         } else if (sq.faction === 'laterjin' && this.timeSec >= 750) {
           if (nearestDist > 14.0 && sq.timeSinceDamage > 2.5) {
-            this.applyMoraleDelta(sq, 3.6 * recoveryMul * dt);
+            this.applyMoraleGain(sq, 3.6 * recoveryMul * dt);
           }
         } else if (nearestDist > 16.0 && sq.timeSinceDamage > 2.5) {
-          this.applyMoraleDelta(sq, 3.2 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 3.2 * recoveryMul * dt);
         }
       } else {
         sq.routedDurationSec = 0;
 
         if (sq.command === 'HOLD_FORMATION' && sq.meleeRatio < 0.35) {
           const holdRegen = (sq.timeSinceDamage > 2.5 ? 2.1 : 0.75) * recoveryMul;
-          this.applyMoraleDelta(sq, holdRegen * dt);
+          this.applyMoraleGain(sq, holdRegen * dt);
         } else if (sq.lossRate4s <= 0.002 && sq.timeSinceDamage > 4.0 && nearestDist > 16.0) {
-          this.applyMoraleDelta(sq, 1.45 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 1.45 * recoveryMul * dt);
         }
 
-        // 6. 高地 / 大营 / 主将旗鼓光环加成 + 疲劳过重惩罚（仅助重整至稳态，不永久顶死 100）
+        // 6. 高地 / 大营 / 主将旗鼓光环加成 + 疲劳过重惩罚
         const highGroundMoraleY = this.scenario === 'training' ? 4.5 : 11.0;
         if (
           sq.centerY >= highGroundMoraleY &&
@@ -6103,19 +7996,30 @@ export class BattleSimulation {
           sq.morale < 85 &&
           sq.flankPressureThisStep <= 0
         ) {
-          this.applyMoraleDelta(sq, 0.35 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 0.35 * recoveryMul * dt);
         }
-        const nearBanner =
-          this.scenario === 'training'
-            ? sq.faction === 'ming'
+        if (this.scenario === 'sarhu') {
+          // P0 §3.1 sarhu 45m 帅旗光环：非近战且本秒无骑冲士气脉冲回稳 +1.0/s（取消 morale<85 与 flankPressure 限制）
+          if (
+            sq.faction === 'ming' &&
+            this.isNearSarhuBanner(sq) &&
+            sq.meleeRatio <= 0.08 &&
+            !sq.cavChargeMoraleHitThisSec
+          ) {
+            this.applyMoraleGain(sq, BANNER_AURA_REGEN_PER_SEC * dt);
+          }
+        } else {
+          // ADR-053：training 保持 26m / +0.45（morale<85 且 flankPressure<=0）
+          const nearBanner =
+            sq.faction === 'ming'
               ? hypot(
                   sq.centerX - TRAINING_WORLD.mingBaseCenter.x,
                   sq.centerZ - TRAINING_WORLD.mingBaseCenter.z,
                 ) <= 26
-              : sq.inCamp
-            : false;
-        if (sq.faction === 'ming' && nearBanner && sq.morale < 85 && sq.flankPressureThisStep <= 0) {
-          this.applyMoraleDelta(sq, 0.45 * recoveryMul * dt);
+              : sq.inCamp;
+          if (sq.faction === 'ming' && nearBanner && sq.morale < 85 && sq.flankPressureThisStep <= 0) {
+            this.applyMoraleGain(sq, 0.45 * recoveryMul * dt);
+          }
         }
         if (
           sq.faction === 'ming' &&
@@ -6123,13 +8027,13 @@ export class BattleSimulation {
           sq.morale < 88 &&
           sq.flankPressureThisStep <= 0
         ) {
-          this.applyMoraleDelta(sq, 0.9 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 0.9 * recoveryMul * dt);
         }
         if (sq.onWallCount > 0 && sq.morale < 92) {
-          this.applyMoraleDelta(sq, 0.8 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 0.8 * recoveryMul * dt);
         }
         if (sq.gateSynergyCached && sq.morale < 90) {
-          this.applyMoraleDelta(sq, 0.5 * recoveryMul * dt);
+          this.applyMoraleGain(sq, 0.5 * recoveryMul * dt);
         }
         if (
           this.scenario === 'sarhu' &&
@@ -6138,10 +8042,10 @@ export class BattleSimulation {
           sq.morale < 82
         ) {
           const bannerPush = sq.unitType === 'laterjin_heavy_melee' ? 0.45 : 0.28;
-          this.applyMoraleDelta(sq, bannerPush * dt);
+          this.applyMoraleGain(sq, bannerPush * dt);
         }
         if (sq.fatigue > 0.65) {
-          this.applyMoraleDelta(sq, -3.5 * (sq.fatigue - 0.65) * dt);
+          this.applyMoraleLoss(sq, -3.5 * (sq.fatigue - 0.65) * dt);
         }
       }
 
@@ -6150,15 +8054,27 @@ export class BattleSimulation {
         sq.routedDurationSec >= 7.0 &&
         sq.timeSinceDamage >= 3.0 &&
         nearestDist >= 12.0;
+      const casualtyRatio = 1 - strengthRatio;
+      const allowInstantRout =
+        sq.combatEngagedSec >= INSTANT_ROUT_MIN_ENGAGE_SEC ||
+        casualtyRatio >= INSTANT_ROUT_MIN_CASUALTY;
+      const routImmune = sq.routImmuneTimer > 0;
       const nextOrder = this.computeOrderState(
         sq.morale,
         prevOrder,
         sq.orderStateLockTimer,
         canRally,
+        allowInstantRout,
+        routImmune,
       );
       if (nextOrder !== prevOrder) {
         sq.orderState = nextOrder;
         sq.orderStateLockTimer = 4.0;
+        if (nextOrder === 'WAVERING' && sq.faction === 'ming') {
+          sq.waveringHintTimer = WAVERING_RESCUE_HINT_SEC;
+        } else if (prevOrder === 'WAVERING') {
+          sq.waveringHintTimer = 0;
+        }
         if (nextOrder === 'ROUTED') {
           sq.routedDurationSec = 0;
           newlyRouted.push(sq);
@@ -6167,6 +8083,14 @@ export class BattleSimulation {
           sq.routedDurationSec = 0;
           if (sq.resumeWithdrawAfterRally) {
             sq.command = 'WITHDRAW';
+          } else if (
+            (this.campaignMarch &&
+              sq.companyId &&
+              this.campaignMarch.companyIds.has(sq.companyId)) ||
+            hypot(sq.targetX - sq.centerX, sq.targetZ - sq.centerZ) > 10
+          ) {
+            // 行军/远程点地未完成：溃后收拢继续执行原令，避免 STOP 掉队导致夺隘超时。
+            sq.command = 'MOVE';
           } else {
             sq.command = 'STOP';
             sq.targetX = sq.centerX;
@@ -6186,7 +8110,7 @@ export class BattleSimulation {
       }
     }
 
-    // 5. 友军溃败波及半径（28m 距离衰减权重）
+    // 5. 友军溃败波及半径（28m 距离衰减权重，不乘本队战损阶梯）
     for (const routedSq of newlyRouted) {
       for (const ally of this.squads) {
         if (
@@ -6202,7 +8126,7 @@ export class BattleSimulation {
         if (d <= 28.0) {
           const distWeight = Math.max(0, 1 - d / 28.0);
           const holdMul = ally.command === 'HOLD_FORMATION' ? 0.72 : 1.0;
-          this.applyMoraleDelta(ally, -5.5 * distWeight * holdMul);
+          this.applyMoraleLoss(ally, -5.5 * distWeight * holdMul);
         }
       }
     }
@@ -6213,51 +8137,150 @@ export class BattleSimulation {
     current: OrderState,
     lockTimer: number,
     canRally: boolean,
+    allowInstantRout: boolean,
+    routImmune: boolean,
   ): OrderState {
     if (current === 'ROUTED') {
       return canRally && morale >= ROUT_RALLY_THRESHOLD ? 'WAVERING' : 'ROUTED';
     }
-    if (morale < 10) return 'ROUTED';
-    if (lockTimer > 0) return current;
-
-    switch (current) {
-      case 'STEADY':
-        return morale < 55 ? (morale < 35 ? (morale < 18 ? 'ROUTED' : 'WAVERING') : 'SHAKEN') : 'STEADY';
-      case 'SHAKEN':
-        if (morale >= 58) return 'STEADY';
-        if (morale < 18) return 'ROUTED';
-        if (morale < 35) return 'WAVERING';
-        return 'SHAKEN';
-      case 'WAVERING':
-        if (morale >= 39) return 'SHAKEN';
-        if (morale < 18) return 'ROUTED';
-        return 'WAVERING';
+    let next: OrderState = current;
+    if (morale < 10 && allowInstantRout) {
+      next = 'ROUTED';
+    } else if (lockTimer > 0) {
+      next = current;
+    } else if (!allowInstantRout) {
+      // 未满足秒溃门闩时，严格按既有 4s 迟滞逐级过渡 STEADY→SHAKEN→WAVERING→ROUTED
+      switch (current) {
+        case 'STEADY':
+          next = morale < 55 ? 'SHAKEN' : 'STEADY';
+          break;
+        case 'SHAKEN':
+          if (morale >= 58) next = 'STEADY';
+          else if (morale < 35) next = 'WAVERING';
+          else next = 'SHAKEN';
+          break;
+        case 'WAVERING':
+          if (morale >= 39) next = 'SHAKEN';
+          else if (morale < 18) next = 'ROUTED';
+          else next = 'WAVERING';
+          break;
+      }
+    } else {
+      switch (current) {
+        case 'STEADY':
+          next =
+            morale < 55
+              ? morale < 35
+                ? morale < 18
+                  ? 'ROUTED'
+                  : 'WAVERING'
+                : 'SHAKEN'
+              : 'STEADY';
+          break;
+        case 'SHAKEN':
+          if (morale >= 58) next = 'STEADY';
+          else if (morale < 18) next = 'ROUTED';
+          else if (morale < 35) next = 'WAVERING';
+          else next = 'SHAKEN';
+          break;
+        case 'WAVERING':
+          if (morale >= 39) next = 'SHAKEN';
+          else if (morale < 18) next = 'ROUTED';
+          else next = 'WAVERING';
+          break;
+      }
     }
+    // 优先级：routImmune > 秒溃门闩 > orderStateLockTimer
+    if (routImmune && next === 'ROUTED') {
+      return current;
+    }
+    return next;
   }
 
-  private applyMoraleDelta(sq: InternalSquad, delta: number): void {
-    if (Number.isNaN(delta) || !Number.isFinite(delta)) return;
-    let effDelta = delta;
-    // 远程营在 SCREENED 前排掩护下负面士气衰减 ×0.65（-35%）【游戏平衡初值】
+  private applyMoraleGain(sq: InternalSquad, delta: number): void {
+    if (Number.isNaN(delta) || !Number.isFinite(delta) || delta <= 0) return;
+    sq.morale = clamp(sq.morale + delta, 0, 100);
+  }
+
+  private applyMoraleLoss(
+    sq: InternalSquad,
+    rawDelta: number,
+    opts?: { fromFlankCavCharge?: boolean; applyCasualtyLadder?: boolean; fromFlankOrRear?: boolean },
+  ): void {
+    if (Number.isNaN(rawDelta) || !Number.isFinite(rawDelta) || rawDelta >= 0) return;
+
+    const bucket = Math.floor(this.timeSec);
+    if (sq.moraleLossSecBucket !== bucket) {
+      sq.moraleLossSecBucket = bucket;
+      sq.moraleLossThisSec = 0;
+      sq.moraleLossFlankCavThisSec = false;
+      sq.cavChargeMoraleHitThisSec = false;
+    }
+
+    if (opts?.fromFlankCavCharge) {
+      sq.moraleLossFlankCavThisSec = true;
+    }
+
+    let eff = rawDelta;
+
+    // P0 §2.2 存活率阶梯（仅阵亡瞬时、4s 伤亡率、侧背近战挥刀扣）
+    if (opts?.applyCasualtyLadder) {
+      const survival = sq.aliveCount / Math.max(1, sq.initialCount);
+      const ladderMul =
+        survival > 0.85
+          ? CASUALTY_LADDER_GT_85
+          : survival >= 0.5
+            ? CASUALTY_LADDER_50_TO_85
+            : CASUALTY_LADDER_LT_50;
+      eff *= ladderMul;
+    }
+
+    // 远程营在 SCREENED 前排掩护下负面士气衰减 ×0.65（正面允许同公司前排存活 OR 掩护；侧背仅走几何判定）
+    const isScreenedForLoss =
+      opts?.fromFlankOrRear || opts?.fromFlankCavCharge
+        ? sq.geometricScreenState === 'SCREENED'
+        : sq.screenState === 'SCREENED' || sq.frontScreenByCompany;
     if (
-      effDelta < 0 &&
       sq.faction === 'ming' &&
       (sq.unitType === 'ming_matchlock' || sq.unitType === 'ming_archer') &&
-      sq.screenState === 'SCREENED'
+      isScreenedForLoss
     ) {
-      effDelta *= SCREEN_TUNING.SCREENED_MORALE_DECAY_MUL;
+      eff *= SCREEN_TUNING.SCREENED_MORALE_DECAY_MUL;
     }
-    // 演武校场为我军新军提供轻量士气护持（0.55× 负向冲击），防止单一侧翼绕射引发全军连锁惊溃
-    if (this.scenario === 'training' && sq.faction === 'ming' && effDelta < 0) {
-      effDelta *= 0.55;
-      if (sq.trainingPosture === 'defend' && sq.formationShape === 'dense') effDelta *= 0.8;
+
+    // P0 §3.1 sarhu 45m 帅旗光环负向减免 ×0.75（仅 sarhu）
+    if (this.scenario === 'sarhu' && sq.faction === 'ming' && this.isNearSarhuBanner(sq)) {
+      eff *= BANNER_AURA_LOSS_MUL;
     }
-    sq.morale = clamp(sq.morale + effDelta, 0, 100);
+
+    // ADR-053：演武校场明军轻量士气护持（0.55×，defend+dense 再 ×0.8，仅 training）
+    if (this.scenario === 'training' && sq.faction === 'ming') {
+      eff *= 0.55;
+      if (sq.trainingPosture === 'defend' && sq.formationShape === 'dense') eff *= 0.8;
+    }
+
+    // P1 §3 马道/箭台负向士气掩护乘子（0.70）：严格门控仅 onWall / FORT_COVER 连乘，禁止对地面部队或 training 误乘
+    if (
+      this.scenario === 'sarhu' &&
+      (sq.onWallCount > 0 || (sq.tacticalFlags & TACTICAL_FLAG.FORT_COVER) !== 0)
+    ) {
+      eff *= this.fortCoverMoraleMul;
+    }
+
+    const cap = sq.moraleLossFlankCavThisSec
+      ? MORALE_LOSS_CAP_FLANK_CAV
+      : MORALE_LOSS_CAP_FRONT;
+    const allowed = Math.min(0, cap - sq.moraleLossThisSec);
+    const applied = Math.max(eff, allowed);
+    sq.moraleLossThisSec += applied;
+    sq.morale = clamp(sq.morale + applied, 0, 100);
   }
 
   // ==================== 统计与胜负评估 ====================
 
-  private refreshSquadStats(): void {
+  private refreshSquadStats(dt = 0): void {
+    this.updateFortGateBreachState();
+
     for (let f = 0; f < this.fortStates.length; f++) {
       this.fortStates[f].garrisonSquadIds.length = 0;
       this.fortStates[f].garrisonUnitCount = 0;
@@ -6272,6 +8295,7 @@ export class BattleSimulation {
       let meleeCnt = 0;
       let fordCnt = 0;
       let onWallCnt = 0;
+      let onTowerCnt = 0;
       let chargeReadyCnt = 0;
       let arrowsSum = 0;
       let bowmen = 0;
@@ -6288,7 +8312,10 @@ export class BattleSimulation {
         if (s.unitType === 'ming_archer') bowmen++;
         if (s.inMelee) meleeCnt++;
         if (s.inFord) fordCnt++;
-        if (s.onWall) onWallCnt++;
+        if (s.onWall) {
+          onWallCnt++;
+          if (s.onTowerSlot) onTowerCnt++;
+        }
         if (s.chargeImpactReady) chargeReadyCnt++;
         const sdx = s.x - s.slotX;
         const sdz = s.z - s.slotZ;
@@ -6297,10 +8324,14 @@ export class BattleSimulation {
 
       sq.aliveCount = alive;
       sq.onWallCount = onWallCnt;
+      sq.onTowerCount = onTowerCnt;
       sq.hadFlankPressure = sq.flankPressureThisStep > 0;
       if (alive > 0) {
+        const prevCenterX = sq.centerX;
+        const prevCenterZ = sq.centerZ;
         sq.centerX = sumX / alive;
         sq.centerZ = sumZ / alive;
+        sq.centerSpeed = dt > 1e-6 ? hypot(sq.centerX - prevCenterX, sq.centerZ - prevCenterZ) / dt : 0;
         sq.centerY = onWallCnt > 0 ? sumY / alive : sampleTerrainHeight(sq.centerX, sq.centerZ);
         sq.inCamp = isInCampZone(sq.centerX, sq.centerZ);
         sq.inForest = onWallCnt === 0 && fastIsInForest(sq.centerX, sq.centerZ);
@@ -6350,6 +8381,7 @@ export class BattleSimulation {
         sq.quiverRatio = 0;
         sq.inFord = false;
         sq.onWallCount = 0;
+        sq.onTowerCount = 0;
         sq.garrisonFortId = null;
         sq.gateSynergyCached = false;
         sq.tacticalFlags = 0;
@@ -6518,6 +8550,8 @@ export class BattleSimulation {
       sq.tacticalFlags = flags;
     }
 
+    this.updateFortGateBreachState();
+
     for (let f = 0; f < this.fortStates.length; f++) {
       const src = this.fortStates[f];
       const dst = this.fortOutputCache[f];
@@ -6665,8 +8699,8 @@ export class BattleSimulation {
       this.noCombatSec += dt;
       if (this.noCombatSec >= FORD_STALL_TUNING.STALEMATE_WARN_SEC) {
         this.stalemateWarning = jinInFord
-          ? '残敌滞留浅滩，可主动出击（T/C）接敌或继续按 R 撤退'
-          : '双方久未接战，可主动推进（M/T）接敌或按 R 撤退';
+          ? '残敌滞留浅滩，可主动出击（T/C）接敌或继续按 R 沿西南撤离路线突围'
+          : '双方久未接战，可主动推进（M/T）接敌或按 R 沿西南撤离路线突围';
       } else {
         this.stalemateWarning = null;
       }
@@ -6879,6 +8913,28 @@ export class BattleSimulation {
       if (from.trainingPosture) return null;
     }
     if (!from.trainingPosture) {
+      if (this.scenario === 'training') {
+        let best: InternalSquad | null = null;
+        let bestScore = Infinity;
+        for (const sq of this.squads) {
+          if (sq.faction === from.faction || sq.evacuated || sq.aliveCount <= 0) continue;
+          const d = distance(sq);
+          if (!inRange(sq, d)) continue;
+          let score = d;
+          if (sq.orderState === 'ROUTED') score += 20;
+          if (
+            (from.unitType === 'ming_matchlock' || from.unitType === 'ming_wagon_artillery') &&
+            sq.unitType === 'laterjin_heavy_melee'
+          ) {
+            score -= from.unitType === 'ming_wagon_artillery' ? 14 : 9;
+          }
+          if (score < bestScore) {
+            bestScore = score;
+            best = sq;
+          }
+        }
+        return best;
+      }
       const candidate = this.findBestRangedTarget(from, min, max * (heightBonus ? 1.22 : 1));
       return candidate && inRange(candidate, distance(candidate)) ? candidate : null;
     }

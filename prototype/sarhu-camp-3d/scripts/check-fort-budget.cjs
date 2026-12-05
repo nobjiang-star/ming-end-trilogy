@@ -64,7 +64,7 @@ async function measure(page) {
     }));
     const fortCalls = renderStage('empty fort layer');
     const landmarks = world.getObjectByName('campaign_landmarks');
-    if (!landmarks) throw new Error('Missing ground markers');
+    if (!landmarks) throw new Error('Missing campaign_landmarks');
     const retired = ['camps_palisades_and_forts', 'jilin_unfinished_stonework', 'act3_jilin_beacon', 'camp_standards', 'fords_and_night_torches'];
     function checkStage(time, act) {
       env.update(time, act);
@@ -77,17 +77,38 @@ async function measure(page) {
     env.update(9, 2, points);
     scene.attach(landmarks);
     const markCalls = renderStage('ground markers');
+    if (markCalls > 14) throw new Error(`Landmark/fort draw budget exceeded 14 DC: ${markCalls}`);
+    if (markCalls < 2) throw new Error(`Expected >= 2 draws with active capture rings, got ${markCalls}`);
+
     env.update(1, 1, points);
-    if (renderStage('first order') !== 1) throw new Error('First order must show only the ford');
+    const firstOrderCalls = renderStage('first order');
+    if (firstOrderCalls !== markCalls - 1) {
+      throw new Error(`First order should hide cp_east_pass ring (${markCalls - 1} DC), got ${firstOrderCalls}`);
+    }
+
     env.update(0, 1, []);
-    if (renderStage('empty snapshot') !== 0) throw new Error('Old markers survived a reset');
+    const emptySnapshotCalls = renderStage('empty snapshot');
+    if (emptySnapshotCalls !== markCalls - 2) {
+      throw new Error(`Empty snapshot should hide both capture rings (${markCalls - 2} DC), got ${emptySnapshotCalls}`);
+    }
+
+    let totalMeshes = 0;
+    landmarks.traverse(obj => { if (obj.isMesh) totalMeshes++; });
+    if (totalMeshes > 14) throw new Error(`campaign_landmarks mesh count exceeded 14: ${totalMeshes}`);
+
     const names = landmarks.children.map(m => m.name);
+    const fortBatches = landmarks.getObjectByName('campaign_fort_batches');
+    const batchNames = fortBatches ? fortBatches.children.filter(c => c.isMesh).map(m => m.name) : [];
+    const suziCamp = landmarks.getObjectByName('landmark_suzi_palisade_camp');
+    const eastCamp = landmarks.getObjectByName('landmark_east_pass_earthwork');
+    const campLabels = [suziCamp?.userData?.label ?? null, eastCamp?.userData?.label ?? null];
+
     env.group.attach(landmarks);
     env.dispose();
     forts.dispose();
     setActiveScenario('training');
     const training = buildTrainingEnvironment(world);
-    const boundaryFlags = world.getObjectsByProperty('name', 'muster_boundary_flag').length;
+    const musterRings = world.getObjectsByProperty('name', 'training_muster_ring').length;
     if (world.getObjectByName('campaign_landmarks')) throw new Error('Campaign markers leaked into training');
     training.dispose();
     const vfx = new BattleVfxManager(world);
@@ -98,12 +119,22 @@ async function measure(page) {
         vfx.update(0.1, { scenario, paused: false, windSandIntensity: 0, nightTorchIntensity: 1, squads: [] });
       }
       const count = world.getObjectByName('vfx_billboard_normal').geometry.instanceCount;
-      if (count !== (scenario === 'sarhu' ? 0 : 3)) throw new Error(`${scenario}: ${count} ambient particles`);
+      if (count !== 3) throw new Error(`${scenario}: ${count} ambient particles`);
     }
     vfx.dispose();
     renderer.dispose();
-    return { sites: forts.hitTargets.length, fortCalls, markCalls, names, boundaryFlags };
-
+    return {
+      sites: forts.hitTargets.length,
+      fortCalls,
+      markCalls,
+      firstOrderCalls,
+      emptySnapshotCalls,
+      totalMeshes,
+      names,
+      batchNames,
+      campLabels,
+      musterRings,
+    };
   });
 }
 
@@ -123,9 +154,24 @@ async function measure(page) {
     });
     const result = await measure(page);
     assert.deepEqual(errors, [], 'Browser or shader errors: ' + errors.join('\n'));
-    assert.deepEqual(result, { sites: 0, fortCalls: 0, markCalls: 2,
-      names: ['cp_suzi_ford', 'cp_east_pass'], boundaryFlags: 2 });
-    console.log('WebGL2 passed: zero fort draws and pick targets, two ground-marker draws, two training flags.');
+    assert.equal(result.sites, 0);
+    assert.equal(result.fortCalls, 0);
+    assert.ok(result.markCalls <= 14, `Expected markCalls <= 14, got ${result.markCalls}`);
+    assert.ok(result.totalMeshes <= 14, `Expected totalMeshes <= 14, got ${result.totalMeshes}`);
+    assert.equal(result.firstOrderCalls, result.markCalls - 1);
+    assert.equal(result.emptySnapshotCalls, result.markCalls - 2);
+    for (const req of ['cp_suzi_ford', 'cp_east_pass', 'landmark_suzi_palisade_camp', 'landmark_east_pass_earthwork', 'campaign_fort_batches']) {
+      assert.ok(result.names.includes(req), `Missing expected landmark child: ${req}`);
+    }
+    for (const slot of ['fort_earthwork_batch', 'fort_palisade_seg', 'fort_abatis_batch', 'fort_watchtower', 'fort_tent_supply', 'fort_brazier', 'fort_flame', 'fort_gate_batch', 'fort_prop_batch']) {
+      assert.ok(result.batchNames.includes(slot), `Missing expected fort batch slot: ${slot}`);
+    }
+    assert.equal(result.batchNames.includes('fort_earth_parapet'), false, 'fort_earth_parapet must be retired');
+    assert.deepEqual(result.campLabels, ['木栅渡口营', '东坡土垒要隘']);
+    assert.equal(result.musterRings, 1);
+    console.log(
+      `WebGL2 passed: zero fort draws and pick targets, ${result.markCalls} landmark/fort draws (<=14 DC, ${result.totalMeshes} meshes total), two camps & DC1/3/5/10/11 fort batches registered, one training muster ring.`,
+    );
   } finally {
     await browser.close();
   }

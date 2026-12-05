@@ -1,4 +1,6 @@
 {
-  "file": null,
-  "note": "Place a CC0 .hdr file (e.g. overcast snowy sky from Poly Haven) in this folder and set \"file\" to its filename."
+  "file": "kloofendal_overcast_puresky_1k.hdr",
+  "license": "CC0 1.0",
+  "source": "https://polyhaven.com/a/kloofendal_overcast_puresky",
+  "note": "Poly Haven kloofendal_overcast_puresky 1K Radiance HDR，官方主线第一关（sarhu）IBL。"
 }

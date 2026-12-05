@@ -14,6 +14,7 @@ export type VoiceClipKey =
   | 'order_march'
   | 'order_hold'
   | 'order_brace'
+  | 'order_hold_pass'
   | 'order_volley'
   | 'order_advance'
   | 'volley'
@@ -54,6 +55,43 @@ export interface VoiceScriptEntry {
  *  - 后金：满汉词典校对祈使/方位词干（Julesi / Gabta / Loho tucibu / Afa / Hūha / Aba / Amasi，
  *    标注【合理复原 · 语音待满语顾问终校】）。
  */
+/**
+ * 第三幕死守变体口令。仅在 scenario === 'sarhu' 且 campaignAct === 3 时
+ * 作为 HOLD_FORMATION 口令播出，不并入全局 order_brace，以免演武或前两幕误播。
+ */
+export const LEVEL1_HOLD_PASS_ORDER = {
+  line: '死守要隘！迟滞敌锋！',
+  provenance: '【玩法改编】',
+} as const;
+
+export function isLevel1HoldPassContext(
+  scenario: string | undefined,
+  campaignAct: number | undefined,
+): boolean {
+  return scenario === 'sarhu' && campaignAct === 3;
+}
+
+export function clipKeyForCommand(
+  cmd: SquadCommand | undefined,
+  scenario?: string,
+  campaignAct?: number,
+): VoiceClipKey {
+  switch (cmd) {
+    case 'HOLD_FORMATION':
+      return isLevel1HoldPassContext(scenario, campaignAct) ? 'order_hold_pass' : 'order_brace';
+    case 'STOP':
+      return 'order_hold';
+    case 'CHARGE':
+    case 'ATTACK':
+      return 'charge_shout';
+    case 'WITHDRAW':
+      return 'disengage';
+    case 'MOVE':
+    default:
+      return 'order_march';
+  }
+}
+
 export const VOICE_SCRIPT_CATALOG: Record<Faction, Partial<Record<VoiceClipKey, VoiceScriptEntry>>> = {
   ming: {
     order_march: {
@@ -70,6 +108,11 @@ export const VOICE_SCRIPT_CATALOG: Record<Faction, Partial<Record<VoiceClipKey, 
       lines: ['长枪如林！立枪拒骑！', '死守阵脚，勿退！', '圆牌在前，长枪斜举！'],
       provenance: '【合理复原】参考晚明步营立枪拒骑口令',
       baseDurationSec: 0.95,
+    },
+    order_hold_pass: {
+      lines: [LEVEL1_HOLD_PASS_ORDER.line],
+      provenance: LEVEL1_HOLD_PASS_ORDER.provenance,
+      baseDurationSec: 0.96,
     },
     order_volley: {
       lines: ['举铳——放！', '装药！下子！', '前班放，后班装药！'],
@@ -97,8 +140,12 @@ export const VOICE_SCRIPT_CATALOG: Record<Faction, Partial<Record<VoiceClipKey, 
       baseDurationSec: 1.02,
     },
     disengage: {
-      lines: ['鸣金收兵！交替西撤！', '护住后队，向渡口退！'],
-      provenance: '【合理复原】明军鸣金收兵口令',
+      lines: [
+        '鸣金收队！掩护残部突围！',
+        '护住残部，沿西南撤离路线突围！',
+        '浅滩湿滑，别走冰面！',
+      ],
+      provenance: '【玩法改编】明军按 R 沿西南撤离路线突围口令；「浅滩湿滑，别走冰面！」按口径 #12 标【审美复原变体 · 玩法改编】',
       baseDurationSec: 0.96,
     },
     pain_grunt: {
@@ -203,10 +250,17 @@ export class VoiceDirector {
   private totalEmitted = 0;
   private droppedByCap = 0;
   private evictedL3Count = 0;
+  private campaignScenario = '';
+  private campaignAct = 0;
 
   constructor(sink: VoiceSink, rng: () => number = Math.random) {
     this.sink = sink;
     this.rng = rng;
+  }
+
+  public setCampaignContext(scenario: string, campaignAct: number): void {
+    this.campaignScenario = scenario;
+    this.campaignAct = campaignAct;
   }
 
   public reset(): void {
@@ -541,20 +595,7 @@ export class VoiceDirector {
   }
 
   private commandToClipKey(cmd?: SquadCommand): VoiceClipKey {
-    switch (cmd) {
-      case 'HOLD_FORMATION':
-        return 'order_brace';
-      case 'STOP':
-        return 'order_hold';
-      case 'CHARGE':
-      case 'ATTACK':
-        return 'charge_shout';
-      case 'WITHDRAW':
-        return 'disengage';
-      case 'MOVE':
-      default:
-        return 'order_march';
-    }
+    return clipKeyForCommand(cmd, this.campaignScenario, this.campaignAct);
   }
 
   private pruneExpired(nowMs: number): void {

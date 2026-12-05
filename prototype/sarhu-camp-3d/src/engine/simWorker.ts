@@ -28,7 +28,9 @@ export type WorkerSimAction =
   | { kind: 'startTrainingOpposition' }
   | { kind: 'setTrainingPosture'; posture: 'march' | 'defend' | 'attack' }
   | { kind: 'issueMoveLine'; start: Vec2; end: Vec2 }
-  | { kind: 'issueCommand'; cmd: SquadCommand }
+  | { kind: 'issueCommand'; cmd: SquadCommand; targetFortId?: string }
+  | { kind: 'clearSelectedGarrison'; destX?: number; destZ?: number }
+  | { kind: 'issueRallyDrum' }
   | { kind: 'issueAttackSquad'; targetSquadId: string; forceCharge?: boolean }
   | { kind: 'setFormationShape'; shape: FormationShape }
   | { kind: 'toggleFireAtWill' }
@@ -225,7 +227,13 @@ workerScope.onmessage = (ev: MessageEvent<SimWorkerRequest>) => {
         sim.issueMoveLine(a.start, a.end);
         break;
       case 'issueCommand':
-        sim.issueCommand(a.cmd);
+        sim.issueCommand(a.cmd, a.targetFortId);
+        break;
+      case 'clearSelectedGarrison':
+        sim.clearSelectedGarrison(a.destX, a.destZ);
+        break;
+      case 'issueRallyDrum':
+        sim.issueRallyDrum();
         break;
       case 'issueAttackSquad':
         sim.issueAttackSquad(a.targetSquadId, a.forceCharge);

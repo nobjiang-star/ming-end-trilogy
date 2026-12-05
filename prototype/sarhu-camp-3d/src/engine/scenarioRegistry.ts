@@ -1,4 +1,5 @@
 import { TRAINING_WORLD, WORLD, type ScenarioId } from '../shared/contracts';
+import { LEVEL1_VANGUARD_PLAYABLE_IDS } from '../shared/level1Campaign';
 
 export interface CameraBookmark {
   readonly x: number;
@@ -69,7 +70,7 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       minPitch: 0.28,
       maxPitch: 1.38,
       highAltStartDist: 105,
-      highAltMinPitch: 0.74,
+      highAltMinPitch: 0.58,
       shadowHalfMin: 60,
       shadowHalfMax: 245,
       shadowDistMul: 1.15,
@@ -79,7 +80,7 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       z: 25,
       dist: 86,
       yaw: -0.78,
-      pitch: 0.64,
+      pitch: 0.52,
     },
     focusBookmarks: {
       vanguard: { x: -215, z: 25, dist: 86 },
@@ -87,13 +88,13 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       camp: { ...WORLD.evacZone, dist: 110 },
     },
     minimapLandmarks: [
-      { id: 'ford', label: '河口', title: '定位浑河浅滩', ...WORLD.suziConfluenceFord, dist: 125 },
-      { id: 'valley', label: '溪谷', title: '定位东岸溪谷', ...WORLD.midValleyCenter, dist: 135 },
-      { id: 'jilin', label: '吉林崖', title: '远望吉林崖', ...WORLD.jilinCliffCenter, dist: 165 },
-      { id: 'withdrawal', label: '退路', title: '定位西撤浅滩', ...WORLD.evacZone, dist: 110 },
+      { id: 'ford', label: '渡口营', title: '定位苏子河木栅渡口营', x: -108, z: 18, dist: 125 },
+      { id: 'valley', label: '东坡要隘', title: '定位东坡土垒要隘（正面强攻/南侧迂回）', x: 36, z: 56, dist: 135 },
+      { id: 'jilin', label: '吉林崖', title: '远望吉林崖烽火方向', ...WORLD.jilinCliffCenter, dist: 165 },
+      { id: 'withdrawal', label: '突围路', title: '定位残部突围浅滩', ...WORLD.evacZone, dist: 110 },
     ],
-    // ADR-042（docs/design/明末1619军阵排布与战法设计方案.md）：开局默认框选第1线刀盾与第2线左/中长枪核心
-    defaultSelectedSquadIds: ['ming-shield-1', 'ming-shield-2', 'ming-spear-1', 'ming-spear-2'],
+    // 战役先遣五队混编 + 1 支直属辽东轻骑：开局默认全选，拉阵五队并列、轻骑居外侧翼
+    defaultSelectedSquadIds: LEVEL1_VANGUARD_PLAYABLE_IDS,
     allowWithdraw: true,
     showEnterBattleBtn: false,
     tutorialModeOnF1: 'reference',
@@ -117,17 +118,17 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
       shadowDistMul: 0.85,
     },
     defaultCamera: {
-      x: TRAINING_WORLD.mingSpawnCenter.x,
-      z: 0,
-      dist: 155,
-      yaw: -Math.PI / 2,
-      pitch: 0.82,
+      x: -38,
+      z: -3,
+      dist: 98,
+      yaw: -1.36,
+      pitch: 0.44,
     },
     focusBookmarks: {
       vanguard: {
-        x: TRAINING_WORLD.mingSpawnCenter.x,
-        z: TRAINING_WORLD.mingSpawnCenter.z,
-        dist: 155,
+        x: -38,
+        z: -3,
+        dist: 98,
       },
       fords: {
         x: TRAINING_WORLD.enemyCampCenter.x,
@@ -153,9 +154,9 @@ export const SCENARIO_REGISTRY: Readonly<Record<ScenarioId, ScenarioConfig>> = {
         id: 'train_army',
         label: '我军',
         title: '定位千总十阵方阵',
-        x: TRAINING_WORLD.mingSpawnCenter.x,
-        z: TRAINING_WORLD.mingSpawnCenter.z,
-        dist: 155,
+        x: -38,
+        z: -3,
+        dist: 98,
       },
       {
         id: 'train_camp',

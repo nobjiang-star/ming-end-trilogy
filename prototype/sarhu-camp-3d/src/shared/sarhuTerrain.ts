@@ -293,7 +293,7 @@ export const SARHU_WORLD_CONFIG = {
   southFlankMidSlopeCenter: { x: 278, z: 132 },
 
   // 4. 三处跨河缓坡浅滩
-  suziConfluenceFord: { x: CONFLUENCE_FORD_X, z: CONFLUENCE_FORD_Z, radius: 28 },
+  suziConfluenceFord: { x: CONFLUENCE_FORD_X, z: CONFLUENCE_FORD_Z, radius: 40 },
   suziSouthFord: { x: SOUTH_SUZI_FORD_X, z: SOUTH_SUZI_FORD_Z, radius: 28 },
   hunNorthFord: { x: HUN_NORTH_FORD_X, z: HUN_NORTH_FORD_Z, radius: 26 },
 
@@ -305,7 +305,7 @@ export const SARHU_WORLD_CONFIG = {
   hunWestRiverZ: CONFLUENCE_Z,
 
   // 5. 西向撤离轴与抚顺关撤离域【玩法改编】
-  evacZone: { x: -405, z: 108, radius: 34 },
+  evacZone: { x: -405, z: 108, radius: 60 },
   withdrawalWaypoints: [
     { x: -108, z: 18 },
     { x: CONFLUENCE_FORD_X, z: CONFLUENCE_FORD_Z },
@@ -721,16 +721,41 @@ function generateSarhuRawHeight(x: number, z: number): number {
     }
   }
 
-  // 开局渡口→东半岛进军轴柔和整平（避开河道本身，确保 0–180m 纵深坡度平缓可读）
+  // 开局渡口→东半岛进军轴柔和整平（避开河道本身，确保 0–180m 纵深坡度平缓可读）。
+  // 与河谷阶地的交界必须渐变：旧硬阈值 riverSignedDist > 12 会在 12m 等距线突然抬高数米，
+  // 形成 50–60° 干岸陡坎，把木栅渡口营北缘与涉渡兵卡死。保留吉林崖/铁背山绝壁不削。
   const openT = sarhuOpeningT960(x, z);
   const openLat = Math.abs(sarhuOpeningLateral960(x, z));
   const openBlend =
     smoothStepLocal(24, 48, openT) *
     (1 - smoothStepLocal(165, 200, openT)) *
     (1 - smoothStepLocal(SARHU_OPENING_CONFIG.approachHalfWidth, SARHU_OPENING_CONFIG.approachHalfWidth + 24, openLat));
-  if (openBlend > 0.02 && sarhuRiverSignedDist(x, z) > 12.0) {
+  const bankSafe = smoothStepLocal(12.0, 52.0, sarhuRiverSignedDist(x, z));
+  if (openBlend > 0.02 && bankSafe > 0.01) {
     const rampTarget = lerp(4.8, 7.6, clamp01((openT - 28) / 130));
-    landY = lerp(landY, rampTarget, openBlend * 0.55);
+    landY = lerp(landY, rampTarget, openBlend * 0.55 * bankSafe);
+  }
+
+  // 西南撤离轴 seg2（路点 2→3）南侧 12–16m 过陡干坡柔化：8m 走廊不削，不碰吉林崖/铁背绝壁。
+  {
+    const evac = SARHU_WORLD_CONFIG.withdrawalWaypoints;
+    const a = evac[2];
+    const b = evac[3];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lenSq = dx * dx + dz * dz;
+    const len = Math.sqrt(lenSq) || 1;
+    const t = clamp01(((x - a.x) * dx + (z - a.z) * dz) / lenSq);
+    const px = a.x + dx * t;
+    const pz = a.z + dz * t;
+    const southX = -dz / len;
+    const southZ = dx / len;
+    const lat = (x - px) * southX + (z - pz) * southZ;
+    if (t > 0.04 && t < 0.96 && lat > 8.0 && lat < 22.0) {
+      const pathY = generateSarhuRawHeight(px, pz);
+      const blend = smoothStepLocal(8.0, 11.0, lat) * (1 - smoothStepLocal(18.0, 22.0, lat));
+      landY = lerp(landY, pathY, blend * 0.72);
+    }
   }
 
   return landY;

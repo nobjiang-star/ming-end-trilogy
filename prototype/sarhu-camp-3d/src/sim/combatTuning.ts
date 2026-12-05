@@ -58,7 +58,7 @@ export const MING_ARCHER_TUNING = {
   /** 【游戏平衡初值】，非史实测量值：疲劳速率 */
   FATIGUE_RATE: 0.95,
   /** 【游戏平衡初值】，非史实测量值：涉渡移速倍率 */
-  FORD_SPEED_MUL: 0.68,
+  FORD_SPEED_MUL: 0.84,
   /** 【游戏平衡初值】，非史实测量值：近敌自动拔刀距离阈值（m，与搜敌半径对齐消除死区） */
   AUTO_SABER_DIST_M: 7.0,
 } as const;

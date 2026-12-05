@@ -13,6 +13,7 @@ export const UNIT_TYPE_LIST: readonly UnitType[] = [
   'laterjin_cavalry',
   'ming_archer',
   'ming_wagon_artillery',
+  'ming_liaodong_cavalry',
 ];
 
 /**
@@ -43,6 +44,7 @@ export const UNIT_TYPE_TO_INDEX: Record<UnitType, number> = {
   laterjin_cavalry: 6,
   ming_archer: 7,
   ming_wagon_artillery: 8,
+  ming_liaodong_cavalry: 9,
 };
 
 export const ANIM_STATE_TO_INDEX: Record<SoldierAnimState, number> = {

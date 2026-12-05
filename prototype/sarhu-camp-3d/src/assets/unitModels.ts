@@ -1227,8 +1227,8 @@ function getSharedGeometries(quality: 'high' | 'army' = 'high'): SharedGeometrie
   const spearSocket = new THREE.CylinderGeometry(0.02, 0.017, 0.12, isArmy ? 6 : 12, 1, isArmy);
   spearSocket.translate(0, 2.12, 0);
 
-  const spearTassel = new THREE.ConeGeometry(0.056, 0.18, isArmy ? 8 : 14, 1, true);
-  spearTassel.translate(0, 2.02, 0);
+  const spearTassel = new THREE.ConeGeometry(0.090, 0.30, isArmy ? 8 : 14, 1, true);
+  spearTassel.translate(0, 2.06, 0);
 
   const cavPennantPos = new Float32Array([
     0, 1.88, -0.015,
@@ -2063,7 +2063,10 @@ export function createSoldierRig(
 
   const isMingMatchlock = unitType === 'ming_matchlock';
   const isMingHeavyArmored =
-    unitType === 'ming_spearman' || unitType === 'ming_shield_guard' || unitType === 'ming_cavalry';
+    unitType === 'ming_spearman' ||
+    unitType === 'ming_shield_guard' ||
+    unitType === 'ming_cavalry' ||
+    unitType === 'ming_liaodong_cavalry';
   const isJinBowman = unitType === 'laterjin_archer' || unitType === 'laterjin_cavalry';
   const isJinHeavy = unitType === 'laterjin_heavy_melee';
 
@@ -2127,7 +2130,11 @@ export function createSoldierRig(
     innerCollar.scale.set(1.18, 0.55, 1.18);
     torso.add(knot, tailL, tailR, pouch, innerCollar);
 
-    if (unitType === 'ming_shield_guard' || unitType === 'ming_cavalry') {
+    if (
+      unitType === 'ming_shield_guard' ||
+      unitType === 'ming_cavalry' ||
+      unitType === 'ming_liaodong_cavalry'
+    ) {
       const scabbardMesh = new THREE.Mesh(geos.scabbard, mats.leatherDark);
       scabbardMesh.position.set(0.175, 0.015, 0.02);
       scabbardMesh.rotation.set(0.58, -0.15, 0.24);
@@ -2465,7 +2472,11 @@ export function createSoldierRig(
   let drawnArrow: THREE.Object3D | undefined;
   let emberSprite: THREE.Sprite | undefined;
 
-  if (unitType === 'ming_spearman' || unitType === 'ming_cavalry') {
+  if (
+    unitType === 'ming_spearman' ||
+    unitType === 'ming_cavalry' ||
+    unitType === 'ming_liaodong_cavalry'
+  ) {
     weapon.position.set(0, -0.295, 0.02);
     const shaft = new THREE.Mesh(isCav ? geos.cavSpearShaft : geos.spearShaft, mats.woodShaft);
     const socket = new THREE.Mesh(geos.spearSocket, mats.darkIron);
@@ -2492,6 +2503,7 @@ export function createSoldierRig(
     shieldGroup = new THREE.Group();
     shieldGroup.position.set(0.08, -0.16, 0.06);
     shieldGroup.rotation.set(0.18, Math.PI * 0.42, -0.24);
+    shieldGroup.scale.setScalar(1.28);
     shieldGroup.add(
       new THREE.Mesh(geos.shieldBody, equipVar === 1 ? mats.walnutStock : mats.leatherWarm),
       new THREE.Mesh(geos.shieldRimRing, mats.darkIron),
@@ -2880,7 +2892,10 @@ export function updateSoldierRig(rig: SoldierRig, snap: SoldierSnapshot, dt: num
   let bowPull = 0;
   let showArrow = false;
 
-  const isSpear = rig.unitType === 'ming_spearman' || rig.unitType === 'ming_cavalry';
+  const isSpear =
+    rig.unitType === 'ming_spearman' ||
+    rig.unitType === 'ming_cavalry' ||
+    rig.unitType === 'ming_liaodong_cavalry';
   const isShield = rig.unitType === 'ming_shield_guard';
   const isHeavyPole = rig.unitType === 'laterjin_heavy_melee';
   const isMatchlock = rig.unitType === 'ming_matchlock';

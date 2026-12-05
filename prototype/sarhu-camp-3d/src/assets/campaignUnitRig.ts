@@ -213,6 +213,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
     saber(weapon);
     const shield = joint(left.fore, 'round-shield', .09, -.15, .06);
     shield.rotation.set(.16, 1.28, -.2);
+    shield.scale.setScalar(1.28);
     const disk = piece(shield, 'bound-rim', loft(12, [-.023, .31, .31], [.006, .31, .31], [.065, .12, .12]), 'wood');
     disk.rotation.x = Math.PI / 2;
     piece(disk, 'boss', loft(6, [.055, .08, .08], [.106, .032, .032]), 'iron');
@@ -235,7 +236,7 @@ export function createCampaignRig(unitType: UnitType, variantSeed: number): Sold
     const tip = heavy ? 1.16 : isCavalry ? 1.55 : 1.84;
     piece(weapon, 'shaft', limb(tip + .52, .02, .019, 5), 'wood', 0, tip);
     piece(weapon, heavy ? 'pole-blade' : 'spearhead', loft(4, [0, .018, .018], [.085, heavy ? .068 : .042, .014], [heavy ? .35 : .25, .004, .005, heavy ? .044 : 0]), 'steel', 0, tip);
-    if (!heavy) piece(weapon, 'red-tassel', loft(5, [-.145, .051, .049], [0, .021, .022]), 'red', 0, tip);
+    if (!heavy) piece(weapon, 'red-tassel', loft(5, [-.26, .086, .084], [0, .025, .026]), 'red', 0, tip);
   }
   return {
     root, unitType, variantSeed, isCavalry, pelvis, torso, head, weapon, ...accessories, ...horse, tassets,

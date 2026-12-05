@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import './ui/styles.css';
 import * as THREE from 'three';
 import {
@@ -9,7 +10,9 @@ import {
   tryLoadManifestHdri,
   type EnhancedSkyHandle,
   type IblEnvironmentHandle,
+  type ManifestHdriLoadStatus,
 } from './assets/atmosphereAndPost';
+import { GlbRegistry, resolveAvailableLod1Units } from './assets/glbRegistry';
 import { InstancedArmyRenderer } from './assets/instancedArmy';
 import {
   buildBattlefieldEnvironment,
@@ -30,6 +33,8 @@ import {
   type SimClientMode,
 } from './engine/simClient';
 import {
+  aggregateVanguardCompanies,
+  TACTICAL_FLAG,
   WORLD,
   TRAINING_WORLD,
   type BattleEvent,
@@ -43,11 +48,18 @@ import {
   type UnitType,
 } from './shared/contracts';
 import type { CannonImpactFeedback } from './sim/simulation';
+import { getFortificationsForScenario, hitTestFortificationForOrder } from './shared/fortifications';
 import { getGroundFireRange } from './sim/combatTuning';
 import { resolveOrderLine, resolveOrderPoint } from './sim/formations';
 import { HudController } from './ui/hud';
+import { LEVEL1_HOLD_PASS_ORDER, isLevel1HoldPassContext } from './audio/voiceDirector';
 import { CutscenePlayer } from './ui/cutscenePlayer';
 import { getLevel1Cutscene, type CutsceneCameraPose, type Level1CutsceneId } from './shared/level1Campaign';
+import {
+  AFTERNOON_SAND_LINE,
+  SOUTH_SHORE_OMEN_ORIGIN,
+  resolveCampaignStoryOmens,
+} from './shared/campaignStoryOmens';
 import {
   TutorialController,
   type TutorialMode,
@@ -64,6 +76,7 @@ const TIER_STORAGE_KEY = 'sarhu_perf_tier_v2';
 const DEFAULT_SIM_SPEED: 1 | 2 | 4 = 2;
 
 const SHAPE_CYCLE_ORDER: readonly FormationShape[] = ['line', 'dense', 'loose', 'special'];
+const DISCOVERED_MODEL_FILES = Object.keys(import.meta.glob('/public/models/*.glb'));
 
 const SCENARIO_ENV_BUILDERS: Record<
   ScenarioId,
@@ -122,6 +135,7 @@ interface DemoDebugApi {
   goToShot: (shotIndex: number) => boolean;
   getBenchResult: () => BenchResult | null;
   getAudioStatus: () => SoundEngineStatus;
+  getIblStatus: () => ManifestHdriLoadStatus & { environmentAttached: boolean };
   startTutorial: (mode?: Exclude<TutorialMode, 'hidden'>) => void;
   stopTutorial: () => void;
   getTutorialState: () => TutorialSnapshot;
@@ -156,7 +170,18 @@ class SarhuBattleApp {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly skyHandle: EnhancedSkyHandle;
   private iblHandle: IblEnvironmentHandle;
-  private readonly baseEnvIntensity = 0.68;
+  private sarhuIblHandle: IblEnvironmentHandle;
+  private trainingIblHandle: IblEnvironmentHandle | null = null;
+  private externalHdriLoaded = false;
+  private iblStatus: ManifestHdriLoadStatus = {
+    url: '',
+    httpOk: false,
+    decodeOk: false,
+    fallback: false,
+    attached: false,
+  };
+  private disposed = false;
+  private readonly baseEnvIntensity = 0.52;
   private readonly postPipeline: BattlePostPipeline;
   private readonly disablePost: boolean;
   private readonly forcePost: boolean;
@@ -205,6 +230,9 @@ class SarhuBattleApp {
   private worldBannersHidden = false;
   private finaleCinematicTimer = 0;
   private lastSimOutcome: SimulationState['outcome'] = 'ONGOING';
+  private introCutsceneFinished = false;
+  private act3CutsceneFinished = false;
+  private reachedAfternoonSand = false;
   private readonly prevObjectiveDoneIds = new Set<string>();
   private simSpeed: 1 | 2 | 4 = DEFAULT_SIM_SPEED;
   private readonly substepEventsScratch: BattleEvent[] = [];
@@ -252,14 +280,14 @@ class SarhuBattleApp {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 0.89;
     this.renderer.shadowMap.enabled = this.tier !== 'smooth';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     // 2. 场景、天光、IBL、高度雾与后期管线
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#b5c0ca');
-    this.scene.fog = new THREE.FogExp2(0xb5c0ca, 0.00085);
+    this.scene.background = new THREE.Color('#8A9AA8');
+    this.scene.fog = new THREE.FogExp2(0x7e8c98, 0.00085);
 
     this.camera = new THREE.PerspectiveCamera(
       44,
@@ -271,24 +299,47 @@ class SarhuBattleApp {
     this.skyHandle = createEnhancedEarlySpringSky(MORNING_SUN_DIR);
     this.scene.add(this.skyHandle.mesh);
 
-    this.iblHandle = createLiaodongOvercastEnvironment(this.renderer, MORNING_SUN_DIR);
+    this.sarhuIblHandle = createLiaodongOvercastEnvironment(this.renderer, MORNING_SUN_DIR, 'sarhu');
+    this.iblHandle = this.sarhuIblHandle;
     this.scene.environment = this.iblHandle.texture;
     this.scene.environmentIntensity = this.baseEnvIntensity;
-    void tryLoadManifestHdri(this.renderer, (rt) => {
-      this.iblHandle.dispose();
-      this.iblHandle = {
+    void tryLoadManifestHdri(this.renderer, (rt, equirect) => {
+      if (this.disposed) {
+        rt.dispose();
+        equirect?.dispose();
+        return false;
+      }
+      const prevSarhuIbl = this.sarhuIblHandle;
+      this.sarhuIblHandle = {
         envRT: rt,
         texture: rt.texture,
-        dispose: () => rt.dispose(),
+        equirect,
+        dispose: () => {
+          rt.dispose();
+          equirect?.dispose();
+        },
       };
-      this.scene.environment = rt.texture;
-      this.renderDirty = true;
+      this.externalHdriLoaded = true;
+      prevSarhuIbl.dispose();
+      if (this.scenario === 'sarhu') {
+        this.applyScenarioIblAndSky('sarhu');
+        this.renderDirty = true;
+        return true;
+      }
+      return false;
+    }).then((status) => {
+      if (!this.disposed) {
+        this.iblStatus = {
+          ...status,
+          attached: this.scenario === 'sarhu' && this.externalHdriLoaded && status.attached,
+        };
+      }
     });
 
-    this.hemiLight = new THREE.HemisphereLight('#b8cadb', '#5b5044', 0.62);
+    this.hemiLight = new THREE.HemisphereLight('#9eafbf', '#4e4a44', 0.55);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#ffe6c4', 2.65);
+    this.sunLight = new THREE.DirectionalLight('#e8d6b4', 2.30);
     this.sunLight.castShadow = this.tier !== 'smooth';
     const initShadowRes = this.tier === 'ultra' ? 2048 : 1024;
     this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
@@ -303,7 +354,7 @@ class SarhuBattleApp {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight('#7c96b2', 0.44);
+    this.rimLight = new THREE.DirectionalLight('#7c96b2', 0.59); // rim base 0.59 / floor 0.62 in applyStageAtmosphere
     this.rimLight.position.set(-130, 52, -95);
     this.scene.add(this.rimLight);
 
@@ -347,6 +398,17 @@ class SarhuBattleApp {
     this.armyRenderer = new InstancedArmyRenderer(this.textures, this.scenario);
     this.scene.add(this.armyRenderer.group);
 
+    // 仅当构建目录内存在合法 *_lod1.glb 时异步热插拔官方战场合批模型；空目录零请求回退程序化网格
+    const availableLod1Units = resolveAvailableLod1Units(DISCOVERED_MODEL_FILES);
+    if (availableLod1Units.length > 0) {
+      const lod1Registry = new GlbRegistry({ baseUrl: import.meta.env.BASE_URL });
+      void this.armyRenderer.applyOfficialLod1Meshes(lod1Registry, availableLod1Units).then((applied) => {
+        if (applied.length > 0) {
+          this.renderDirty = true;
+        }
+      });
+    }
+
     this.vfx = new BattleVfxManager(this.scene, this.textures);
     this.sound = new BattleSoundEngine();
 
@@ -359,13 +421,28 @@ class SarhuBattleApp {
       onSelectSquad: (id, additive, focusCamera = false) => {
         this.sound.unlock();
         this.simClient.selectSquads([id], additive);
-        const sq = this.simClient.getMetaState().squads.find((s) => s.id === id);
-        if (sq) {
-          this.sound.playUnitSelect(1, sq.isCavalry);
+        const meta = this.simClient.getMetaState();
+        const selected = meta.squads.filter(
+          (s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer && s.aliveCount > 0,
+        );
+        const sq =
+          meta.squads.find((s) => s.id === id) ??
+          selected.find((s) => s.companyId === id) ??
+          selected[0];
+        if (sq || selected.length > 0) {
+          const focus = selected.length
+            ? {
+                x: selected.reduce((a, s) => a + s.centerX, 0) / selected.length,
+                z: selected.reduce((a, s) => a + s.centerZ, 0) / selected.length,
+                cav: selected.some((s) => s.isCavalry),
+                n: selected.length,
+              }
+            : { x: sq!.centerX, z: sq!.centerZ, cav: sq!.isCavalry, n: 1 };
+          this.sound.playUnitSelect(focus.n, focus.cav);
           if (focusCamera && !additive) {
             this.cameraCtrl.focusWorld(
-              sq.centerX,
-              sq.centerZ,
+              focus.x,
+              focus.z,
               getScenarioConfig(this.scenario).cameraBounds,
               Math.min(this.cameraCtrl.dist, 72),
             );
@@ -377,6 +454,10 @@ class SarhuBattleApp {
       onSelectSameType: (unitType) => {
         this.selectAllOfUnitType(unitType);
       },
+      onSelectCurrentCompany: (squadId) => {
+        const sq = this.simClient.getMetaState().squads.find((s) => s.id === squadId || s.companyId === squadId);
+        if (sq) this.selectCurrentCompany(sq);
+      },
       onSelectAllVanguard: () => {
         this.sound.unlock();
         this.inspectedEnemySquadId = null;
@@ -386,10 +467,17 @@ class SarhuBattleApp {
           .squads.filter((s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer).length;
         this.sound.playUnitSelect(Math.max(1, selCount), false);
         this.tutorial.notifyAction('select_squad');
+        this.hud.showToast('已全选先遣各营（五队混编 + 辽东轻骑）：五队并列结阵，轻骑居外侧翼', 'info');
         this.refreshHudNow();
       },
       onCommand: (cmd: SquadCommand) => {
         this.executeTacticalCommand(cmd);
+      },
+      onGarrisonToggle: () => {
+        this.toggleGarrisonAction();
+      },
+      onRallyDrum: () => {
+        this.triggerRallyDrum();
       },
       onSetFormationShape: (shape: FormationShape) => {
         this.sound.unlock();
@@ -576,7 +664,12 @@ class SarhuBattleApp {
         this.returnPaused = this.simClient.getMetaState().paused;
         this.simClient.setPaused(true);
       },
-      onCutsceneEnd: () => {
+      onCutsceneEnd: (cutscene) => {
+        if (cutscene.id === 'intro_crossing') this.introCutsceneFinished = true;
+        if (cutscene.id === 'act3_jilin_beacon') {
+          this.act3CutsceneFinished = true;
+          this.reachedAfternoonSand = true;
+        }
         const pose = this.returnCamera;
         if (pose) this.cameraCtrl.setExplicitPose(pose.x, pose.z, getScenarioConfig(this.scenario).cameraBounds, pose.dist, pose.yaw, pose.pitch);
         this.returnCamera = undefined;
@@ -723,7 +816,8 @@ class SarhuBattleApp {
       onLeftDoubleClickWorld: (pt) => {
         const hitMing = this.simClient.findSquadAt(pt.x, pt.z, 'ming');
         if (hitMing && hitMing.isVanguardPlayer) {
-          this.selectAllOfUnitType(hitMing.unitType);
+          if (this.scenario === 'sarhu') this.selectCurrentCompany(hitMing);
+          else this.selectAllOfUnitType(hitMing.unitType);
           return;
         }
         const hitEnemy = this.simClient.findSquadAt(pt.x, pt.z, 'laterjin');
@@ -781,6 +875,45 @@ class SarhuBattleApp {
           this.hud.showToast('请先左键选中我军军阵再右键下达行军指令', 'info');
           return;
         }
+        // P1 §0：仅战役场景拦截己方/已占领营寨右键登墙与 Shift+右键下墙；未命中己方工事时完整保留普通 Shift+右键追加路点
+        if (this.scenario === 'sarhu') {
+          const meta = this.simClient.getMetaState();
+          const forts = getFortificationsForScenario('sarhu');
+          for (let i = 0; i < forts.length; i++) {
+            const fort = forts[i];
+            const fortSt = (meta.fortifications ?? []).find((fs) => fs.id === fort.id);
+            if (fortSt?.ownerFaction !== 'ming') continue;
+            const hitKind = hitTestFortificationForOrder(fort, pt.x, pt.z);
+            if (!opts.appendWaypoint && hitKind === 'wall') {
+              this.simClient.issueCommand('GARRISON', fort.id);
+              this.vfx.spawnCommandPulse(pt.x, pt.z, 'hold');
+              this.hud.showToast(`令所选营队登墙守垒【${fort.name}】`, 'good');
+              this.refreshHudNow();
+              return;
+            }
+            if (opts.appendWaypoint && (hitKind === 'interior_or_ramp' || hitKind === 'wall')) {
+              const hasGarrisonedSel = meta.squads.some(
+                (s) =>
+                  s.selected &&
+                  s.faction === 'ming' &&
+                  s.isVanguardPlayer &&
+                  !s.evacuated &&
+                  s.aliveCount > 0 &&
+                  s.orderState !== 'ROUTED' &&
+                  (s.command === 'GARRISON' ||
+                    Boolean(s.garrisonFortId) ||
+                    (s.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0),
+              );
+              if (hasGarrisonedSel) {
+                this.simClient.clearSelectedGarrison(pt.x, pt.z);
+                this.vfx.spawnCommandPulse(pt.x, pt.z, 'move');
+                this.hud.showToast('令墙上部队沿内侧斜坡下墙', 'info');
+                this.refreshHudNow();
+                return;
+              }
+            }
+          }
+        }
         const res = resolveOrderPoint(pt.x, pt.z, this.selectedHasCavalry());
         this.simClient.issueMove(res.point.x, res.point.z, undefined, {
           appendWaypoint: opts.appendWaypoint,
@@ -837,7 +970,8 @@ class SarhuBattleApp {
           sel.map((s) => s.id),
         );
         this.sound.playUnitSelect(sel.length, sel.some((s) => s.isCavalry));
-        this.hud.showToast(`已编入【${groupIdx + 1} 号军阵】（${sel.length} 营）`, 'good');
+        const companyCount = new Set(sel.map((s) => s.companyId ?? s.id)).size;
+        this.hud.showToast(`已编入【${groupIdx + 1} 号军阵】（${companyCount} 队）`, 'good');
       },
       onSelectDigitSquad: (idx, additive, doubleTap) => {
         const meta = this.simClient.getMetaState();
@@ -876,9 +1010,13 @@ class SarhuBattleApp {
           }
         }
 
-        const playerSquads = meta.squads.filter(
+        const rawPlayerSquads = meta.squads.filter(
           (s) => s.faction === 'ming' && s.isVanguardPlayer,
         );
+        const playerSquads =
+          this.scenario === 'sarhu'
+            ? aggregateVanguardCompanies(rawPlayerSquads)
+            : rawPlayerSquads;
         const targetSq = playerSquads[idx];
         if (!targetSq) return;
         this.inspectedEnemySquadId = null;
@@ -896,6 +1034,8 @@ class SarhuBattleApp {
         this.refreshHudNow();
       },
       onCommandKey: (cmd) => this.executeTacticalCommand(cmd),
+      onGarrisonToggle: () => this.toggleGarrisonAction(),
+      onRallyDrum: () => this.triggerRallyDrum(),
       onCycleFormationShape: () => {
         if (this.briefingOpen) return;
         if (this.checkSelectedAllRoutedAndNotify()) return;
@@ -969,7 +1109,43 @@ class SarhuBattleApp {
     return syncClient;
   }
 
+  private applyScenarioIblAndSky(scenario: ScenarioId): void {
+    if (scenario === 'training') {
+      this.trainingIblHandle ??= createLiaodongOvercastEnvironment(
+        this.renderer,
+        MORNING_SUN_DIR,
+        'training_overcast',
+      );
+      this.iblHandle = this.trainingIblHandle;
+      this.scene.environment = this.trainingIblHandle.texture;
+      this.skyHandle.mesh.visible = true;
+      this.scene.background = new THREE.Color('#8A9AA8');
+      this.scene.backgroundIntensity = 1;
+      this.scene.backgroundBlurriness = 0;
+      if (this.externalHdriLoaded) {
+        this.iblStatus = { ...this.iblStatus, attached: false };
+      }
+      return;
+    }
+
+    this.iblHandle = this.sarhuIblHandle;
+    this.scene.environment = this.sarhuIblHandle.texture;
+    if (this.externalHdriLoaded && this.sarhuIblHandle.equirect) {
+      this.scene.background = this.sarhuIblHandle.equirect;
+      this.scene.backgroundIntensity = 0.85;
+      this.scene.backgroundBlurriness = 0.15;
+      this.skyHandle.mesh.visible = false;
+      this.iblStatus = { ...this.iblStatus, attached: true };
+    } else {
+      this.skyHandle.mesh.visible = true;
+      this.scene.background = new THREE.Color('#8A9AA8');
+      this.scene.backgroundIntensity = 1;
+      this.scene.backgroundBlurriness = 0;
+    }
+  }
+
   private dispose(): void {
+    this.disposed = true;
     if (this.rafId) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -981,6 +1157,9 @@ class SarhuBattleApp {
     this.sound.dispose();
     this.armyRenderer.dispose();
     this.env.dispose();
+    this.sarhuIblHandle.dispose();
+    this.trainingIblHandle?.dispose();
+    this.trainingIblHandle = null;
     this.events.clear();
   }
 
@@ -1018,6 +1197,67 @@ class SarhuBattleApp {
     }
   }
 
+  private toggleGarrisonAction(): void {
+    // ADR-053：演武校场无工事，按 G 静默空转，不误伤其它热键
+    if (this.scenario !== 'sarhu' || this.briefingOpen) return;
+    this.sound.unlock();
+    if (this.checkSelectedAllRoutedAndNotify()) return;
+    const meta = this.simClient.getMetaState();
+    const selected = meta.squads.filter(
+      (s) =>
+        s.selected &&
+        s.faction === 'ming' &&
+        s.isVanguardPlayer &&
+        !s.evacuated &&
+        s.aliveCount > 0 &&
+        s.orderState !== 'ROUTED',
+    );
+    if (selected.length === 0) {
+      this.sound.playCommandReject();
+      this.hud.showToast('请先左键选中我军军阵再下达登墙守垒指令', 'info');
+      return;
+    }
+    const anyGarrisoned = selected.some(
+      (s) =>
+        s.command === 'GARRISON' ||
+        Boolean(s.garrisonFortId) ||
+        (s.tacticalFlags & TACTICAL_FLAG.ON_RAMPART) !== 0,
+    );
+    if (anyGarrisoned) {
+      this.simClient.clearSelectedGarrison();
+      this.pulseSelectedSquads('move');
+      this.hud.showToast('令守墙部队沿内侧斜坡下墙', 'info');
+      this.refreshHudNow();
+      return;
+    }
+    const hasFriendlyFort = (meta.fortifications ?? []).some((f) => f.ownerFaction === 'ming');
+    if (!hasFriendlyFort) {
+      this.sound.playCommandReject();
+      this.hud.showToast('尚无己方控制营寨，请先夺占木栅渡口营或东坡要隘', 'info');
+      return;
+    }
+    this.simClient.issueCommand('GARRISON');
+    this.pulseSelectedSquads('hold');
+    this.hud.showToast('令所选营队登墙守垒（远程登箭台与夯土马道，近战守门，骑兵护卫门外）', 'good');
+    this.refreshHudNow();
+  }
+
+  private triggerRallyDrum(): void {
+    if (this.scenario !== 'sarhu' || this.briefingOpen) return;
+    this.sound.unlock();
+    const ok = this.simClient.issueRallyDrum();
+    if (ok) {
+      this.hud.showToast('擂鼓稳阵：帅旗 45m 内明军士气 +14，5 秒不新溃', 'good');
+    } else {
+      const cd = Math.ceil(this.simClient.getMetaState().rallyDrumCd ?? 0);
+      if (cd > 0) {
+        this.sound.playCommandReject();
+        this.hud.showToast(`擂鼓稳阵冷却中（剩余 ${cd}s）`, 'info');
+      }
+    }
+    this.refreshHudNow();
+  }
+
   private checkSelectedAllRoutedAndNotify(): boolean {
     const selected = this.simClient
       .getMetaState()
@@ -1032,8 +1272,28 @@ class SarhuBattleApp {
     return false;
   }
 
+  private selectCurrentCompany(squad: { id: string; companyId?: string | null; name: string; isCavalry: boolean }): void {
+    this.sound.unlock();
+    this.inspectedEnemySquadId = null;
+    this.simClient.selectSquads([squad.companyId ?? squad.id], false);
+    const sel = this.simClient
+      .getMetaState()
+      .squads.filter((s) => s.selected && s.faction === 'ming' && s.isVanguardPlayer);
+    this.sound.playUnitSelect(Math.max(1, sel.length), squad.isCavalry);
+    this.tutorial.notifyAction('select_squad');
+    this.hud.showToast(`已选中${squad.name}，可右键拖线并列结阵`, 'info');
+    this.refreshHudNow();
+  }
+
   private selectAllOfUnitType(unitType: UnitType): void {
     this.sound.unlock();
+    if (this.scenario === 'sarhu') {
+      const hit = this.simClient
+        .getMetaState()
+        .squads.find((s) => s.faction === 'ming' && s.isVanguardPlayer && s.unitType === unitType && s.aliveCount > 0);
+      if (hit) this.selectCurrentCompany(hit);
+      return;
+    }
     const matches = this.simClient
       .getMetaState()
       .squads.filter(
@@ -1109,7 +1369,9 @@ class SarhuBattleApp {
   private toggleLockFormationMode(): void {
     this.lockFormationMode = !this.lockFormationMode;
     this.hud.showToast(
-      this.lockFormationMode ? '锁阵推进已开启：保持多营当前相对站位整体移动' : '锁阵推进已关闭',
+      this.lockFormationMode
+        ? '锁阵推进已开启：绕编队质心转向，队内按最慢兵种拉齐。右键拖线将重新结阵'
+        : '锁阵推进已关闭',
       'info',
     );
     this.refreshHudNow();
@@ -1235,6 +1497,13 @@ class SarhuBattleApp {
     if (this.checkSelectedAllRoutedAndNotify()) return;
     const hadSel = this.hasSelectedMingSquad();
     this.simClient.issueCommand(cmd);
+    if (
+      hadSel &&
+      cmd === 'HOLD_FORMATION' &&
+      isLevel1HoldPassContext(this.scenario, this.simClient.getMetaState().campaignAct)
+    ) {
+      this.hud.showToast(LEVEL1_HOLD_PASS_ORDER.line, 'info');
+    }
     this.pulseSelectedSquads(
       cmd === 'HOLD_FORMATION'
         ? 'hold'
@@ -1339,6 +1608,9 @@ class SarhuBattleApp {
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
     this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
 
     this.simClient.loadTrainingDrill(drillId);
     const shouldPause = drillId === 'basics';
@@ -1451,6 +1723,9 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
     this.simSpeed = DEFAULT_SIM_SPEED;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
@@ -1459,6 +1734,7 @@ class SarhuBattleApp {
     if (prevScenario !== nextScenario) {
       this.env.dispose();
       this.scenario = nextScenario;
+      this.applyScenarioIblAndSky(nextScenario);
       this.armyRenderer.setScenario(nextScenario);
       this.env = SCENARIO_ENV_BUILDERS[nextScenario](this.scene, this.textures);
       this.events.emit('scenario:changed', { from: prevScenario, to: nextScenario });
@@ -1697,6 +1973,9 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
     this.simSpeed = 1;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
@@ -1741,6 +2020,9 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
     this.simSpeed = 1;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
@@ -1798,6 +2080,9 @@ class SarhuBattleApp {
       this.cameraCtrl.clearShake();
       this.finaleCinematicTimer = 0;
       this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
       this.armyRenderer.resetTransientState();
       this.sound.resetTransientVoices();
       this.simClient.reset(nextScale, this.scenario);
@@ -1848,6 +2133,9 @@ class SarhuBattleApp {
     this.cameraCtrl.clearShake();
     this.finaleCinematicTimer = 0;
     this.lastSimOutcome = 'ONGOING';
+    this.introCutsceneFinished = false;
+    this.act3CutsceneFinished = false;
+    this.reachedAfternoonSand = false;
     this.simSpeed = DEFAULT_SIM_SPEED;
     this.armyRenderer.resetTransientState();
     this.sound.resetTransientVoices();
@@ -1895,9 +2183,9 @@ class SarhuBattleApp {
   ): void {
     if (this.env.setCampaignCapturePoints) {
       this.env.setCampaignCapturePoints?.(state.capturePoints ?? []);
-      this.env.update(state.timeSec, state.campaignAct);
+      this.env.update(state.timeSec, state.campaignAct, undefined, this.camera.position);
     } else {
-      this.env.update(state.timeSec, state.campaignAct, state.capturePoints ?? []);
+      this.env.update(state.timeSec, state.campaignAct, state.capturePoints ?? [], this.camera.position);
     }
     if (this.scenario === 'training') this.env.setCaptureState?.(
       state.trainingCampCapture,
@@ -1937,7 +2225,28 @@ class SarhuBattleApp {
       this.simClient.getRenderAlpha(),
     );
     this.vfx.spawnFromEvents(events, this.camera.position);
-    this.vfx.update(dt, state, this.camera.position);
+    const activeCutscene = this.cutscenePlayer.getActiveCutscene();
+    const currentCutsceneLine = this.cutscenePlayer.getCurrentLine();
+    if (this.cutscenePlayer.hasReachedText(AFTERNOON_SAND_LINE)) {
+      this.reachedAfternoonSand = true;
+    }
+    const storyOmens = resolveCampaignStoryOmens({
+      scenario: state.scenario,
+      campaignAct: state.campaignAct ?? 0,
+      cutscenesDisabled: this.cutscenesDisabled,
+      cutsceneId: activeCutscene?.id ?? null,
+      introSegment: currentCutsceneLine?.segment,
+      introFinished: this.introCutsceneFinished,
+      cutsceneReachedAfternoonSand: this.reachedAfternoonSand,
+      act3Finished: this.act3CutsceneFinished,
+      outcomeId:
+        state.outcome !== 'ONGOING'
+          ? state.outcome
+          : this.lastSimOutcome !== 'ONGOING'
+            ? this.lastSimOutcome
+            : null,
+    });
+    this.vfx.update(dt, state, this.camera.position, storyOmens);
 
     if (!state.paused && events.length > 0) {
       for (const ev of events) {
@@ -1980,7 +2289,17 @@ class SarhuBattleApp {
       this.cameraCtrl.dist,
     );
     this.sound.setWindIntensity(state.windSandIntensity);
+    this.sound.setCampaignContext(state.scenario, state.campaignAct ?? 0);
     this.sound.updateBattlefieldBeds(dt, state, renderBuf);
+    if (storyOmens.afternoonSand) {
+      this.sound.setWindIntensity(Math.max(state.windSandIntensity, 0.55));
+    }
+    this.sound.tickSouthShoreOmens(
+      dt,
+      storyOmens.southShoreDust && !state.paused,
+      SOUTH_SHORE_OMEN_ORIGIN.x,
+      SOUTH_SHORE_OMEN_ORIGIN.z,
+    );
     this.sound.playEvents(events);
 
     if (!state.paused && !this.briefingOpen && state.timeSec > 0.1) {
@@ -2310,6 +2629,10 @@ class SarhuBattleApp {
       goToShot: (shotIndex: number) => this.applyFixedShot(shotIndex),
       getBenchResult: () => (this.bench ? this.bench.getResult() : null),
       getAudioStatus: () => this.sound.getStatus(),
+      getIblStatus: () => ({
+        ...this.iblStatus,
+        environmentAttached: Boolean(this.scene.environment),
+      }),
       startTutorial: (mode: Exclude<TutorialMode, 'hidden'> = 'steps') => {
         if (mode === 'steps' && this.scenario !== 'training') {
           this.switchScenario('training', {

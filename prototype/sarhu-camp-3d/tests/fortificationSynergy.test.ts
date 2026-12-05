@@ -16,6 +16,7 @@ import {
   resolveWallCollision,
 } from '../src/shared/fortifications';
 import { computeTerrainSpeedFactor, invalidateTerrainCache, isBlockedByPalisade, steerAroundPalisade } from '../src/sim/formations';
+import { LEVEL1_FORT_EAST_PASS, LEVEL1_FORT_SUZI_CAMP } from '../src/shared/level1Campaign';
 import { BattleSimulation } from '../src/sim/simulation';
 import { UNIT_PROFILES } from '../src/sim/unitProfiles';
 
@@ -85,13 +86,21 @@ test('Training has open ground at the former gate, wall and all four palisade ar
 test('Sarhu former gates and ramparts are open to troops, while terrain effects still apply', () => {
   setActiveScenario('sarhu');
   invalidateTerrainCache();
-  assert.deepEqual(getFortificationsForScenario('sarhu'), []);
+  const sarhuForts = getFortificationsForScenario('sarhu');
+  assert.deepEqual(sarhuForts.map((f) => f.id).sort(), [LEVEL1_FORT_EAST_PASS, LEVEL1_FORT_SUZI_CAMP].sort());
+  assert.ok(sarhuForts.every((f) => f.faction === 'laterjin' && (f.kind === 'earth_palisade' || f.kind === 'earthwork_redoubt')));
+  assert.deepEqual(getFortificationsForScenario('training'), []);
   assert.deepEqual(getActivePalisadeArcs(), []);
-  for (const [x, z] of [[-234, 192], [-282, 168], [-130, -24], [36, 56]]) {
+  // Open ground well away from the two field works stays clear.
+  for (const [x, z] of [[-234, 192], [-282, 168], [-130, -24], [180, 180]]) {
     assert.equal(findFortificationAt('sarhu', x, z, 12), null);
     assert.equal(getFortificationWallElevation('sarhu', x, z), 0);
     assert.deepEqual(resolveWallCollision('sarhu', x, z, 1.2), { x, z, collided: false, hitGateFortId: null });
   }
+  // Courtyard interiors are walkable; the palisade body itself still collides (open gates are not stone gatehouses).
+  const pass = sarhuForts.find((f) => f.id === LEVEL1_FORT_EAST_PASS)!;
+  assert.equal(findFortificationAt('sarhu', pass.center.x, pass.center.z, 12)?.id, LEVEL1_FORT_EAST_PASS);
+  assert.equal(resolveWallCollision('sarhu', pass.center.x, pass.center.z, 1.2).collided, false);
 
   // Verify windstorm differentiation & forest cavalry speed modifier
   const cavForest = computeTerrainSpeedFactor(0, 0, 0.02, true, false, 'laterjin', 'laterjin_cavalry');
@@ -100,7 +109,7 @@ test('Sarhu former gates and ramparts are open to troops, while terrain effects 
   // Verify tactical flags exported cleanly on Sarhu terrain features
   const sim = new BattleSimulation(undefined, 0.5, 'sarhu', 'mass-benchmark');
   const st = sim.getMetaStateWithoutSoldiers();
-  assert.deepEqual(st.fortifications, []);
+  assert.deepEqual(st.fortifications.map((f) => f.id).sort(), [LEVEL1_FORT_EAST_PASS, LEVEL1_FORT_SUZI_CAMP].sort());
   assert.equal(TACTICAL_FLAGS.HIGH_GROUND, 1 << 2);
   assert.equal(TACTICAL_FLAGS.ON_RAMPART, 1 << 10);
   assert.equal(TACTICAL_FLAGS.FORT_COVER, 1 << 11);
@@ -141,7 +150,7 @@ test('Sarhu grand7000 opens with archer spacing and no wall bonuses at the forme
   client.issueMove(-130, -24);
   const state = client.getFullState();
   assert.equal(state.squads.find(s => s.id === 'ming-arch-1')!.command, 'MOVE');
-  assert.deepEqual(state.fortifications, []);
+  assert.deepEqual(state.fortifications.map((f) => f.id).sort(), [LEVEL1_FORT_EAST_PASS, LEVEL1_FORT_SUZI_CAMP].sort());
   assert.ok(state.squads.every(s => !s.garrisonFortId && !s.onWallCount));
   assert.ok(state.soldiers.every(s => !s.onWall));
   assert.ok(state.squads.every(s => !(s.tacticalFlags & (TACTICAL_FLAGS.FORT_COVER | TACTICAL_FLAGS.ON_RAMPART | TACTICAL_FLAGS.GATE_SYNERGY))));

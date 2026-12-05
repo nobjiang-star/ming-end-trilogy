@@ -12,6 +12,7 @@ import {
   type TrainingDrillId,
   type Vec2,
 } from '../shared/contracts';
+import { expandCompanySelectionIds, isSquadSelectableForCommand } from '../shared/squadSelection';
 import { invalidateTerrainCache } from '../sim/formations';
 import { BattleSimulation } from '../sim/simulation';
 import { FixedTimestepClock } from './fixedTimestep';
@@ -33,6 +34,7 @@ import {
 } from './renderBuffer';
 import { getScenarioConfig } from './scenarioRegistry';
 import type { SimWorkerFrameResponse, SimWorkerRequest, WorkerSimAction } from './simWorker';
+
 
 export type SimClientMode = 'worker' | 'sync';
 
@@ -63,7 +65,9 @@ export interface ISimulationClient {
   startTrainingOpposition(): void;
   setTrainingPosture(posture: 'march' | 'defend' | 'attack'): void;
   issueMoveLine(start: Vec2, end: Vec2): void;
-  issueCommand(cmd: SquadCommand): void;
+  issueCommand(cmd: SquadCommand, targetFortId?: string): void;
+  clearSelectedGarrison(destX?: number, destZ?: number): void;
+  issueRallyDrum(): boolean;
   issueAttackSquad(targetSquadId: string, forceCharge?: boolean): void;
   setFormationShape(shape: FormationShape): void;
   toggleFireAtWill(): boolean;
@@ -297,8 +301,13 @@ export class SyncSimulationClient implements ISimulationClient {
     this.flushCommandEvents();
   }
 
-  public issueCommand(cmd: SquadCommand): void {
-    this.sim.issueCommand(cmd);
+  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
+    this.sim.issueCommand(cmd, targetFortId);
+    this.flushCommandEvents();
+  }
+
+  public clearSelectedGarrison(destX?: number, destZ?: number): void {
+    this.sim.clearSelectedGarrison(destX, destZ);
     this.flushCommandEvents();
   }
 
@@ -327,6 +336,12 @@ export class SyncSimulationClient implements ISimulationClient {
   public setFireMode(mode: 'RANK_FIRE' | 'SALVO_FIRE'): void {
     this.sim.setFireMode(mode);
     this.metaState = this.sim.getMetaStateWithoutSoldiers();
+  }
+
+  public issueRallyDrum(): boolean {
+    const ok = this.sim.issueRallyDrum();
+    this.flushCommandEvents();
+    return ok;
   }
 
   public setPaused(paused: boolean): void {
@@ -630,10 +645,10 @@ export class WorkerSimulationClient implements ISimulationClient {
   }
 
   public selectSquads(squadIds: string[], additive = false): void {
-    const idSet = new Set(squadIds);
+    const idSet = new Set(expandCompanySelectionIds(this.metaState.squads, squadIds));
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      if (sq.faction !== 'ming' || !sq.isVanguardPlayer || sq.evacuated || sq.aliveCount <= 0) {
+      if (!isSquadSelectableForCommand(sq)) {
         sq.selected = false;
         continue;
       }
@@ -646,8 +661,7 @@ export class WorkerSimulationClient implements ISimulationClient {
   public selectAllMingSquads(): void {
     for (let i = 0; i < this.metaState.squads.length; i++) {
       const sq = this.metaState.squads[i];
-      sq.selected =
-        sq.faction === 'ming' && sq.isVanguardPlayer && !sq.evacuated && sq.aliveCount > 0;
+      sq.selected = isSquadSelectableForCommand(sq);
     }
     this.postAction({ kind: 'selectAllMingSquads' });
   }
@@ -670,7 +684,7 @@ export class WorkerSimulationClient implements ISimulationClient {
       return null;
     }
     this.selectSquads([hit.id], additive);
-    return hit.id;
+    return hit.companyId ?? hit.id;
   }
 
   public findSquadAt(worldX: number, worldZ: number, factionFilter?: Faction): SquadSnapshot | null {
@@ -719,8 +733,12 @@ export class WorkerSimulationClient implements ISimulationClient {
     this.postAction({ kind: 'issueMoveLine', start, end });
   }
 
-  public issueCommand(cmd: SquadCommand): void {
-    this.postAction({ kind: 'issueCommand', cmd });
+  public issueCommand(cmd: SquadCommand, targetFortId?: string): void {
+    this.postAction({ kind: 'issueCommand', cmd, targetFortId });
+  }
+
+  public clearSelectedGarrison(destX?: number, destZ?: number): void {
+    this.postAction({ kind: 'clearSelectedGarrison', destX, destZ });
   }
 
   public issueAttackSquad(targetSquadId: string, forceCharge = false): void {
@@ -818,6 +836,19 @@ export class WorkerSimulationClient implements ISimulationClient {
       }
     }
     this.postAction({ kind: 'setFireMode', mode });
+  }
+
+  public issueRallyDrum(): boolean {
+    if (
+      this.scenario !== 'sarhu' ||
+      this.metaState.outcome !== 'ONGOING' ||
+      (this.metaState.rallyDrumCd ?? 0) > 0
+    ) {
+      return false;
+    }
+    this.metaState.rallyDrumCd = 45;
+    this.postAction({ kind: 'issueRallyDrum' });
+    return true;
   }
 
   public setPaused(paused: boolean): void {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setActiveScenario, type CapturePointState } from '../src/shared/contracts';
-import { LEVEL1_CAPTURE_POINTS } from '../src/shared/level1Campaign';
+import { LEVEL1_CAPTURE_POINTS ,
+  level1VanguardSubunitId,
+} from '../src/shared/level1Campaign';
 import { LaterJinAIController, type AiSquadView, type AiSquadDirective } from '../src/sim/aiController';
 import { isTraversableTarget } from '../src/sim/formations';
 import { BattleSimulation } from '../src/sim/simulation';
@@ -84,9 +86,9 @@ for (const [squadId, pointId] of [['jin-heavy-3', 'cp_east_pass'], ['jin-cav-3',
     sim['updateAI'](.05);
     const detachment = sim['squadMap'].get(squadId)!;
     for (const sq of sim['squads']) {
-      if (sq !== detachment && sq.id !== 'ming-shield-1') sq.evacuated = true;
+      if (sq !== detachment && sq.id !== level1VanguardSubunitId(0, 'shield')) sq.evacuated = true;
     }
-    const observer = sim['squadMap'].get('ming-shield-1')!;
+    const observer = sim['squadMap'].get(level1VanguardSubunitId(0, 'shield'))!;
     for (const soldier of observer.members) {
       soldier.x += -305 - observer.centerX;
       soldier.z -= observer.centerZ;

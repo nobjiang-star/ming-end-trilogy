@@ -26,10 +26,13 @@ export type JinTacticalRole =
   | 'north_pressure'
   | 'east_flank'
   | 'flank_envelop'
-  | 'pursuit_cutoff';
+  | 'pursuit_cutoff'
+  | 'fort_garrison';
 
 export type JinAiMode =
   | 'RETAKE_POINT'
+  | 'HOLD_WORKS'
+  | 'PATROL_WORKS'
   | 'HOLD_IN_FOREST'
   | 'ADVANCE_SKIRMISH'
   | 'VOLLEY_PRESSURE'
@@ -81,6 +84,8 @@ export interface JinSquadSpawnSpec {
   waveIndex: number;
   /** Optional detachment duty, assigned only to designated campaign reinforcements. */
   retakePriority?: 'cp_suzi_ford' | 'cp_east_pass';
+  /** Inner-ring loop used by a garrison patrol detachment; omitted for troops that only hold the works. */
+  patrolWaypoints?: readonly { x: number; z: number }[];
 }
 
 export interface AiSquadDirective {
@@ -92,6 +97,7 @@ export interface AiSquadDirective {
   facing: number;
   preferMelee: boolean;
   targetSquadId: string | null;
+  targetFortId?: string | null;
   weaponMode?: 0 | 1;
   orbitSpeedMul?: number;
 }
@@ -116,6 +122,9 @@ interface JinSquadMemory {
   orbitDir: 1 | -1;
   targetSquadId: string | null;
   flankSign: number;
+  patrolWaypoints?: readonly { x: number; z: number }[];
+  patrolIndex: number;
+  patrolLaps: number;
 }
 
 /**
@@ -469,6 +478,9 @@ export class LaterJinAIController {
       orbitDir: 1,
       targetSquadId: null,
       flankSign,
+      patrolWaypoints: spec.patrolWaypoints,
+      patrolIndex: 0,
+      patrolLaps: 0,
     });
   }
 
@@ -602,6 +614,8 @@ export class LaterJinAIController {
           orbitDir: 1,
           targetSquadId: null,
           flankSign: 1,
+          patrolIndex: 0,
+          patrolLaps: 0,
         };
         this.memories.set(jin.id, mem);
       }
@@ -619,7 +633,7 @@ export class LaterJinAIController {
       // The campaign lookout stays put until the crossing is established.
       // Then its usual skirmish AI puts pressure on the arriving rear ranks.
       if (bridgeheadEstablished && mem.activationTimeSec === Infinity) mem.activationTimeSec = timeSec;
-      if (timeSec < mem.activationTimeSec) {
+      if (timeSec < mem.activationTimeSec && mem.role !== 'fort_garrison') {
         mem.mode = 'HOLD_IN_FOREST';
         const nearestMing = this.pickNearest(jin, mingActive);
         directives.set(jin.id, {
@@ -636,6 +650,11 @@ export class LaterJinAIController {
           preferMelee: false,
           targetSquadId: nearestMing.id,
         });
+        continue;
+      }
+
+      if (mem.role === 'fort_garrison') {
+        directives.set(jin.id, this.planHoldWorks(jin, mem, mingActive, capturePoints));
         continue;
       }
 
@@ -677,6 +696,261 @@ export class LaterJinAIController {
     }
 
     return { newSpawns, waveIndex: this.currentWaveIndex, directives };
+  }
+
+  /**
+   * 城寨守军凭险据守（P1 §4）：
+   *  - 东坡弓手（jin-pass-garrison / 巡逻结束后的 jin-pass-patrol）：自动 GARRISON，先填箭台（cap 20 / max 24）再上夯土马道朝外射击；
+   *  - 渡口重步（jin-ford-garrison / patrol）：卡住正式门内侧（约 2.8m）与鹿角缺口，绝不登墙；
+   *  - 两寨 50 游骑：在营外翼侧袭扰接近之敌，严禁追过浑河西岸（严格保持 centerX > -170）或盲冲渡口；
+   *  - 营寨被明军占领后：墙上后金守军紧急下墙撤出，不再当作该营友军驻防。
+   */
+  private planHoldWorks(
+    jin: AiSquadView,
+    mem: JinSquadMemory,
+    mingActive: readonly AiSquadView[],
+    capturePoints: readonly CapturePointState[],
+  ): AiSquadDirective {
+    const home =
+      capturePoints.find((p) => hypot(p.x - mem.spawnX, p.z - mem.spawnZ) <= 68) ?? {
+        id: '',
+        fortId: '',
+        name: '',
+        shortLabel: '',
+        x: mem.spawnX,
+        z: mem.spawnZ,
+        radius: 28,
+        owner: 'laterjin' as const,
+        progress: 0,
+        contested: false,
+      };
+    const fortLostToMing = home.owner === 'ming';
+    const leash = (home.radius ?? 28) + (jin.unitType === 'laterjin_cavalry' ? 40 : 18);
+    // 严格约束：50 游骑与营寨守军绝不追过浑河西岸（保持 centerX > -170）
+    const WEST_HUN_CLAMP_X = -158;
+
+    // 1. 营寨已易手给明军：墙上守军立即紧急下墙撤离，停止该营驻防
+    if (fortLostToMing) {
+      this.switchMode(mem, 'HOLD_WORKS');
+      const retreatRawX = Math.max(WEST_HUN_CLAMP_X, home.x + 52);
+      const retreatRawZ = home.z + (jin.unitType === 'laterjin_cavalry' ? 18 : 0);
+      const retreat = nudgeToSafeTerrain(retreatRawX, retreatRawZ, 1.0, jin.unitType === 'laterjin_cavalry');
+      const localEast = mingActive.filter(
+        (sq) => sq.centerX > -168 && hypot(sq.centerX - jin.centerX, sq.centerZ - jin.centerZ) <= 34,
+      );
+      const nearThreat = localEast.length > 0 ? this.pickNearest(jin, localEast) : null;
+      const stillOnLostWall =
+        Boolean(home.fortId && jin.garrisonFortId === home.fortId) || (jin.onWallRatio ?? 0) > 0;
+      if (stillOnLostWall || !nearThreat) {
+        return {
+          squadId: jin.id,
+          mode: 'HOLD_WORKS',
+          command: 'MOVE',
+          targetX: Math.max(WEST_HUN_CLAMP_X, retreat.x),
+          targetZ: retreat.z,
+          facing: safeAtan2(retreat.x - jin.centerX, retreat.z - jin.centerZ, jin.facing),
+          preferMelee: false,
+          targetSquadId: null,
+          targetFortId: null,
+          weaponMode: jin.unitType === 'laterjin_cavalry' ? 0 : undefined,
+          orbitSpeedMul: 1.15,
+        };
+      }
+      const engageGoal = nudgeToSafeTerrain(
+        Math.max(WEST_HUN_CLAMP_X, nearThreat.centerX),
+        nearThreat.centerZ,
+        0.9,
+        jin.unitType === 'laterjin_cavalry',
+      );
+      return {
+        squadId: jin.id,
+        mode: 'HOLD_WORKS',
+        command: jin.unitType === 'laterjin_archer' ? 'HOLD_FORMATION' : 'MOVE',
+        targetX: Math.max(WEST_HUN_CLAMP_X, engageGoal.x),
+        targetZ: engageGoal.z,
+        facing: safeAtan2(nearThreat.centerX - jin.centerX, nearThreat.centerZ - jin.centerZ, jin.facing),
+        preferMelee: jin.unitType === 'laterjin_heavy_melee',
+        targetSquadId: nearThreat.id,
+        targetFortId: null,
+        weaponMode: jin.unitType === 'laterjin_cavalry' ? 0 : undefined,
+        orbitSpeedMul: 1.05,
+      };
+    }
+
+    // 2. 50 外围游骑：在营外翼侧袭扰接近之敌，不追过浑河西岸（centerX > -170），不盲冲浅滩
+    if (jin.unitType === 'laterjin_cavalry') {
+      const eastBankLocal = mingActive.filter(
+        (sq) =>
+          sq.centerX > -165 &&
+          !sq.inFord &&
+          hypot(sq.centerX - home.x, sq.centerZ - home.z) <= leash,
+      );
+      const cavThreat = eastBankLocal.length > 0 ? this.pickNearest(jin, eastBankLocal) : null;
+      const flankAnchor = nudgeToSafeTerrain(
+        Math.max(WEST_HUN_CLAMP_X, mem.spawnX),
+        mem.spawnZ,
+        1.0,
+        true,
+      );
+      if (cavThreat) {
+        this.switchMode(mem, 'FLANK_HARASS');
+        const dx = jin.centerX - cavThreat.centerX;
+        const dz = jin.centerZ - cavThreat.centerZ;
+        const d = Math.max(0.1, hypot(dx, dz));
+        const ux = dx / d;
+        const uz = dz / d;
+        // 营外 22m 游射绕翼点，严格限制在河东侧（x >= WEST_HUN_CLAMP_X）
+        const desiredX = Math.max(WEST_HUN_CLAMP_X, cavThreat.centerX + ux * 22 + uz * 10 * mem.orbitDir);
+        const desiredZ = cavThreat.centerZ + uz * 22 - ux * 10 * mem.orbitDir;
+        const safeFlank = nudgeToSafeTerrain(desiredX, desiredZ, 1.2, true);
+        return {
+          squadId: jin.id,
+          mode: 'FLANK_HARASS',
+          command: 'MOVE',
+          targetX: Math.max(WEST_HUN_CLAMP_X, safeFlank.x),
+          targetZ: safeFlank.z,
+          facing: safeAtan2(safeFlank.x - jin.centerX, safeFlank.z - jin.centerZ, jin.facing),
+          preferMelee: false,
+          targetSquadId: cavThreat.id,
+          targetFortId: null,
+          weaponMode: 0,
+          orbitSpeedMul: 1.08,
+        };
+      }
+      this.switchMode(mem, 'HOLD_WORKS');
+      const drifted = hypot(jin.centerX - flankAnchor.x, jin.centerZ - flankAnchor.z) > 10;
+      return {
+        squadId: jin.id,
+        mode: 'HOLD_WORKS',
+        command: drifted ? 'MOVE' : 'HOLD_FORMATION',
+        targetX: Math.max(WEST_HUN_CLAMP_X, flankAnchor.x),
+        targetZ: flankAnchor.z,
+        facing: safeAtan2(home.x - jin.centerX, home.z - jin.centerZ, -Math.PI / 2),
+        preferMelee: false,
+        targetSquadId: null,
+        targetFortId: null,
+        weaponMode: 0,
+        orbitSpeedMul: 1.0,
+      };
+    }
+
+    const local = mingActive.filter(
+      (sq) => sq.centerX > -165 && hypot(sq.centerX - home.x, sq.centerZ - home.z) <= leash,
+    );
+    const threat = local.length > 0 ? this.pickNearest(jin, local) : null;
+    const hold = nudgeToSafeTerrain(mem.spawnX, mem.spawnZ, 0.9, false);
+    const faceX = threat ? threat.centerX : mem.spawnX + Math.sin(jin.facing);
+    const faceZ = threat ? threat.centerZ : mem.spawnZ + Math.cos(jin.facing);
+
+    // 3. 东坡弓手（jin-pass-garrison / 巡逻结束后的 jin-pass-patrol）：自动 GARRISON 登箭台与夯土马道朝外射击
+    if (jin.unitType === 'laterjin_archer') {
+      const route = mem.patrolWaypoints;
+      if (route && route.length > 0 && !threat && mem.patrolLaps < 1) {
+        this.switchMode(mem, 'PATROL_WORKS');
+        let idx = ((mem.patrolIndex % route.length) + route.length) % route.length;
+        let dest = nudgeToSafeTerrain(route[idx].x, route[idx].z, 0.9, false);
+        if (hypot(dest.x - jin.centerX, dest.z - jin.centerZ) <= 5.2) {
+          const nextIdx = (idx + 1) % route.length;
+          if (nextIdx === 0) mem.patrolLaps += 1;
+          mem.patrolIndex = nextIdx;
+          idx = nextIdx;
+          dest = nudgeToSafeTerrain(route[idx].x, route[idx].z, 0.9, false);
+        }
+        if (mem.patrolLaps < 1) {
+          return {
+            squadId: jin.id,
+            mode: 'PATROL_WORKS',
+            command: 'MOVE',
+            targetX: dest.x,
+            targetZ: dest.z,
+            facing: safeAtan2(dest.x - jin.centerX, dest.z - jin.centerZ, jin.facing),
+            preferMelee: false,
+            targetSquadId: null,
+            targetFortId: null,
+            orbitSpeedMul: 0.42,
+          };
+        }
+      }
+      this.switchMode(mem, 'HOLD_WORKS');
+      if (home.fortId) {
+        return {
+          squadId: jin.id,
+          mode: 'HOLD_WORKS',
+          command: 'GARRISON',
+          targetX: home.x,
+          targetZ: home.z,
+          facing: safeAtan2(faceX - jin.centerX, faceZ - jin.centerZ, -Math.PI / 2),
+          preferMelee: false,
+          targetSquadId: threat?.id ?? null,
+          targetFortId: home.fortId,
+          orbitSpeedMul: 1,
+        };
+      }
+    }
+
+    // 4. 渡口重步（刀/巴牙喇）：守正式门内侧（约 2.8m）与鹿角缺口，绝不登墙
+    if (threat) {
+      this.switchMode(mem, 'HOLD_WORKS');
+      const close = hypot(threat.centerX - jin.centerX, threat.centerZ - jin.centerZ) <= 22;
+      return {
+        squadId: jin.id,
+        mode: 'HOLD_WORKS',
+        command: close ? 'ATTACK' : 'MOVE',
+        targetX: Math.max(WEST_HUN_CLAMP_X, close ? threat.centerX : hold.x),
+        targetZ: close ? threat.centerZ : hold.z,
+        facing: safeAtan2(faceX - jin.centerX, faceZ - jin.centerZ, jin.facing),
+        preferMelee: true,
+        targetSquadId: threat.id,
+        targetFortId: null,
+        orbitSpeedMul: 1,
+      };
+    }
+
+    const route = mem.patrolWaypoints;
+    if (route && route.length > 0) {
+      this.switchMode(mem, 'PATROL_WORKS');
+      let idx = ((mem.patrolIndex % route.length) + route.length) % route.length;
+      let dest = nudgeToSafeTerrain(route[idx].x, route[idx].z, 0.9, false);
+      if (hypot(dest.x - jin.centerX, dest.z - jin.centerZ) <= 5.2) {
+        const nextIdx = (idx + 1) % route.length;
+        if (nextIdx === 0) mem.patrolLaps += 1;
+        mem.patrolIndex = nextIdx;
+        idx = nextIdx;
+        dest = nudgeToSafeTerrain(route[idx].x, route[idx].z, 0.9, false);
+      }
+      return {
+        squadId: jin.id,
+        mode: 'PATROL_WORKS',
+        command: 'MOVE',
+        targetX: dest.x,
+        targetZ: dest.z,
+        facing: safeAtan2(dest.x - jin.centerX, dest.z - jin.centerZ, jin.facing),
+        preferMelee: false,
+        targetSquadId: null,
+        targetFortId: null,
+        orbitSpeedMul: 0.42,
+      };
+    }
+
+    this.switchMode(mem, 'HOLD_WORKS');
+    // 渡口近战守军默认卡在正西正式门内侧约 2.8m 处守门（不登墙）
+    const gateHold =
+      home.id === 'cp_suzi_ford'
+        ? nudgeToSafeTerrain(-119.35, 18.0, 0.5, false)
+        : hold;
+    const drifted = hypot(jin.centerX - gateHold.x, jin.centerZ - gateHold.z) > 6;
+    return {
+      squadId: jin.id,
+      mode: 'HOLD_WORKS',
+      command: drifted ? 'MOVE' : 'HOLD_FORMATION',
+      targetX: gateHold.x,
+      targetZ: gateHold.z,
+      facing: -Math.PI / 2,
+      preferMelee: true,
+      targetSquadId: null,
+      targetFortId: null,
+      orbitSpeedMul: 1,
+    };
   }
 
   private planHeavyMeleeAssault(
@@ -732,7 +1006,8 @@ export class LaterJinAIController {
         (m.command === 'HOLD_FORMATION' || m.command === 'STOP') &&
         d < AI_FLANK_TUNING.SCREEN_AVOID_RADIUS_M;
       const isCavChargeThreat =
-        m.unitType === 'ming_cavalry' && d < AI_FLANK_TUNING.SCREEN_AVOID_RADIUS_M - 2.0;
+        (m.unitType === 'ming_cavalry' || m.unitType === 'ming_liaodong_cavalry') &&
+        d < AI_FLANK_TUNING.SCREEN_AVOID_RADIUS_M - 2.0;
       if ((isBracedSpearThreat || isCavChargeThreat) && d < bestDist) {
         bestDist = d;
         best = m;
@@ -755,7 +1030,8 @@ export class LaterJinAIController {
       if (
         m.unitType === 'ming_spearman' ||
         m.unitType === 'ming_shield_guard' ||
-        m.unitType === 'ming_cavalry'
+        m.unitType === 'ming_cavalry' ||
+        m.unitType === 'ming_liaodong_cavalry'
       ) {
         if (hypot(m.centerX - target.centerX, m.centerZ - target.centerZ) < 16.0) {
           return false;

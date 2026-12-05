@@ -6,5 +6,5 @@
 
 | 本地路径 | 资源说明 | 原作者 / 生成来源 | 来源链接 | 许可 / 合规口径 | 入库日期 |
 | --- | --- | --- | --- | --- | --- |
-| `public/hdri/*.hdr`（预留槽位） | 初春阴天雪野环境光照图 | 待用户下载填入 | 待填 | CC0 | 待定 |
+| `public/hdri/kloofendal_overcast_puresky_1k.hdr` | 1K 阴云天空 Radiance HDR 环境光照图（官方主线第一关 `sarhu` IBL 与天空盒） | Poly Haven（`kloofendal_overcast_puresky`） | https://polyhaven.com/a/kloofendal_overcast_puresky | CC0 1.0 | 2026-12-05 |
 | `public/audio/*.mp3`（预留热加载槽位） | 1619 萨尔浒战阵低沉配乐（Vanguard / Night Siege 双轨） | Gemini 网页端音乐工具生成，详录于 [SOURCE_AND_PROMPTS.md](./audio/SOURCE_AND_PROMPTS.md) | 见 `SOURCE_AND_PROMPTS.md` | 待审 / Demo 试听（商业发行须单列 AI 披露与清权核查） | 待用户手动转存 |

@@ -33,6 +33,8 @@ import {
   type VoicePlayRequest,
 } from '../src/audio/voiceDirector';
 import { SyncSimulationClient } from '../src/engine/simClient';
+import { expandCompanySelectionIds, isSquadSelectableForCommand } from '../src/shared/squadSelection';
+import { level1VanguardCompanyId, level1VanguardSubunitId } from '../src/shared/level1Campaign';
 import { LaterJinAIController, type AiSquadView } from '../src/sim/aiController';
 import {
   computeLineFormationTargets,
@@ -51,6 +53,7 @@ import {
   isCavalryUnit,
   isDeepWater,
   isMingUnit,
+  sampleTerrainHeight,
   setActiveScenario,
   type Faction,
   type SoldierSnapshot,
@@ -172,30 +175,96 @@ test('SoldierRenderBuffer preserves all bit-packed combinations, floats, and cap
   assert.equal(buf.squadIndices[129], 1);
 });
 
-test('Training overview frames all ten formations inside the field and clear of the western dais', () => {
+test('Training default low-angle camera frames foreground dais, midground squads, and eastern horizon within 25-35 deg pitch', () => {
   const client = new SyncSimulationClient(1, 'training', 0.05);
   client.loadTrainingDrill('basics');
   const state = client.getFullState();
   const ming = state.soldiers.filter(s => s.faction === 'ming');
   assert.equal(new Set(ming.map(s => s.squadId)).size, 10);
   assert.equal(ming.length, 1000);
-  const { playableHalfX, playableHalfZ, mingBaseCenter } = TRAINING_WORLD;
+  const { playableHalfX, playableHalfZ, mingBaseCenter, enemyCampCenter } = TRAINING_WORLD;
   // The western shed reaches 6.4m behind the platform centre, the steps 6.2m in front.
   assert.ok(mingBaseCenter.x - 6.4 > -playableHalfX);
   for (const s of ming) {
     assert.ok(s.x > mingBaseCenter.x + 6.2 + 2, `${s.squadId} overlaps the dais`);
     assert.ok(Math.abs(s.x) < playableHalfX - 2 && Math.abs(s.z) < playableHalfZ - 2);
   }
+
+  const trainingCfg = getScenarioConfig('training');
+  const pitchDeg = (trainingCfg.defaultCamera.pitch * 180) / Math.PI;
+  assert.ok(
+    pitchDeg >= 25 && pitchDeg <= 35,
+    `training defaultCamera.pitch (${pitchDeg.toFixed(1)} deg) must be in 25-35 deg`,
+  );
+  assert.ok(trainingCfg.cameraLimits.maxDist >= 180);
+
+  const coreSquadIds = new Set([
+    'train-wagon',
+    'train-shield',
+    'train-spear',
+    'train-spear-2',
+    'train-fire',
+    'train-fire-2',
+  ]);
+  const coreSoldiers = ming.filter(s => coreSquadIds.has(s.squadId));
+
   for (const aspect of [16 / 9, 16 / 10, 4 / 3]) {
     const camera = new PerspectiveCamera(44, aspect, 0.6, 1450);
-    new RtsCameraController({ camera, sunLight: new DirectionalLight(), sunDir: new Vector3(1, 1, 0),
-      onDirty() {}, onPostResize() {} }).resetToScenario(getScenarioConfig('training'));
+    new RtsCameraController({
+      camera,
+      sunLight: new DirectionalLight(),
+      sunDir: new Vector3(1, 1, 0),
+      onDirty() {},
+      onPostResize() {},
+    }).resetToScenario(trainingCfg);
     camera.updateMatrixWorld();
-    for (const s of ming) {
+
+    // 前景：西侧点将台与炮械整备区
+    const daisNdc = new Vector3(
+      mingBaseCenter.x,
+      sampleTerrainHeight(mingBaseCenter.x, mingBaseCenter.z) + 2,
+      mingBaseCenter.z,
+    ).project(camera);
+    assert.ok(
+      Math.abs(daisNdc.x) < 0.95 && Math.abs(daisNdc.y) < 0.95 && daisNdc.z < 1,
+      `western dais outside default view at aspect ${aspect}`,
+    );
+
+    const ordNdc = new Vector3(
+      mingBaseCenter.x - 3,
+      sampleTerrainHeight(mingBaseCenter.x - 3, mingBaseCenter.z - 16) + 1.5,
+      mingBaseCenter.z - 16,
+    ).project(camera);
+    assert.ok(
+      Math.abs(ordNdc.x) < 0.95 && Math.abs(ordNdc.y) < 0.95 && ordNdc.z < 1,
+      `artillery prep shed outside default view at aspect ${aspect}`,
+    );
+
+    // 中景：核心阵列（车炮、牌枪、鸟铳）
+    for (const s of coreSoldiers) {
       const ndc = new Vector3(s.x, s.y + 2, s.z).project(camera);
-      assert.ok(Math.abs(ndc.x) < 0.95 && Math.abs(ndc.y) < 0.95 && Math.abs(ndc.z) < 1,
-        `${s.squadId} outside default view at aspect ${aspect}`);
+      assert.ok(
+        Math.abs(ndc.x) < 0.95 && Math.abs(ndc.y) < 0.95 && ndc.z < 1,
+        `core soldier ${s.squadId} outside default view at aspect ${aspect}`,
+      );
     }
+
+    // 远景：东侧会操界旗与山麓林缘
+    const musterNdc = new Vector3(
+      enemyCampCenter.x,
+      sampleTerrainHeight(enemyCampCenter.x, enemyCampCenter.z) + 2,
+      enemyCampCenter.z,
+    ).project(camera);
+    assert.ok(
+      Math.abs(musterNdc.x) < 0.95 && Math.abs(musterNdc.y) < 0.95 && musterNdc.z < 1,
+      `eastern muster line outside default view at aspect ${aspect}`,
+    );
+
+    const rimForestNdc = new Vector3(120, sampleTerrainHeight(120, 0) + 4, 0).project(camera);
+    assert.ok(
+      Math.abs(rimForestNdc.x) < 0.95 && Math.abs(rimForestNdc.y) < 0.98 && rimForestNdc.z < 1,
+      `eastern pine forest rim outside default view at aspect ${aspect}`,
+    );
   }
 });
 
@@ -562,14 +631,17 @@ test('Anti-jamming crossing squads, dynamic grand7000 spacing, large-squad findS
 });
 
 test('Doctrine Test 1: ming_archer (index 7) renderBuffer round-trip and 5-layer mixed formation without deadlock or deep water', () => {
-  // 1. 协议位宽与 index 7/8 严格校验：unitTypeIdx (0..8) 写入 Uint32Array 无越界、不破坏 0..7 既有组合
-  assert.equal(UNIT_TYPE_LIST.length, 9);
+  // 1. 协议位宽与 index 7/8/9 严格校验：unitTypeIdx (0..9) 写入 Uint32Array 无越界、不破坏 0..7 既有组合
+  assert.equal(UNIT_TYPE_LIST.length, 10);
   assert.equal(UNIT_TYPE_LIST[7], 'ming_archer');
   assert.equal(UNIT_TYPE_TO_INDEX.ming_archer, 7);
   assert.equal(UNIT_TYPE_LIST[8], 'ming_wagon_artillery');
   assert.equal(UNIT_TYPE_TO_INDEX.ming_wagon_artillery, 8);
+  assert.equal(UNIT_TYPE_LIST[9], 'ming_liaodong_cavalry');
+  assert.equal(UNIT_TYPE_TO_INDEX.ming_liaodong_cavalry, 9);
   assert.equal(isMingUnit('ming_archer'), true);
   assert.equal(isMingUnit('ming_wagon_artillery'), true);
+  assert.equal(isMingUnit('ming_liaodong_cavalry'), true);
   assert.equal(isArtilleryUnit('ming_wagon_artillery'), true);
 
   for (let a = 0; a < ANIM_STATE_LIST.length; a++) {
@@ -1055,3 +1127,49 @@ test('Wagon Artillery index 8 Uint32Array round-trip and 6-layer mixed formation
     }
   }
 });
+
+test('Worker-style company expand and SyncSimulationClient select the same company IDs', () => {
+  const sim = new BattleSimulation(undefined, 0.5, 'sarhu');
+  const sync = new SyncSimulationClient(0.5, 'sarhu');
+  const companyId = level1VanguardCompanyId(2);
+  const shieldId = level1VanguardSubunitId(2, 'shield');
+  const expected = [
+    level1VanguardSubunitId(2, 'shield'),
+    level1VanguardSubunitId(2, 'spear'),
+    level1VanguardSubunitId(2, 'matchlock'),
+  ];
+
+  const snapshot = sim.getState().squads;
+  const expanded = expandCompanySelectionIds(snapshot, [shieldId]);
+  assert.deepEqual([...expanded].sort(), [...expected].sort());
+  const byCompany = expandCompanySelectionIds(snapshot, [companyId]);
+  assert.deepEqual([...byCompany].sort(), [...expected].sort());
+
+  // Worker optimistic path uses the same helper and isDrillSelectable filter.
+  const optimistic = snapshot.map((sq) => ({
+    ...sq,
+    selected: isSquadSelectableForCommand(sq) && expanded.includes(sq.id),
+  }));
+  const optimisticIds = optimistic.filter((sq) => sq.selected).map((sq) => sq.id).sort();
+  assert.deepEqual(optimisticIds, [...expected].sort());
+
+  sim.selectSquads([shieldId], false);
+  const simIds = sim.getState().squads.filter((sq) => sq.selected).map((sq) => sq.id).sort();
+  assert.deepEqual(simIds, [...expected].sort());
+
+  sync.selectSquads([shieldId], false);
+  const syncIds = sync.getMetaState().squads.filter((sq) => sq.selected).map((sq) => sq.id).sort();
+  assert.deepEqual(syncIds, simIds);
+
+  const shield = snapshot.find((sq) => sq.id === shieldId)!;
+  const hitSync = sync.selectSquadAt(shield.centerX, shield.centerZ, false);
+  const hitSim = sim.selectSquadAt(shield.centerX, shield.centerZ, false);
+  assert.equal(hitSync, companyId);
+  assert.equal(hitSim, companyId);
+  assert.equal(hitSync, hitSim);
+
+  const afterClick = sync.getMetaState().squads.filter((sq) => sq.selected).map((sq) => sq.id).sort();
+  assert.deepEqual(afterClick, [...expected].sort());
+  sync.dispose();
+});
+
