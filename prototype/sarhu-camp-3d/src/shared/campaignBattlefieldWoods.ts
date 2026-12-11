@@ -32,6 +32,8 @@ export function isCampaignMarchClearing(x: number, z: number): boolean {
   for (const camp of CAMPAIGN_CAMP_DRESSING) {
     const polyDist = signedDistanceToPolylineXZ(camp.polylineVerts, x, z);
     if (polyDist < 3) return true;
+    // Keep circular yard clear of trees/rocks (polyline alone can leave corner gaps)
+    if (Math.hypot(x - camp.cx, z - camp.cz) < camp.palisadeRadius) return true;
     if (polyDist < 22 && isCampGateLane(camp, x, z, 0.14)) return true;
     if (polyDist < 24 && isInsideCampBypassCorridor(camp, x, z, 3.0)) return true;
   }

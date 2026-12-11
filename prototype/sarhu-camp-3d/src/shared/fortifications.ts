@@ -93,7 +93,7 @@ export interface RampartSlot {
   facing: number;
   fortId: string;
   coverCos: number;
-  /** 是否为箭台台面槽（4.8m，触发 TOWER_RANGE_MUL = 1.38） */
+  /** 是否为箭台台面槽（6.50m，触发 TOWER_RANGE_MUL = 1.38） */
   isTower?: boolean;
 }
 
@@ -113,7 +113,7 @@ export interface WallSegment {
 export interface TowerSlot {
   x: number;
   z: number;
-  /** 箭台台面高（4.8m，总高帽 ≤5.5m） */
+  /** 箭台台面高（6.50m，总高帽 ≤7.50m） */
   yOffset: number;
   maxHeight: number;
   facing: number;
@@ -153,9 +153,9 @@ export interface FortificationDef {
   gateEdgeIndex?: number;
   /** 非寨门天然豁口边下标（如东坡南侧迂回道） */
   openBypassEdgeIndices?: readonly number[];
-  /** 箭台占位（台面 4.8m、总高帽 ≤5.5m、默认驻 20 / 上限 24） */
+  /** 箭台占位（台面 6.50m、总高帽 ≤7.50m、默认驻 20 / 上限 24） */
   towerSlots?: TowerSlot[];
-  /** 主墙内侧登墙坡道元数据（倾角 18°、宽 3.6m、水平投影 ≈5.54m） */
+  /** 主墙内侧登墙坡道元数据（倾角 18°、宽 3.6m、水平投影 ≈9.23m） */
   rampLanes?: RampLaneDef[];
   description: string;
 }
@@ -368,7 +368,7 @@ function buildSuziPalisadeCamp(): FortificationDef {
   pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_SUZI_CAMP, 1, verts, 7, 0.72, center);
   pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_SUZI_CAMP, 1, verts, 10, 0.5, center);
 
-  // 北侧 1 座箭台（+Z 南：北缘取低 z 边；台面 4.8m、总高帽 ≤5.5m、默认驻 20 人）
+  // 北侧 1 座箭台（+Z 南：北缘取低 z 边；台面 6.50m、总高帽 ≤7.50m、默认驻 20 人）
   const towerSlots: TowerSlot[] = [
     makePolylineTowerSlot(LEVEL1_FORT_SUZI_CAMP, verts, 2, 0.5, center),
   ];
@@ -392,7 +392,7 @@ function buildSuziPalisadeCamp(): FortificationDef {
     rampartSlots: slots,
     towerSlots,
     rampLanes,
-    description: '苏子河东岸 13 折点木栅野战营垒（1.8m台基/3.0m墙顶/2.5m马道/北侧1箭台），唯一 24m 正式寨门开在 V12→V0（gateHeadingDeg=270），东侧缺口已封闭。',
+    description: '苏子河东岸 13 折点木栅野战营垒（3.00m台基/5.20m墙顶/2.40m马道/北侧1箭台），唯一 24m 正式寨门开在 V12→V0（gateHeadingDeg=270），东侧缺口已封闭。',
   };
 }
 
@@ -425,9 +425,10 @@ function buildEastPassEarthwork(): FortificationDef {
   // 两段主墙连续段各自配置 ≥2 条 3.6m / 18° 内侧登墙坡
   pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 0, verts, 1, 0.45, center);
   pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 0, verts, 1, 0.8, center);
-  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 5, 0.5, center);
-  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 6, 0.5, center);
-  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 8, 0.5, center);
+  // Gate1：坡跑 ≈9.23m 后，原边 5/6 坡脚过近占领圈、边 8 落在南 bypass；arc1 改挂边 2/3/4
+  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 2, 0.5, center);
+  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 3, 0.5, center);
+  pushPolylineEdgeRamp(rampPoints, rampLanes, slots, LEVEL1_FORT_EAST_PASS, 1, verts, 4, 0.5, center);
 
   // 东坡 2 座箭台：夹峙正西正式门（gateEdge 13）两侧；南侧迂回道留空
   const towerSlots: TowerSlot[] = [
@@ -454,7 +455,7 @@ function buildEastPassEarthwork(): FortificationDef {
     rampartSlots: slots,
     towerSlots,
     rampLanes,
-    description: '东坡 10 折点土垒野战要隘（1.8m台基/3.0m墙顶/2.5m马道/双箭台），唯一 24m 正式寨门开在 V12→V0（gateHeadingDeg=270），南侧留空天然缓坡迂回道（非寨门）。',
+    description: '东坡 10 折点土垒野战要隘（3.00m台基/5.20m墙顶/2.40m马道/双箭台），唯一 24m 正式寨门开在 V12→V0（gateHeadingDeg=270），南侧留空天然缓坡迂回道（非寨门）。',
   };
 }
 
@@ -583,7 +584,7 @@ export function getFortificationWallElevation(
 
     const slotRadius = fortId ? 2.8 : 1.95;
 
-    // 0. 箭台台面占位优先承托（4.8m 台面）
+    // 0. 箭台台面占位优先承托（6.50m 台面）
     if (fort.towerSlots && fort.towerSlots.length > 0) {
       let bestTowerDistSq = Infinity;
       let bestTowerY = 0;
@@ -602,7 +603,7 @@ export function getFortificationWallElevation(
       }
     }
 
-    // 1. 优先匹配距离最近的城墙战位（马道栈桥/台基平台 1.8m）
+    // 1. 优先匹配距离最近的城墙战位（马道栈桥/台基平台 3.00m）
     let bestSlotDistSq = Infinity;
     let bestSlotY = 0;
     for (let k = 0; k < fort.rampartSlots.length; k++) {
@@ -757,7 +758,7 @@ export function resolveWallCollision(
 }
 
 function makeTowerDeckSlot(tw: TowerSlot, localIdx: number): RampartSlot {
-  // 在 4.8m 箭台台面上按 5 列紧凑错排（最大半径 ≤ 2.1m），避免多兵重叠
+  // 在 6.50m 箭台台面上按 5 列紧凑错排（最大半径 ≤ 2.1m），避免多兵重叠
   const cols = 5;
   const col = localIdx % cols;
   const row = Math.floor(localIdx / cols);
@@ -779,7 +780,7 @@ function makeTowerDeckSlot(tw: TowerSlot, localIdx: number): RampartSlot {
 }
 
 function buildDoubleRankRampartPool(fort: FortificationDef): RampartSlot[] {
-  // 夯土马道净宽 2.5m：沿非门墙段生成双排交错战位（前排贴女墙、后排错开偏航内退 0.9m），
+  // 夯土马道净宽 2.40m：沿非门墙段生成双排交错战位（前排贴女墙、后排错开偏航内退 0.9m），
   // 保证 80~132 人远程守军均可完整铺开在马道与箭台上而不悬空
   const front: RampartSlot[] = [];
   const back: RampartSlot[] = [];
@@ -857,8 +858,8 @@ function buildDoubleRankRampartPool(fort: FortificationDef): RampartSlot[] {
 
 /**
  * 为远程守军编队分配无重叠、无 NaN 的箭台 + 夯土马道 + 墙后预备队战位：
- *  1) 优先填满 fort.towerSlots（单座默认先填 cap=20，两座轮询均衡填充，yOffset=4.8m，isTower=true）；
- *  2) 余部铺满 2.5m 夯土马道双排交错槽（yOffset=1.8m，isTower=false）；
+ *  1) 优先填满 fort.towerSlots（单座默认先填 cap=20，两座轮询均衡填充，yOffset=6.50m，isTower=true）；
+ *  2) 余部铺满 2.40m 夯土马道双排交错槽（yOffset=3.00m，isTower=false）；
  *  3) 若仍有溢出，再将各箭台补满至上限 maxCap=24；
  *  4) 超过全部箭台与马道容量者，在城墙内侧脚下（yOffset=0）排成错位预备队，绝不悬空。
  */
@@ -892,7 +893,7 @@ export function computeRampartAssignments(
     }
   }
 
-  // 2. 余部铺开至 2.5m 夯土马道双排交错槽
+  // 2. 余部铺开至 2.40m 夯土马道双排交错槽
   const rampartPool = buildDoubleRankRampartPool(fort);
   if (out.length < n && rampartPool.length > 0) {
     const need = n - out.length;

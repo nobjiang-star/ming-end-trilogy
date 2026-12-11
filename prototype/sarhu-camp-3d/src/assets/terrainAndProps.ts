@@ -42,6 +42,11 @@ import { getAssetTextures, type AssetTextureSet } from './textures';
 import { injectValleyHeightFogShader, type SkyAtmosphereOverrides } from './atmosphereAndPost';
 
 import { createCampaignLandmarks, type CampaignPointVisualState } from './campaignLandmarks';
+import {
+  buildCampaignEnvP1,
+  getEnvP1DryFieldCenters,
+  type CampaignEnvP1Handle,
+} from './campaignEnvP1';
 import { LEVEL1_CAPTURE_POINTS } from '../shared/level1Campaign';
 import {
   campaignWoodsHash,
@@ -165,18 +170,31 @@ function writeSarhuVertexColor(
 
   if (inForest) tmp.lerp(pal.colForestHumus, 0.42);
 
-  // 军行车辙土径（抚顺关来路、撤离轴、先锋进军轴中心线）
+  // 军行车辙土径（抚顺关来路、撤离轴）：双辙泥径读感加强（仍 colRoadRut #66513c，禁沥青灰黑）
   const roadDist = Math.min(
     distToPath(x, z, WORLD.fushunNorthRoad),
     distToPath(x, z, WORLD.fushunSouthRoad),
     distToPath(x, z, WORLD.withdrawalWaypoints),
   );
-  if (roadDist < 8.5 && riverDist > 2.5) {
-    const rutWave = Math.sin(roadDist * 2.2) * 0.5 + 0.5;
-    const roadFade = 1 - roadDist / 8.5;
-    tmp.lerp(pal.colCampEarth, roadFade * 0.48);
-    if (roadDist < 4.5) {
-      tmp.lerp(pal.colRoadRut, (1 - roadDist / 4.5) * (0.28 + rutWave * 0.24));
+  if (roadDist < 9.0 && riverDist > 2.5) {
+    const rutWave = Math.sin(roadDist * 2.2) * 0.5 + 0.5; // 双辙峰
+    const roadFade = 1 - roadDist / 9.0;
+    tmp.lerp(pal.colCampEarth, roadFade * 0.52);
+    if (roadDist < 5.2) {
+      tmp.lerp(pal.colRoadRut, (1 - roadDist / 5.2) * (0.36 + rutWave * 0.4));
+    }
+  }
+
+  // P1 旱地/垄斑：屯落·渡口·料场周边枯黄越冬地（禁碧绿）
+  if (riverDist > 3.0) {
+    for (const c of getEnvP1DryFieldCenters()) {
+      const dField = Math.hypot(x - c.x, z - c.z);
+      if (dField >= c.radius) continue;
+      const fade = 1 - dField / c.radius;
+      const ridge =
+        Math.sin(x * 0.55 + z * 0.38) * Math.cos(x * 0.27 - z * 0.21) * 0.5 + 0.5;
+      tmp.lerp(pal.colOchre, fade * (0.2 + ridge * 0.2));
+      tmp.lerp(pal.colDryGrass, fade * (0.16 + (1 - ridge) * 0.18));
     }
   }
 
@@ -350,6 +368,10 @@ function writeSarhuTerrainSplat(
   if (inFord || riverDist < 12.0) {
     const nearWater = clamp01(1 - Math.max(0, riverDist) / 12.0);
     wMud = Math.max(wMud, 0.48 + nearWater * 0.52);
+    if (inFord) {
+      // Ford wet-edge: keep mud dominant so pebble bars read against damp soil, not dry grass
+      wMud = Math.max(wMud, 0.78);
+    }
   }
   if (baihuaDist < 12.0 && riverDist > 4.0) {
     wMud = Math.max(wMud, 0.35 + (1 - baihuaDist / 12.0) * 0.5);
@@ -357,14 +379,45 @@ function writeSarhuTerrainSplat(
   if (creekDist < 12.0 && riverDist > 6.0) {
     wMud = Math.max(wMud, 0.32 + (1 - creekDist / 12.0) * 0.42);
   }
-  if (roadDist < 6.5 && riverDist > 2.5) {
-    wMud = Math.max(wMud, 0.42 + (1 - roadDist / 6.5) * 0.36);
+  // P1 双辙泥径：sin(roadDist*2.2) 峰处抬 mud_wet，压枯草，禁第五层/沥青
+  if (roadDist < 7.5 && riverDist > 2.5) {
+    const rutWave = Math.sin(roadDist * 2.2) * 0.5 + 0.5;
+    const rutBoost = (1 - roadDist / 7.5) * (0.28 + rutWave * 0.5);
+    wMud = Math.max(wMud, 0.46 + rutBoost);
   }
 
   // 2. 坡地 / 主坪枯草抬升
   let wGrass = riverDist >= 4.0 ? 0.52 + clamp01(patch) * 0.36 : 0.06;
   if (riverDist < 12.0) {
     wGrass *= clamp01((riverDist - 2.0) / 10.0);
+  }
+  if (inFord) {
+    wGrass *= 0.35;
+  }
+  // 车辙内枯草让位湿泥（双辙可读）
+  if (roadDist < 7.5 && riverDist > 2.5) {
+    const rutWave = Math.sin(roadDist * 2.2) * 0.5 + 0.5;
+    const rutBoost = (1 - roadDist / 7.5) * (0.28 + rutWave * 0.5);
+    wGrass *= 1 - Math.min(0.72, rutBoost * 0.85);
+  }
+  // P1 旱地垄斑：屯落/渡口/料场周边抬 frozen_grass
+  if (riverDist > 3.5 && !inFord) {
+    let dryBoost = 0;
+    for (const c of getEnvP1DryFieldCenters()) {
+      const dField = Math.hypot(x - c.x, z - c.z);
+      if (dField >= c.radius) continue;
+      const fade = 1 - dField / c.radius;
+      const ridge =
+        Math.sin(x * 0.55 + z * 0.38) * Math.cos(x * 0.27 - z * 0.21) * 0.5 + 0.5;
+      dryBoost = Math.max(dryBoost, fade * (0.22 + ridge * 0.2));
+    }
+    if (dryBoost > 0) {
+      wGrass = Math.max(wGrass, 0.55 + dryBoost);
+      // 旱地略压泥，但不吃车辙泥径
+      if (roadDist >= 7.5) {
+        wMud *= 1 - dryBoost * 0.35;
+      }
+    }
   }
 
   // 3. 凹洼 / 背阴残雪薄斑，权重硬上限 0.45，禁止整坡盖白
@@ -393,6 +446,16 @@ function writeSarhuTerrainSplat(
   outSplats[idx4 + 1] = wGrass / sum;
   outSplats[idx4 + 2] = Math.min(0.45, wSnow / sum);
   outSplats[idx4 + 3] = wRock / sum;
+}
+
+/** 单测/调试：采样 P0 四层 splat（键序 mud_wet|frozen_grass|spring_snow|gneiss_rock） */
+export function sampleSarhuTerrainSplatWeights(
+  x: number,
+  z: number,
+): { mud: number; grass: number; snow: number; rock: number } {
+  const buf = new Float32Array(4);
+  writeSarhuTerrainSplat(x, z, buf, 0);
+  return { mud: buf[0], grass: buf[1], snow: buf[2], rock: buf[3] };
 }
 
 /**
@@ -558,7 +621,7 @@ function createPbrTerrainMaterial(
   const valleyFogEnabled = { value: enableValleyFog ? 1.0 : 0.0 };
 
   mat.customProgramCacheKey = () =>
-    enableValleyFog ? 'sarhu_terrain_pbr4_vfog_v2' : 'training_terrain_pbr4_v2';
+    enableValleyFog ? 'sarhu_terrain_pbr4_vfog_v3' : 'training_terrain_pbr4_v3';
   mat.onBeforeCompile = (shader) => {
     injectValleyHeightFogShader(shader, valleyFogEnabled);
     shader.uniforms.uTerrainTileScale = { value: tileScale };
@@ -637,8 +700,8 @@ float pbrSum = max( 1e-4, pbrW.x + pbrW.y + pbrW.z + pbrW.w );
 pbrW /= pbrSum;
 
 vec3 mudAlb = texture2D( uMudAlbedo, pbrUv ).rgb;
-vec3 grassAlb = texture2D( uGrassAlbedo, pbrUv ).rgb * vec3( 1.08, 0.82, 0.55 );
-vec3 snowAlb = texture2D( uSnowAlbedo, pbrUv ).rgb;
+vec3 grassAlb = texture2D( uGrassAlbedo, pbrUv ).rgb * vec3( 1.12, 0.78, 0.48 );
+vec3 snowAlb = texture2D( uSnowAlbedo, pbrUv ).rgb * vec3( 0.86, 0.89, 0.92 ); // dirty spring melt, not pure white
 
 vec3 rockAlb = vec3( 0.0 );
 vec3 rockOrm = vec3( 1.0, 0.85, 0.0 );
@@ -659,6 +722,8 @@ vec3 snowOrm = texture2D( uSnowOrm, pbrUv ).rgb;
 vec3 pbrAlbedo = mudAlb * pbrW.x + grassAlb * pbrW.y + snowAlb * pbrW.z + rockAlb * pbrW.w;
 float pbrAo = clamp( mudOrm.r * pbrW.x + grassOrm.r * pbrW.y + snowOrm.r * pbrW.z + rockOrm.r * pbrW.w, 0.25, 1.0 );
 float pbrRough = clamp( mudOrm.g * pbrW.x + grassOrm.g * pbrW.y + snowOrm.g * pbrW.z + rockOrm.g * pbrW.w, 0.28, 0.96 );
+// Wet-edge: high mud splat reads damper / less chalky near riverbanks
+pbrRough = mix( pbrRough, min( pbrRough, 0.40 ), clamp( pbrW.x * 1.2, 0.0, 1.0 ) * 0.58 );
 
 // Canvas 程序底不再承担主视觉；顶点色仅作轻度宏观路迹/林下微调
 diffuseColor.rgb = pbrAlbedo * mix( vec3( 1.0 ), vColor.rgb, 0.20 ) * mix( 0.62, 1.0, pbrAo );`,
@@ -737,7 +802,7 @@ function createWavingFlagMesh(
   return flagMesh;
 }
 
-/** 2. 浑河—苏子河半封冻冰河水面 + 120 块顺流漂移浮冰 */
+/** 2. 浑河—苏子河早春窄水 ribbon + 薄岸冰渣（非封河浮冰奇观） */
 interface IceFloeEntry {
   branch: 'main' | 'west';
   coord: number; // main = z, west = x
@@ -788,7 +853,7 @@ function buildRiverRibbonGeometry(): THREE.BufferGeometry {
   const hunStrip = buildRiverRibbonStrip(96, (t) => {
     const x = THREE.MathUtils.lerp(-halfSpan, halfSpan, t);
     const cz = sampleHunRiverCenterZ(x);
-    const hw = sampleHunRiverHalfWidth(x) + 14.0;
+    const hw = sampleHunRiverHalfWidth(x) + 5.0; // P0: narrow ribbon, avoid reservoir-wide plastic band
     return { leftX: x, leftZ: cz + hw, rightX: x, rightZ: cz - hw };
   });
 
@@ -796,7 +861,7 @@ function buildRiverRibbonGeometry(): THREE.BufferGeometry {
   const suziStrip = buildRiverRibbonStrip(64, (t) => {
     const z = THREE.MathUtils.lerp(suziStartZ, halfSpan, t);
     const cx = sampleSuziRiverCenterX(z);
-    const hw = sampleSuziRiverHalfWidth(z) + 14.0;
+    const hw = sampleSuziRiverHalfWidth(z) + 5.0;
     return { leftX: cx - hw, leftZ: z, rightX: cx + hw, rightZ: z };
   });
 
@@ -833,13 +898,14 @@ function buildHunSuziRiverAndIceFloes(
   waterBump.needsUpdate = true;
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x64858a,
+    // Spec cold env #4A5D78 family — desaturated gray-blue, not tropical plastic cyan
+    color: 0x4a5d78,
     bumpMap: waterBump,
-    bumpScale: 0.14,
-    roughness: 0.44,
-    metalness: 0.08,
+    bumpScale: 0.18,
+    roughness: 0.52,
+    metalness: 0.04,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.72, // shallows: riverbed / cobbles readable through surface
   });
 
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -858,19 +924,20 @@ function buildHunSuziRiverAndIceFloes(
     metalness: 0.04,
   });
 
+  // P0: thin bank ice crust / slush only — no drifting ice-floe spectacle
   const floes: IceFloeEntry[] = [];
-  for (let i = 0; i < 36; i++) {
-    const isHun = i < 22;
+  for (let i = 0; i < 14; i++) {
+    const isHun = i < 9;
     const bankSide = rng() > 0.5 ? 1 : -1;
     floes.push({
       branch: isHun ? 'main' : 'west',
       coord: isHun ? -468 + rng() * 930 : -36 + rng() * 500,
-      lateralFrac: bankSide * (0.58 + rng() * 0.34),
-      speed: 0.8 + rng() * 1.4,
+      lateralFrac: bankSide * (0.78 + rng() * 0.18), // hug wet edge
+      speed: 0.15 + rng() * 0.35, // nearly static bank crust
       rotY: rng() * Math.PI * 2,
-      rotSpeed: (rng() - 0.5) * 0.22,
-      sx: 0.65 + rng() * 1.15,
-      sz: 0.55 + rng() * 1.0,
+      rotSpeed: (rng() - 0.5) * 0.04,
+      sx: 0.45 + rng() * 0.55,
+      sz: 0.35 + rng() * 0.5,
     });
   }
 
@@ -1734,8 +1801,9 @@ export function buildSarhuStage2Scenery(
     const slope = sampleTerrainSlope(x, z);
     if (slope > 0.54) return false;
     const y = sampleTerrainHeight(x, z);
-    const isPine = (y > 12.5 || slope > 0.24) ? rng() < 0.52 : rng() < 0.28;
-    if (isPine && pineMatrices.length >= 360) return false;
+    // AD P0: near/mid evergreen ≤30% — prefer bare oak; never add trees to fix density
+    const isPine = (y > 12.5 || slope > 0.24) ? rng() < 0.20 : rng() < 0.09;
+    if (isPine && pineMatrices.length >= 140) return false;
     if (!isPine && oakMatrices.length >= 760) return false;
     dummy.position.set(x, y - 0.18, z);
     dummy.rotation.set((rng() - 0.5) * 0.1, rng() * Math.PI * 2, (rng() - 0.5) * 0.1);
@@ -1746,7 +1814,7 @@ export function buildSarhuStage2Scenery(
     return true;
   };
 
-  for (let tries = 0; tries < 7200 && (oakMatrices.length < 520 || pineMatrices.length < 240); tries++) {
+  for (let tries = 0; tries < 7200 && (oakMatrices.length < 520 || pineMatrices.length < 90); tries++) {
     const x = (rng() - 0.5) * (WORLD.size - 32);
     const z = (rng() - 0.5) * (WORLD.size - 32);
     const inForest = isInForestZone(x, z);
@@ -1763,7 +1831,7 @@ export function buildSarhuStage2Scenery(
   // 主战场定向补种：渡口营/东坡外缘、涉渡接近地侧翼、河岸外缘、要隘后侧。
   const fordPt = LEVEL1_CAPTURE_POINTS[0];
   const passPt = LEVEL1_CAPTURE_POINTS[1];
-  for (let tries = 0; tries < 5200 && (oakMatrices.length < 760 || pineMatrices.length < 360); tries++) {
+  for (let tries = 0; tries < 5200 && (oakMatrices.length < 760 || pineMatrices.length < 140); tries++) {
     const pick = tries % 5;
     let x = 0;
     let z = 0;
@@ -1840,10 +1908,10 @@ export function buildSarhuStage2Scenery(
 
     const pineBoughGeo = createCrossedPineBoughGeometry();
     const pineBoughMat = new THREE.MeshStandardMaterial({
-      color: 0x7e967e,
+      color: 0x5f6e60, // muted cold evergreen; avoid saturated summer green
       map: textures.pineFoliage,
       alphaTest: 0.36,
-      roughness: 0.9,
+      roughness: 0.92,
       side: THREE.DoubleSide,
     });
     const pineBoughInst = new THREE.InstancedMesh(pineBoughGeo, pineBoughMat, pineMatrices.length);
@@ -2062,6 +2130,9 @@ export function buildBattlefieldEnvironment(
   const stage2Scenery = buildSarhuStage2Scenery(tex, rng);
   root.add(stage2Scenery);
 
+  // P1 环境挂组（占位可布局；glb 缺失静默保留占位；不进工事 batch / 不进 training）
+  const envP1: CampaignEnvP1Handle = buildCampaignEnvP1(root);
+
   const mountains = buildDistantMountainRing(WORLD.half);
   root.add(mountains);
 
@@ -2180,6 +2251,7 @@ export function buildBattlefieldEnvironment(
 
   const dispose = (): void => {
     landmarks.dispose();
+    envP1.dispose();
     river.waterBump.dispose();
     disposeGroupResources(scene, root);
   };

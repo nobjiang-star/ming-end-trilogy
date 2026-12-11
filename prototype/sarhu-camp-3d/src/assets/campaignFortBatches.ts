@@ -4,7 +4,7 @@
  * 合批 DC 1–11，landmarks+fort ≤14 DC。
  * 第五轮接入清单已生效（开发者确认）：从 final-v4 挂 14 槽；箭台 fort_watchtower 维持 public v3。
  * 仍拒绝：fort_banner_pole（旌旗走程序旗）、fort_earth_parapet（已退役）。
- * 门扇：每寨 6 扇 3.9×3.2×0.18；南侧迂回道不铺门扇/不标 isGate。
+ * 门扇：每寨 6 扇 3.9×3.50×0.32；南侧迂回道不铺门扇/不标 isGate。
  * 严禁 Box/Cylinder 冒充；不覆盖 final-v3/根目录；不改折线。
  */
 import * as THREE from 'three';
@@ -30,6 +30,11 @@ import {
 import { getFortificationsForScenario } from '../shared/fortifications';
 import { LEVEL1_FORT_EAST_PASS } from '../shared/level1Campaign';
 import { mergeLod1ObjectsToGeometry, type Lod1MaterialDescriptor } from './glbRegistry';
+import {
+  applyAtlasCellsToGeometries,
+  resolveFortBatchSide,
+  stitchColorMapsToAtlas,
+} from './fortRuntimeAtlas';
 import type { AssetTextureSet } from './textures';
 
 /** 9 组正式营寨道具 GLB 槽位（独立于 OFFICIAL_MODEL_SLOTS；fort_earth_parapet 已退役） */
@@ -310,7 +315,7 @@ export function computeCampaignFortLayout(): CampaignFortLayout {
       }
     }
 
-    // 2. 内侧登墙坡道（layout.ramps，~9 条，倾角 18°、宽 3.6m、高 1.8m、水平投影 ≈5.54m）
+    // 2. 内侧登墙坡道（layout.ramps，~9 条，倾角 18°、宽 3.6m、高 3.00m、水平投影 ≈9.23m）
     for (const lane of fort.rampLanes ?? []) {
       const mx = (lane.foot.x + lane.top.x) * 0.5;
       const mz = (lane.foot.z + lane.top.z) * 0.5;
@@ -347,15 +352,15 @@ export function computeCampaignFortLayout(): CampaignFortLayout {
     }
   }
 
-  // 4. 外围 8–18m 鹿角拒马带、24m 门道 2.0m 门扉、帐篷/粮草与火盆/焰平面（源自 CAMPAIGN_CAMP_DRESSING）
+  // 4. 外围 8–18m 鹿角拒马带、24m 门道 3.9×3.50×0.32m 门扉、帐篷/粮草与火盆/焰平面（源自 CAMPAIGN_CAMP_DRESSING）
   let fireIdx = 0;
   for (const camp of CAMPAIGN_CAMP_DRESSING) {
     const isEastPass = camp.fortId === LEVEL1_FORT_EAST_PASS;
     // 东坡南侧天然缓坡（南门廊道）额外扩大排除角，保证 120 轻骑迂回抄后畅通无阻
     const extraGateRad = isEastPass ? 0.22 : 0.08;
     const bandOffsets = [
-      FORT_ABATIS_BAND_MIN_M + 1.5, // +9.5m
-      FORT_ABATIS_BAND_MAX_M - 2.2, // +13.8m
+      FORT_ABATIS_BAND_MIN_M + 0.2, // +8.2m
+      FORT_ABATIS_BAND_MAX_M - 0.2, // +17.8m
     ];
 
     for (let ringIdx = 0; ringIdx < bandOffsets.length; ringIdx++) {
@@ -394,7 +399,7 @@ export function computeCampaignFortLayout(): CampaignFortLayout {
       }
     }
 
-    // 5. DC10 门框/门扇/踏阶：三开间×双扇=6 扇/寨 @3.9×3.2×0.18；东坡西门引道台阶；南侧迂回道不铺
+    // 5. DC10 门框/门扇/踏阶：三开间×双扇=6 扇/寨 @3.9×3.50×0.32；东坡西门引道台阶；南侧迂回道不铺
     {
       const frame = computePolylineEdgeFrame(
         camp.polylineVerts,
@@ -406,7 +411,7 @@ export function computeCampaignFortLayout(): CampaignFortLayout {
         y: sampleGroundY(frame.midX, frame.midZ),
         z: frame.midZ,
         yaw: frame.yaw,
-        scaleX: 1,
+        scaleX: 1, // gate_frame GLB 通面 26.62m 含檐，勿缩放 scaleX
         scaleY: 1,
         scaleZ: 1,
         fortId: camp.fortId,
@@ -905,12 +910,17 @@ function createMaterialFromDescriptor(desc: Lod1MaterialDescriptor): THREE.MeshS
   });
 }
 
-function createUnifiedStandardMaterial(info: ExtractedMaterialInfo): THREE.MeshStandardMaterial {
+function createUnifiedStandardMaterial(
+  info: ExtractedMaterialInfo,
+  options?: { forceFrontSide?: boolean },
+): THREE.MeshStandardMaterial {
+  // 默认保留源 side；仅 DC1/DC10 显式 forceFrontSide（初版待测）
+  const side = options?.forceFrontSide ? resolveFortBatchSide(info.side) : info.side;
   return new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: info.map ?? null,
     vertexColors: true,
-    side: info.side,
+    side,
     roughness: info.roughness,
     metalness: info.metalness,
   });
@@ -1237,7 +1247,7 @@ export function createCampaignFortBatches(
       return [];
     }
 
-    // DC1 材质统一：优先采用 fort_earth_footing / fort_rampart_walkway 的主材质（ramp_wood 保留在 GLB，不改源资产）
+    // DC1 材质：各槽颜色图集运行时拼合 + UV 重映射，避免单张 footing atlas 黑空白（不改源 GLB）
     const footingEntry = extracted.find((e) => e.slot === 'fort_earth_footing');
     const walkwayEntry = extracted.find((e) => e.slot === 'fort_rampart_walkway');
     const rampEntry = extracted.find((e) => e.slot === 'fort_ramp_3p6');
@@ -1248,11 +1258,23 @@ export function createCampaignFortBatches(
     const chosenMatInfo =
       matCandidates.find((e) => e.data.primaryMaterial.map !== null)?.data.primaryMaterial ??
       matCandidates[0].data.primaryMaterial;
-    const anyDoubleSide = extracted.some((e) => e.data.primaryMaterial.side === THREE.DoubleSide);
-    const unifiedMat = createUnifiedStandardMaterial({
-      ...chosenMatInfo,
-      side: anyDoubleSide ? THREE.DoubleSide : chosenMatInfo.side,
-    });
+    const slotMaps = extracted.map((e) => e.data.primaryMaterial.map);
+    const atlas = stitchColorMapsToAtlas(slotMaps, { label: 'DC1_earthwork' });
+    if (atlas) {
+      applyAtlasCellsToGeometries(
+        extracted.map((e) => e.data.geometry),
+        atlas,
+        slotMaps,
+      );
+    }
+    const unifiedMat = createUnifiedStandardMaterial(
+      {
+        ...chosenMatInfo,
+        map: atlas?.texture ?? chosenMatInfo.map,
+        side: THREE.FrontSide,
+      },
+      { forceFrontSide: true },
+    );
 
     const retainedTextures = new Set<THREE.Texture>();
     if (unifiedMat.map) {
@@ -1346,11 +1368,20 @@ export function createCampaignFortBatches(
     dcIndex: number,
     getMesh: () => THREE.BatchedMesh,
     setMesh: (m: THREE.BatchedMesh) => void,
-    opts?: { centerXZ?: boolean; centerXOnly?: boolean; groundMinY?: boolean },
+    opts?: {
+      centerXZ?: boolean;
+      centerXOnly?: boolean;
+      groundMinY?: boolean;
+      /** 多槽颜色图集拼合（DC10 门框+门叶）；同图则跳过 remap */
+      stitchColorAtlas?: boolean;
+      forceFrontSide?: boolean;
+    },
   ): Promise<CampaignFortGlbSlot[]> => {
     const centerXZ = opts?.centerXZ ?? false;
     const centerXOnly = opts?.centerXOnly ?? false;
     const groundMinY = opts?.groundMinY ?? false;
+    const stitchAtlas = opts?.stitchColorAtlas === true;
+    const forceFrontSide = opts?.forceFrontSide === true;
     const parsedResults = await Promise.all(
       slots.map(async (slot) => ({ slot, scene: await fetchAndParseGlb(slot) })),
     );
@@ -1383,11 +1414,32 @@ export function createCampaignFortBatches(
     const chosenMatInfo =
       matCandidates.find((e) => e.data.primaryMaterial.map !== null)?.data.primaryMaterial ??
       matCandidates[0].data.primaryMaterial;
+    const slotMaps = extracted.map((e) => e.data.primaryMaterial.map);
+    let atlasMap: THREE.Texture | null = chosenMatInfo.map;
+    if (stitchAtlas) {
+      const atlas = stitchColorMapsToAtlas(slotMaps, { label: batchName });
+      if (atlas) {
+        applyAtlasCellsToGeometries(
+          extracted.map((e) => e.data.geometry),
+          atlas,
+          slotMaps,
+        );
+        atlasMap = atlas.texture;
+      }
+    }
     const anyDoubleSide = extracted.some((e) => e.data.primaryMaterial.side === THREE.DoubleSide);
-    const unifiedMat = createUnifiedStandardMaterial({
-      ...chosenMatInfo,
-      side: anyDoubleSide ? THREE.DoubleSide : chosenMatInfo.side,
-    });
+    const unifiedMat = createUnifiedStandardMaterial(
+      {
+        ...chosenMatInfo,
+        map: atlasMap,
+        side: forceFrontSide
+          ? THREE.FrontSide
+          : anyDoubleSide
+            ? THREE.DoubleSide
+            : chosenMatInfo.side,
+      },
+      { forceFrontSide },
+    );
     const retainedTextures = new Set<THREE.Texture>();
     if (unifiedMat.map) {
       retainedTextures.add(unifiedMat.map);
@@ -1720,7 +1772,7 @@ export function createCampaignFortBatches(
         (m) => {
           dc10Mesh = m;
         },
-        { centerXOnly: true },
+        { centerXOnly: true, stitchColorAtlas: true, forceFrontSide: true },
       ),
       loadMultiSlotBatchedGroup(
         DC11_PROP_SLOTS,

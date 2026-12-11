@@ -105,6 +105,12 @@ test('Sarhu battlefield scenery batches early-spring woods and rocks around the 
   assert.ok(oak.count >= 80, `expected a stand of oaks, got ${oak.count}`);
   assert.ok(pine.count >= 40, `expected a stand of pines, got ${pine.count}`);
   assert.ok(rocks.count >= 40, `expected batched rocks, got ${rocks.count}`);
+  // AD P0: near/mid evergreen visual share ≤30% (instance proxy)
+  const evergreenShare = pine.count / Math.max(1, oak.count + pine.count);
+  assert.ok(
+    evergreenShare <= 0.30,
+    `evergreen share ${evergreenShare.toFixed(3)} exceeds 0.30 (pine=${pine.count}, oak=${oak.count})`,
+  );
 
   const trees = [...instanceXZ(oak), ...instanceXZ(pine)];
   const stones = instanceXZ(rocks);

@@ -635,3 +635,45 @@ export class GlbRegistry {
     return merged;
   }
 }
+
+// ---------------------------------------------------------------------------
+// P1 环境装饰槽（独立于 OFFICIAL_MODEL_SLOTS / fort_*；禁挂工事 batch）
+// ---------------------------------------------------------------------------
+
+/** P1 环境 glb 槽：public/models/env/{slot}.glb；缺失时引擎静默跳过，不致命 */
+export const ENV_P1_MODEL_SLOTS = [
+  'env_ferry_shelter',
+  'env_ferry_pier',
+  'env_skiff',
+  'env_hut_thatch_a',
+  'env_hut_thatch_b',
+  'env_hut_thatch_c',
+  'env_fence_wattle',
+  'env_lumber_stack',
+  'env_stone_pile',
+  'env_aframe_hoist',
+  'env_yard_shed',
+] as const;
+
+export type EnvP1ModelSlot = (typeof ENV_P1_MODEL_SLOTS)[number];
+
+export function getEnvP1SlotUrl(slot: EnvP1ModelSlot, baseUrl = '/'): string {
+  const prefix = normalizeBaseUrl(baseUrl);
+  return `${prefix}models/env/${slot}.glb`;
+}
+
+export const ENV_P1_GLB_PATHS = Object.fromEntries(
+  ENV_P1_MODEL_SLOTS.map((slot) => [slot, getEnvP1SlotUrl(slot, '/')]),
+) as Readonly<Record<EnvP1ModelSlot, string>>;
+
+/** 从构建期发现的路径筛选真实存在的 env_*.glb（仅 models/env/ 下） */
+export function resolveAvailableEnvP1Slots(
+  discoveredPaths: Iterable<string>,
+): EnvP1ModelSlot[] {
+  const names = new Set<string>();
+  for (const p of discoveredPaths) {
+    const slash = p.lastIndexOf('/');
+    names.add(slash >= 0 ? p.slice(slash + 1) : p);
+  }
+  return ENV_P1_MODEL_SLOTS.filter((slot) => names.has(`${slot}.glb`));
+}

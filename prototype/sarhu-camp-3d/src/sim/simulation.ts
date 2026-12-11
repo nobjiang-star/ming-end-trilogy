@@ -409,6 +409,8 @@ interface FortBounds {
   halfSpan: number;
 }
 
+/** 脊线投影并列容差（m）：绕营折返的脊线前后两段距离差在此内时取更靠前的一段。初版待测 */
+const SPINE_PROJECT_TIE_M = 1;
 const JIN_ARCHER_COOLDOWN_SEC = 4.8;
 const ROUT_RALLY_THRESHOLD = 34;
 const CHARGE_SPEED_RATIO_THRESHOLD = 0.85;
@@ -1034,7 +1036,9 @@ export class BattleSimulation {
     const march = this.campaignMarch;
     if (!march || march.spine.points.length === 0) return 0;
     const pts = march.spine.points;
-    let bestS = 0;
+    // 脊线绕营时前后两段在营内附近几乎等距；若取更早的一段，队内士兵会被车道锚点往回拉而卡在营内。
+    // 在最近距离 +PROJECT_TIE_M 内取沿脊线更靠前的投影，保证行军进度单调向前。
+    const cands: Array<{ d: number; s: number }> = [];
     let bestD = Infinity;
     for (let i = 1; i < pts.length; i++) {
       const ax = pts[i - 1].x;
@@ -1049,11 +1053,13 @@ export class BattleSimulation {
       else if (u > 1) u = 1;
       const px = ax + dx * u;
       const pz = az + dz * u;
-      const d = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
-      if (d < bestD) {
-        bestD = d;
-        bestS = march.spine.arc[i - 1] + Math.sqrt(lenSq) * u;
-      }
+      const d = Math.hypot(cx - px, cz - pz);
+      cands.push({ d, s: march.spine.arc[i - 1] + Math.sqrt(lenSq) * u });
+      if (d < bestD) bestD = d;
+    }
+    let bestS = 0;
+    for (const c of cands) {
+      if (c.d <= bestD + SPINE_PROJECT_TIE_M && c.s > bestS) bestS = c.s;
     }
     return bestS;
   }
@@ -5566,7 +5572,7 @@ export class BattleSimulation {
           goalZ = s.rampartSlotZ;
         } else if (lane) {
           if (s.rampPhase === 'climbing_tower') {
-            // 已登马道（1.8m），正沿箭台踏阶登顶至 4.8m 台面，避免回弹坡顶振荡
+            // 已登马道（3.00m），正沿箭台踏阶登顶至 6.50m 台面，避免回弹坡顶振荡
             s.garrisonClimbing = true;
             goalX = s.rampartSlotX;
             goalZ = s.rampartSlotZ;
@@ -5617,7 +5623,7 @@ export class BattleSimulation {
               goalZ = lane.top.z;
               isIntermediateGoal = true;
             } else if (s.rampartYOffset <= FORT_PLATFORM_HEIGHT_M + 0.25) {
-              // 已沿斜坡走上夯土马道高程（1.8m），置 onWall=true 并就位槽位
+              // 已沿斜坡走上夯土马道高程（3.00m），置 onWall=true 并就位槽位
               s.wallElevation = s.rampartYOffset;
               s.onWall = true;
               s.garrisonClimbing = false;
@@ -5625,7 +5631,7 @@ export class BattleSimulation {
               goalX = s.rampartSlotX;
               goalZ = s.rampartSlotZ;
             } else {
-              // 箭台槽（4.8m）：先上马道再转入 climbing_tower 攀登踏阶至台面
+              // 箭台槽（6.50m）：先上马道再转入 climbing_tower 攀登踏阶至台面
               s.wallElevation = Math.max(s.wallElevation, FORT_PLATFORM_HEIGHT_M);
               s.rampPhase = 'climbing_tower';
               goalX = s.rampartSlotX;
@@ -5786,7 +5792,7 @@ export class BattleSimulation {
       else if (sq.command === 'CHARGE' && !slopeForbidsCharge)
         stateSpeedMul = s.isCavalry ? 1.45 : 1.28;
       else if (isRampTransit && !s.inMelee)
-        stateSpeedMul = 2.35;
+        stateSpeedMul = 2.8;
       else if (sq.command === 'GARRISON' && !s.onWall && !s.inMelee)
         stateSpeedMul = s.rampartYOffset > 0.25 ? 1.65 : 0.85;
       else if (sq.command === 'WITHDRAW') stateSpeedMul = 1.04;
@@ -6031,7 +6037,7 @@ export class BattleSimulation {
               );
               targetElev = dLane.yOffset * projT;
             } else {
-              // 从箭台（4.8m）或马道（1.8m）走回坡顶（1.8m）
+              // 从箭台（6.50m）或马道（3.00m）走回坡顶（3.00m）
               targetElev = dLane.yOffset;
             }
           } else {
@@ -6044,8 +6050,8 @@ export class BattleSimulation {
               : getFortificationWallElevation(this.scenario, s.x, s.z, sq.garrisonFortId ?? undefined);
         } else if (s.garrisonClimbing && garrisonFort) {
           if (s.rampPhase === 'climbing_tower') {
-            // 已到马道：踏阶高程直接追到箭台台面（4.8m），再水平走到槽位；
-            // 勿用短距 stairFrac，否则北侧箭台距南坡顶数十米时高程永久卡在 1.8m
+            // 已到马道：踏阶高程直接追到箭台台面（6.50m），再水平走到槽位；
+            // 勿用短距 stairFrac，否则北侧箭台距南坡顶数十米时高程永久卡在 3.00m
             targetElev = s.rampartYOffset;
           } else {
             const lane = this.getRampLaneForSoldier(garrisonFort, s);

@@ -151,12 +151,12 @@ test('P1 §2.4 & §3: computeRampartAssignments prefers towerSlots (cap 20, max 
   const east = forts.find((f) => f.id === LEVEL1_FORT_EAST_PASS)!;
   assert.ok(suzi && east);
 
-  // 渡口营 1 座箭台：15 人全部优先上箭台（4.8m）
+  // 渡口营 1 座箭台：15 人全部优先上箭台（6.50m）
   const s15 = computeRampartAssignments(suzi, 15);
   assert.equal(s15.length, 15);
   assert.equal(s15.filter((s) => s.isTower && s.yOffset === FORT_TOWER_DECK_HEIGHT_M).length, 15);
 
-  // 渡口营 80 人：先填箭台默认 20 人，余下 60 人上夯土马道（1.8m），全员有墙位且无 NaN
+  // 渡口营 80 人：先填箭台默认 20 人，余下 60 人上夯土马道（3.00m），全员有墙位且无 NaN
   const s80 = computeRampartAssignments(suzi, 80);
   assert.equal(s80.length, 80);
   assert.equal(s80.filter((s) => s.isTower).length, FORT_TOWER_DEFAULT_GARRISON);
@@ -314,7 +314,7 @@ test('P1 §2.3 & §5: 80 matchlocks mount Suzi camp via ramp within 10s (no inst
   const earlyOnWall = [...m1.members, ...m2.members].filter((m: any) => m.alive && m.onWall).length;
   assert.equal(earlyOnWall, 0, 'soldiers must walk along rampLanes rather than snapping onWall immediately');
 
-  // 10s 内 80 名鸟铳全部经斜坡走上箭台(4.8m)或夯土马道(1.8m)
+  // 10s 内 80 名鸟铳全部经斜坡走上箭台(6.50m)或夯土马道(3.00m)
   stepSim(sim, 9.95);
   const all80 = [...m1.members, ...m2.members].filter((m: any) => m.alive);
   assert.equal(all80.length, 80);
@@ -322,11 +322,11 @@ test('P1 §2.3 & §5: 80 matchlocks mount Suzi camp via ramp within 10s (no inst
   assert.equal(onWall80.length, 80, `all 80 matchlocks must be onWall within 10s, got ${onWall80.length}`);
   assert.ok(
     all80.some((m: any) => m.onTowerSlot && m.wallElevation >= FORT_TOWER_DECK_HEIGHT_M - 0.1),
-    'tower slots must be populated at 4.8m elevation',
+    'tower slots must be populated at 6.50m elevation',
   );
   assert.ok(
     all80.some((m: any) => !m.onTowerSlot && m.wallElevation >= FORT_PLATFORM_HEIGHT_M - 0.1),
-    'rampart slots must be populated at 1.8m elevation',
+    'rampart slots must be populated at 3.00m elevation',
   );
 
   // TOWER_RANGE_MUL 1.38 按 towerSlot 触发（渡口营 kind 为 earth_palisade，非 watchtower）

@@ -69,18 +69,20 @@ test('Locked ford, gate, and passage constants must never regress', () => {
 });
 
 test('Four-layer camp profile constants, wall heights, ramparts, ramps, and watchtowers match P1 lock', () => {
-  assert.equal(FORT_PLATFORM_HEIGHT_M, 1.8);
-  assert.equal(FORT_WALL_TOP_HEIGHT_M, 3.0);
-  assert.equal(FORT_RAMPART_WIDTH_M, 2.5);
+  assert.equal(FORT_PLATFORM_HEIGHT_M, 3.00);
+  assert.equal(FORT_WALL_TOP_HEIGHT_M, 5.20);
+  assert.equal(FORT_RAMPART_WIDTH_M, 2.40);
   assert.equal(FORT_RAMP_ANGLE_DEG, 18);
   assert.equal(FORT_RAMP_WIDTH_M, 3.6);
-  assert.equal(FORT_TOWER_DECK_HEIGHT_M, 4.8);
-  assert.equal(FORT_TOWER_MAX_HEIGHT_M, 5.5);
+  assert.equal(FORT_TOWER_DECK_HEIGHT_M, 6.50);
+  assert.equal(FORT_TOWER_MAX_HEIGHT_M, 7.50);
   assert.equal(FORT_TOWER_DEFAULT_GARRISON, 20);
   assert.equal(FORT_TOWER_MAX_GARRISON, 24);
   assert.equal(FORT_ABATIS_BAND_MIN_M, 8);
   assert.equal(FORT_ABATIS_BAND_MAX_M, 18);
-  assert.ok(Math.abs(FORT_RAMP_RUN_M - 1.8 / Math.tan((18 * Math.PI) / 180)) < 1e-6);
+  assert.ok(
+    Math.abs(FORT_RAMP_RUN_M - FORT_PLATFORM_HEIGHT_M / Math.tan((FORT_RAMP_ANGLE_DEG * Math.PI) / 180)) < 1e-6,
+  );
 
   const sarhuForts = getFortificationsForScenario('sarhu');
   assert.equal(sarhuForts.length, 2);
@@ -108,27 +110,27 @@ test('Four-layer camp profile constants, wall heights, ramparts, ramps, and watc
   }
 
   for (const fort of [suzi, east]) {
-    assert.equal(fort.wallHeight, 3.0);
+    assert.equal(fort.wallHeight, FORT_WALL_TOP_HEIGHT_M);
     assert.ok(fort.wallSegments.length > 0);
     for (const seg of fort.wallSegments) {
-      assert.equal(seg.height, 3.0);
-      assert.equal(seg.thickness, 2.5);
+      assert.equal(seg.height, FORT_WALL_TOP_HEIGHT_M);
+      assert.equal(seg.thickness, FORT_RAMPART_WIDTH_M);
     }
     assert.ok(fort.rampartSlots.length >= 8);
     for (const slot of fort.rampartSlots) {
-      assert.equal(slot.yOffset, 1.8);
+      assert.equal(slot.yOffset, FORT_PLATFORM_HEIGHT_M);
     }
 
-    // 每段主墙内侧 ≥2 条登墙坡（水平投影 ≈ 5.54m、宽 3.6m、高 1.8m）
+    // 每段主墙内侧 ≥2 条登墙坡（水平投影 ≈ 9.23m、宽 3.6m、高 3.00m）
     assert.ok(fort.rampLanes && fort.rampLanes.length >= 4);
     const byArc = new Map<number, number>();
     for (const lane of fort.rampLanes!) {
       byArc.set(lane.wallArcIndex, (byArc.get(lane.wallArcIndex) ?? 0) + 1);
-      assert.equal(lane.width, 3.6);
-      assert.equal(lane.angleDeg, 18);
-      assert.equal(lane.yOffset, 1.8);
+      assert.equal(lane.width, FORT_RAMP_WIDTH_M);
+      assert.equal(lane.angleDeg, FORT_RAMP_ANGLE_DEG);
+      assert.equal(lane.yOffset, FORT_PLATFORM_HEIGHT_M);
       const run = Math.hypot(lane.top.x - lane.foot.x, lane.top.z - lane.foot.z);
-      assert.ok(Math.abs(run - FORT_RAMP_RUN_M) < 0.05, `expected ramp run ≈ 5.54m, got ${run.toFixed(2)}m`);
+      assert.ok(Math.abs(run - FORT_RAMP_RUN_M) < 0.05, `expected ramp run ≈ 9.23m, got ${run.toFixed(2)}m`);
 
       // 验证 getFortificationWallElevation 沿坡点 → 槽位线性抬升
       const midX = (lane.foot.x + lane.top.x) * 0.5;
@@ -136,10 +138,13 @@ test('Four-layer camp profile constants, wall heights, ramparts, ramps, and watc
       const midElev = getFortificationWallElevation('sarhu', midX, midZ, fort.id);
       assert.ok(
         Math.abs(midElev - FORT_PLATFORM_HEIGHT_M * 0.5) < 0.15,
-        `mid-ramp elevation should be ~0.9m, got ${midElev.toFixed(2)}m`,
+        `mid-ramp elevation should be ~${(FORT_PLATFORM_HEIGHT_M * 0.5).toFixed(2)}m, got ${midElev.toFixed(2)}m`,
       );
       const topElev = getFortificationWallElevation('sarhu', lane.top.x, lane.top.z, fort.id);
-      assert.ok(topElev === 1.8 || topElev === 4.8, `ramp top elev ${topElev}`);
+      assert.ok(
+        topElev === FORT_PLATFORM_HEIGHT_M || topElev === FORT_TOWER_DECK_HEIGHT_M,
+        `ramp top elev ${topElev}`,
+      );
     }
     assert.equal(byArc.size, 2);
     for (const [arcIdx, count] of byArc.entries()) {
@@ -147,18 +152,18 @@ test('Four-layer camp profile constants, wall heights, ramparts, ramps, and watc
     }
   }
 
-  // 箭台占位：渡口营北侧 1 座、东坡 2 座；台面 4.8m、总高帽 ≤5.5m
+  // 箭台占位：渡口营北侧 1 座、东坡 2 座；台面 6.50m、总高帽 ≤7.50m
   assert.equal(suzi.towerSlots?.length, 1);
   assert.ok(suzi.towerSlots![0].z < suzi.center.z, 'Suzi watchtower must sit on the north side');
   assert.equal(east.towerSlots?.length, 2);
 
   for (const fort of [suzi, east]) {
     for (const tw of fort.towerSlots!) {
-      assert.equal(tw.yOffset, 4.8);
-      assert.ok(tw.maxHeight <= 5.5);
-      assert.equal(tw.cap, 20);
-      assert.equal(tw.maxCap, 24);
-      assert.equal(getFortificationWallElevation('sarhu', tw.x, tw.z, fort.id), 4.8);
+      assert.equal(tw.yOffset, FORT_TOWER_DECK_HEIGHT_M);
+      assert.ok(tw.maxHeight <= FORT_TOWER_MAX_HEIGHT_M);
+      assert.equal(tw.cap, FORT_TOWER_DEFAULT_GARRISON);
+      assert.equal(tw.maxCap, FORT_TOWER_MAX_GARRISON);
+      assert.equal(getFortificationWallElevation('sarhu', tw.x, tw.z, fort.id), FORT_TOWER_DECK_HEIGHT_M);
     }
   }
 

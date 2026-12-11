@@ -30,20 +30,20 @@ export interface PolylineEdgeFrame {
   readonly yaw: number;
 }
 
-/** 台基 / 马道面高（m），已锁 1.8m */
-export const FORT_PLATFORM_HEIGHT_M = 1.8;
-/** 墙顶总高（m），初版待测 */
-export const FORT_WALL_TOP_HEIGHT_M = 3.0;
-/** 马道净宽（m），墙体碰撞厚度取此量级，初版待测 */
-export const FORT_RAMPART_WIDTH_M = 2.5;
+/** 台基 / 马道面高（m），Gate1 尺度同步 3.00m */
+export const FORT_PLATFORM_HEIGHT_M = 3.00;
+/** 墙顶总高（m），Gate1 尺度同步 5.20m */
+export const FORT_WALL_TOP_HEIGHT_M = 5.20;
+/** 马道净宽（m），墙体碰撞厚度取此量级，Gate1 尺度同步 2.40m */
+export const FORT_RAMPART_WIDTH_M = 2.40;
 /** 内侧登墙坡最大倾角（°），初版待测 */
 export const FORT_RAMP_ANGLE_DEG = 18;
 /** 内侧登墙坡宽（m），初版待测 */
 export const FORT_RAMP_WIDTH_M = 3.6;
-/** 箭台台面高（m），初版待测 */
-export const FORT_TOWER_DECK_HEIGHT_M = 4.8;
-/** 箭台总高帽（m），初版待测 */
-export const FORT_TOWER_MAX_HEIGHT_M = 5.5;
+/** 箭台台面高（m），Gate1 尺度同步 6.50m */
+export const FORT_TOWER_DECK_HEIGHT_M = 6.50;
+/** 箭台总高帽（m），Gate1 尺度同步 7.50m */
+export const FORT_TOWER_MAX_HEIGHT_M = 7.50;
 /** 单座箭台默认驻军人数，初版待测 */
 export const FORT_TOWER_DEFAULT_GARRISON = 20;
 /** 单座箭台容量上限，初版待测 */
@@ -63,22 +63,22 @@ export const FORT_GATE_BAY_COUNT = 3;
 export const FORT_GATE_BAY_CLEAR_M = 8.0;
 export const FORT_GATE_COLUMN_SIZE_M = 0.45;
 export const FORT_GATE_COLUMN_COUNT = 4;
-/** 通面宽 = 24.0 + 4 × 0.45 = 25.80m（立柱另计，不得吃进 24m 净宽） */
+/** 通面宽 = 24.0 + 4 × 0.45 = 25.80m（立柱另计，不得吃进 24m 净宽；注：gate_frame GLB 通面 26.62m 含檐，摆位 scaleX 必须 = 1） */
 export const FORT_GATE_FRAME_WIDTH_M =
   FORT_GATE_CLEARANCE_M + FORT_GATE_COLUMN_COUNT * FORT_GATE_COLUMN_SIZE_M;
-/** 门楣下沿 3.24m（= 3.20m 门扇 + 4cm 摆动缝） */
-export const FORT_GATE_LINTEL_UNDERSIDE_M = 3.24;
-/** 立柱顶高 4.0m */
-export const FORT_GATE_COLUMN_TOP_M = 4.0;
-/** 单扇门板 3.9×3.2×0.18m，每开间双扇外开，每寨 6 扇、两寨合计 12 扇 */
+/** 门楣下沿 3.60m（= 3.50m 门扇 + 10cm 摆动缝，Gate1 尺度同步） */
+export const FORT_GATE_LINTEL_UNDERSIDE_M = 3.60;
+/** 立柱顶高 6.00m（Gate1 尺度同步） */
+export const FORT_GATE_COLUMN_TOP_M = 6.00;
+/** 单扇门板 3.9×3.50×0.32m，每开间双扇外开，每寨 6 扇、两寨合计 12 扇 */
 export const FORT_GATE_LEAF_WIDTH_M = 3.9;
-export const FORT_GATE_LEAF_HEIGHT_M = 3.2;
-export const FORT_GATE_LEAF_THICKNESS_M = 0.18;
+export const FORT_GATE_LEAF_HEIGHT_M = 3.50;
+export const FORT_GATE_LEAF_THICKNESS_M = 0.32;
 export const FORT_GATE_LEAVES_PER_CAMP = FORT_GATE_BAY_COUNT * 2;
 /** 与柱之间的配合缝（m） */
 export const FORT_GATE_LEAF_POST_GAP_M = 0.10;
 
-/** 内侧登墙坡水平投影长度：1.8 / tan(18°) ≈ 5.540m */
+/** 内侧登墙坡水平投影长度：3.00 / tan(18°) ≈ 9.23m */
 export const FORT_RAMP_RUN_M =
   FORT_PLATFORM_HEIGHT_M / Math.tan((FORT_RAMP_ANGLE_DEG * Math.PI) / 180);
 
